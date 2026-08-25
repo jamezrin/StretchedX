@@ -22,28 +22,11 @@ pub struct SteamDiscovery;
 
 impl SteamDiscovery {
     pub fn standard_roots() -> Vec<PathBuf> {
-        let mut roots = Vec::new();
+        standard_roots_from(home_directory().as_deref(), windows_steam_roots())
+    }
 
-        if let Some(home) = home_directory() {
-            roots.push(home.join(".steam").join("steam"));
-            roots.push(home.join(".local").join("share").join("Steam"));
-        }
-
-        for variable in ["PROGRAMFILES(X86)", "ProgramFiles"] {
-            if let Some(program_files) = env::var_os(variable) {
-                roots.push(PathBuf::from(program_files).join("Steam"));
-            }
-        }
-        if let Some(user_profile) = env::var_os("USERPROFILE") {
-            roots.push(
-                PathBuf::from(user_profile)
-                    .join("AppData")
-                    .join("Local")
-                    .join("Steam"),
-            );
-        }
-
-        deduplicate_paths(roots)
+    pub fn scan_standard() -> Result<Vec<SteamGame>, AppError> {
+        Self::scan(&Self::standard_roots())
     }
 
     pub fn scan(roots: &[PathBuf]) -> Result<Vec<SteamGame>, AppError> {
@@ -80,10 +63,47 @@ impl SteamDiscovery {
     }
 }
 
+fn standard_roots_from(
+    home: Option<&Path>,
+    windows_roots: impl IntoIterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let mut roots = windows_roots.into_iter().collect::<Vec<_>>();
+    if let Some(home) = home {
+        roots.push(home.join(".steam").join("steam"));
+        roots.push(home.join(".local").join("share").join("Steam"));
+        roots.push(
+            home.join(".var")
+                .join("app")
+                .join("com.valvesoftware.Steam")
+                .join("data")
+                .join("Steam"),
+        );
+    }
+
+    deduplicate_paths(roots)
+}
+
 fn home_directory() -> Option<PathBuf> {
     env::var_os("HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+fn windows_steam_roots() -> Vec<PathBuf> {
+    let mut roots = ["PROGRAMFILES(X86)", "ProgramFiles"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|program_files| PathBuf::from(program_files).join("Steam"))
+        .collect::<Vec<_>>();
+    if let Some(user_profile) = env::var_os("USERPROFILE") {
+        roots.push(
+            PathBuf::from(user_profile)
+                .join("AppData")
+                .join("Local")
+                .join("Steam"),
+        );
+    }
+    roots
 }
 
 fn discover_libraries(roots: &[PathBuf]) -> Result<Vec<PathBuf>, AppError> {
@@ -231,7 +251,7 @@ fn invalid_manifest(manifest_path: &Path, detail: impl AsRef<str>) -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::library_paths;
+    use super::{library_paths, standard_roots_from};
     use crate::integrations::vdf::parse;
     use std::path::Path;
 
@@ -242,6 +262,25 @@ mod tests {
         assert_eq!(
             library_paths(Path::new("C:/Steam"), &document),
             vec![Path::new("C:/Steam").join(r"D:\SteamLibrary")]
+        );
+    }
+
+    #[test]
+    fn standard_roots_include_the_flatpak_steam_location_without_reading_home() {
+        let home = Path::new("/home/example");
+        let roots = standard_roots_from(Some(home), Vec::new());
+
+        assert!(roots.contains(&home.join(".steam").join("steam")));
+        assert!(roots.contains(&home.join(".local").join("share").join("Steam")));
+        assert!(
+            roots.contains(
+                &home
+                    .join(".var")
+                    .join("app")
+                    .join("com.valvesoftware.Steam")
+                    .join("data")
+                    .join("Steam")
+            )
         );
     }
 }

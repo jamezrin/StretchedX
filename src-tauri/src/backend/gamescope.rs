@@ -12,20 +12,29 @@ use crate::{
 
 /// Narrow command boundary that makes Gamescope availability probing deterministic in tests.
 pub trait GamescopeCommand {
-    fn help(&self) -> Result<String, String>;
+    fn help(&self) -> Result<GamescopeHelpOutput, String>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GamescopeHelpOutput {
+    pub stdout: String,
+    pub stderr: String,
 }
 
 struct SystemGamescopeCommand;
 
 impl GamescopeCommand for SystemGamescopeCommand {
-    fn help(&self) -> Result<String, String> {
+    fn help(&self) -> Result<GamescopeHelpOutput, String> {
         let output = Command::new("gamescope")
             .arg("--help")
             .output()
             .map_err(|error| error.to_string())?;
 
         if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            Ok(GamescopeHelpOutput {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             Err(format!(
@@ -53,12 +62,13 @@ impl GamescopeBackend {
     }
 
     pub fn probe_with_command(command: impl GamescopeCommand) -> Result<Self, AppError> {
-        let help = command.help().map_err(|message| {
+        let output = command.help().map_err(|message| {
             AppError::unsupported(
                 "gamescope_unavailable",
                 format!("Gamescope could not be probed: {message}"),
             )
         })?;
+        let help = format!("{}\n{}", output.stdout, output.stderr);
 
         Ok(Self::from_help(&help))
     }
@@ -82,8 +92,15 @@ impl GamescopeBackend {
         };
         let supports_fullscreen = has_option(help, "-f", "--fullscreen");
         let mut capabilities = capabilities;
-        capabilities.launch_wrapping =
-            capabilities.game_resolution && capabilities.output_resolution && supports_fullscreen;
+        let supports_any_scaler = capabilities.scaling_stretch
+            || capabilities.scaling_fit
+            || capabilities.scaling_fill
+            || capabilities.scaling_integer
+            || capabilities.scaling_native;
+        capabilities.launch_wrapping = capabilities.game_resolution
+            && capabilities.output_resolution
+            && supports_any_scaler
+            && supports_fullscreen;
 
         Self {
             version: version_from_help(help),
@@ -259,15 +276,24 @@ fn mentions(help: &str, expected: &str) -> bool {
 }
 
 fn version_from_help(help: &str) -> Option<String> {
-    let mut words = help.split_whitespace();
-    while let Some(word) = words.next() {
-        if word.eq_ignore_ascii_case("gamescope") {
-            return words
-                .next()
-                .map(|version| version.trim_start_matches('v').to_owned());
+    help.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let command = words.next()?;
+        if !command.eq_ignore_ascii_case("gamescope") {
+            return None;
         }
-    }
-    None
+
+        let version = match words.next()? {
+            word if word.eq_ignore_ascii_case("version") => words.next()?,
+            word => word,
+        };
+        let version = version.trim_start_matches('v');
+        (version.chars().any(|character| character.is_ascii_digit())
+            && version.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+')
+            }))
+        .then(|| version.to_owned())
+    })
 }
 
 #[cfg(test)]

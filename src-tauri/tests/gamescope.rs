@@ -3,14 +3,14 @@ use std::fs;
 use gameresx_lib::{
     backend::{
         DisplayBackend,
-        gamescope::{GamescopeBackend, GamescopeCommand},
+        gamescope::{GamescopeBackend, GamescopeCommand, GamescopeHelpOutput},
     },
     domain::{DisplaySettings, Resolution, ScalingMode},
     integrations::steam::SteamDiscovery,
 };
 use tempfile::tempdir;
 
-const GAMESCOPE_HELP: &str = r#"gamescope 3.15.5
+const GAMESCOPE_HELP: &str = r#"gamescope version 3.15.5
   -w, --nested-width <width>
   -h, --nested-height <height>
   -W, --output-width <width>
@@ -21,12 +21,19 @@ const GAMESCOPE_HELP: &str = r#"gamescope 3.15.5
 "#;
 
 struct FixedGamescopeCommand {
-    help: Result<String, String>,
+    help: Result<GamescopeHelpOutput, String>,
 }
 
 impl GamescopeCommand for FixedGamescopeCommand {
-    fn help(&self) -> Result<String, String> {
+    fn help(&self) -> Result<GamescopeHelpOutput, String> {
         self.help.clone()
+    }
+}
+
+fn help_on_stdout() -> GamescopeHelpOutput {
+    GamescopeHelpOutput {
+        stdout: GAMESCOPE_HELP.into(),
+        stderr: String::new(),
     }
 }
 
@@ -43,7 +50,7 @@ fn stretch_settings() -> DisplaySettings {
 #[test]
 fn stretch_profile_generates_stable_launch_options() {
     let backend = GamescopeBackend::probe_with_command(FixedGamescopeCommand {
-        help: Ok(GAMESCOPE_HELP.into()),
+        help: Ok(help_on_stdout()),
     })
     .unwrap();
 
@@ -58,7 +65,21 @@ fn stretch_profile_generates_stable_launch_options() {
 #[test]
 fn probe_uses_the_injected_command_boundary() {
     let backend = GamescopeBackend::probe_with_command(FixedGamescopeCommand {
-        help: Ok(GAMESCOPE_HELP.into()),
+        help: Ok(help_on_stdout()),
+    })
+    .unwrap();
+
+    assert_eq!(backend.version(), Some("3.15.5"));
+    assert!(backend.capabilities().launch_wrapping);
+}
+
+#[test]
+fn probe_combines_realistic_stdout_and_stderr_help_output() {
+    let backend = GamescopeBackend::probe_with_command(FixedGamescopeCommand {
+        help: Ok(GamescopeHelpOutput {
+            stdout: "Usage: gamescope [options]\n".into(),
+            stderr: GAMESCOPE_HELP.replace("version 3.15.5", "version v3.15.5"),
+        }),
     })
     .unwrap();
 
@@ -69,7 +90,10 @@ fn probe_uses_the_injected_command_boundary() {
 #[test]
 fn unsupported_scaling_is_rejected_instead_of_degraded() {
     let backend = GamescopeBackend::probe_with_command(FixedGamescopeCommand {
-        help: Ok(GAMESCOPE_HELP.replace("stretch", "linear")),
+        help: Ok(GamescopeHelpOutput {
+            stdout: GAMESCOPE_HELP.replace("stretch", "linear"),
+            stderr: String::new(),
+        }),
     })
     .unwrap();
 
@@ -82,10 +106,27 @@ fn unsupported_scaling_is_rejected_instead_of_degraded() {
     );
 }
 
+#[test]
+fn missing_scaler_disables_launch_wrapping() {
+    let backend = GamescopeBackend::probe_with_command(FixedGamescopeCommand {
+        help: Ok(GamescopeHelpOutput {
+            stdout: GAMESCOPE_HELP
+                .lines()
+                .filter(|line| !line.contains("--scaler"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            stderr: String::new(),
+        }),
+    })
+    .unwrap();
+
+    assert!(!backend.capabilities().launch_wrapping);
+}
+
 #[tokio::test]
 async fn gamescope_never_claims_physical_display_lifecycle_support() {
     let backend = GamescopeBackend::probe_with_command(FixedGamescopeCommand {
-        help: Ok(GAMESCOPE_HELP.into()),
+        help: Ok(help_on_stdout()),
     })
     .unwrap();
 
