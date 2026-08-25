@@ -1,5 +1,8 @@
+pub mod automation;
+pub mod backend;
 pub mod domain;
 pub mod error;
+pub mod process;
 pub mod storage;
 
 pub fn run() {
