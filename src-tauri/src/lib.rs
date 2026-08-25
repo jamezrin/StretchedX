@@ -1,5 +1,6 @@
 pub mod domain;
 pub mod error;
+pub mod storage;
 
 pub fn run() {
     tauri::Builder::default()

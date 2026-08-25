@@ -32,6 +32,14 @@ impl AppError {
         Self::new(ErrorCategory::Unsupported, code, message, None)
     }
 
+    pub fn storage(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(ErrorCategory::Storage, code, message, None)
+    }
+
+    pub fn recovery(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(ErrorCategory::Recovery, code, message, None)
+    }
+
     pub fn backend(
         code: impl Into<String>,
         message: impl Into<String>,
