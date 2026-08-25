@@ -1,0 +1,22 @@
+[package]
+name = "gameresx"
+version = "0.1.0"
+description = "A gaming-first desktop display profile manager"
+authors = ["GameResX contributors"]
+edition = "2024"
+rust-version = "1.85"
+
+[lib]
+name = "gameresx_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2"
+thiserror = "2"
+uuid = { version = "1", features = ["serde", "v4"] }

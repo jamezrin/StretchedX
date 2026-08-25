@@ -1,0 +1,227 @@
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    domain::display::{BackendCapabilities, DisplaySnapshot, Resolution, ScalingMode},
+    error::AppError,
+};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Game {
+    pub id: Uuid,
+    pub name: String,
+    pub steam_app_id: Option<u32>,
+    pub executable_matchers: Vec<ExecutableMatcher>,
+    pub artwork: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutableMatcher {
+    pub executable_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameProfile {
+    pub schema_version: u32,
+    pub id: Uuid,
+    pub game: Game,
+    pub target_display_id: String,
+    pub display_settings: DisplaySettings,
+    pub automation_rules: AutomationRules,
+    pub enabled: bool,
+}
+
+impl GameProfile {
+    pub fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
+        self.display_settings.validate(capabilities)?;
+
+        if self.target_display_id.trim().is_empty() {
+            return Err(AppError::validation(
+                "invalid_target_display",
+                "A target display must be selected.",
+            ));
+        }
+
+        if self.game.name.trim().is_empty() {
+            return Err(AppError::validation(
+                "invalid_game_name",
+                "A game profile needs a game name.",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplaySettings {
+    pub game_resolution: Resolution,
+    pub output_resolution: Resolution,
+    pub refresh_rate_millihertz: Option<u32>,
+    pub scaling_mode: ScalingMode,
+    pub fullscreen: bool,
+}
+
+impl DisplaySettings {
+    fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
+        if !self.game_resolution.is_valid() || !self.output_resolution.is_valid() {
+            return Err(AppError::validation(
+                "invalid_resolution",
+                "Game and output resolutions must both use non-zero dimensions.",
+            ));
+        }
+
+        if self.refresh_rate_millihertz == Some(0) {
+            return Err(AppError::validation(
+                "invalid_refresh_rate",
+                "Refresh rate must be greater than zero millihertz when set.",
+            ));
+        }
+
+        if !capabilities.supports_scaling(self.scaling_mode) {
+            return Err(AppError::unsupported(
+                "unsupported_scaling",
+                "The selected display backend does not support this scaling mode.",
+            ));
+        }
+
+        if !capabilities.game_resolution {
+            return Err(AppError::unsupported(
+                "unsupported_game_resolution",
+                "The selected display backend cannot set game resolution.",
+            ));
+        }
+
+        if !capabilities.output_resolution {
+            return Err(AppError::unsupported(
+                "unsupported_output_resolution",
+                "The selected display backend cannot set output resolution.",
+            ));
+        }
+
+        if self.refresh_rate_millihertz.is_some() && !capabilities.refresh_rate {
+            return Err(AppError::unsupported(
+                "unsupported_refresh_rate",
+                "The selected display backend cannot set refresh rate.",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRules {
+    pub apply_on_process_start: bool,
+    pub restore_on_final_process_exit: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveProfileLayer {
+    pub profile_id: Uuid,
+    pub matching_process_ids: BTreeSet<u32>,
+    pub prior_snapshot: DisplaySnapshot,
+    pub applied_at: DateTime<Utc>,
+    pub status: ActiveProfileStatus,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveProfileStatus {
+    Applying,
+    Active,
+    Restoring,
+    RestorationFailed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AutomationRules, DisplaySettings, ExecutableMatcher, Game, GameProfile};
+    use crate::domain::display::{BackendCapabilities, Resolution, ScalingMode};
+    use uuid::Uuid;
+
+    mod fixtures {
+        use super::*;
+
+        pub fn stretch_profile() -> GameProfile {
+            GameProfile {
+                schema_version: 1,
+                id: Uuid::nil(),
+                game: Game {
+                    id: Uuid::nil(),
+                    name: "Example Game".into(),
+                    steam_app_id: Some(252_490),
+                    executable_matchers: vec![ExecutableMatcher {
+                        executable_name: "RustClient.exe".into(),
+                    }],
+                    artwork: None,
+                },
+                target_display_id: "display-1".into(),
+                display_settings: DisplaySettings {
+                    game_resolution: Resolution::new(1920, 1440).unwrap(),
+                    output_resolution: Resolution::new(2560, 1440).unwrap(),
+                    refresh_rate_millihertz: Some(240_000),
+                    scaling_mode: ScalingMode::Stretch,
+                    fullscreen: true,
+                },
+                automation_rules: AutomationRules {
+                    apply_on_process_start: true,
+                    restore_on_final_process_exit: true,
+                },
+                enabled: true,
+            }
+        }
+    }
+
+    #[test]
+    fn profile_rejects_unsupported_stretch() {
+        let profile = fixtures::stretch_profile();
+
+        assert_eq!(
+            profile
+                .validate(&BackendCapabilities::none())
+                .unwrap_err()
+                .code(),
+            "unsupported_scaling"
+        );
+    }
+
+    #[test]
+    fn profile_json_is_camel_case_and_refresh_is_integer() {
+        let json = serde_json::to_value(fixtures::stretch_profile()).unwrap();
+
+        assert_eq!(json["displaySettings"]["refreshRateMillihertz"], 240_000);
+    }
+
+    #[test]
+    fn profile_validates_when_backend_supports_every_requested_setting() {
+        assert!(
+            fixtures::stretch_profile()
+                .validate(&BackendCapabilities::all())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn profile_rejects_unsupported_refresh_rate() {
+        let mut capabilities = BackendCapabilities::all();
+        capabilities.refresh_rate = false;
+
+        assert_eq!(
+            fixtures::stretch_profile()
+                .validate(&capabilities)
+                .unwrap_err()
+                .code(),
+            "unsupported_refresh_rate"
+        );
+    }
+}
