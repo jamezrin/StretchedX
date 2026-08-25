@@ -52,9 +52,14 @@ impl RecoveryJournal {
     pub fn clear(&self) -> Result<(), AppError> {
         match fs::remove_file(&self.path) {
             Ok(()) => {
-                if let Some(parent) = self.path.parent() {
-                    sync_parent_directory(parent);
-                }
+                let parent = self
+                    .path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                sync_parent_directory(parent).map_err(|error| {
+                    recovery_io_error("sync_recovery_journal_parent_failed", parent, error)
+                })?;
                 Ok(())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

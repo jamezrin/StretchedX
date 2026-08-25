@@ -51,7 +51,13 @@ impl AppConfigV1 {
     }
 
     fn validate(&self) -> Result<(), AppError> {
-        validate_schema_version(self.schema_version)
+        validate_schema_version(self.schema_version)?;
+
+        for profile in &self.profiles {
+            validate_schema_version(profile.schema_version)?;
+        }
+
+        Ok(())
     }
 }
 

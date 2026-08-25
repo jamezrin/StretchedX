@@ -8,7 +8,7 @@ use gameresx_lib::{
     },
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
-use serde_json::json;
+use serde_json::{json, to_vec, to_vec_pretty};
 use tempfile::tempdir;
 use uuid::Uuid;
 
@@ -89,6 +89,71 @@ fn invalid_json_is_preserved_and_reported() {
 }
 
 #[test]
+fn save_rejects_a_profile_with_an_unsupported_schema_before_replacing_the_document() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let original = b"existing profile document";
+    fs::write(&path, original).unwrap();
+    let mut invalid_profile = profile();
+    invalid_profile.schema_version = 2;
+
+    let error = ProfileStore::new(&path)
+        .save(&AppConfigV1::new(vec![invalid_profile]))
+        .unwrap_err();
+
+    assert_eq!(error.code(), "unsupported_schema_version");
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn save_overwrites_an_existing_destination_with_the_new_config() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let store = ProfileStore::new(&path);
+    let first = AppConfigV1::new(vec![profile()]);
+    let replacement = AppConfigV1::new(Vec::new());
+
+    store.save(&first).unwrap();
+    store.save(&replacement).unwrap();
+
+    assert_eq!(store.load().unwrap(), replacement);
+}
+
+#[test]
+fn save_writes_camel_case_schema_versioned_json() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+
+    ProfileStore::new(&path)
+        .save(&AppConfigV1::new(vec![profile()]))
+        .unwrap();
+
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(document["schemaVersion"], 1);
+    assert_eq!(document["profiles"][0]["schemaVersion"], 1);
+    assert_eq!(document["profiles"][0]["targetDisplayId"], "display-1");
+    assert!(document.get("schema_version").is_none());
+}
+
+#[test]
+fn invalid_schema_document_is_preserved_and_reported() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let mut document = serde_json::to_value(AppConfigV1::new(vec![profile()])).unwrap();
+    document["profiles"][0]["schemaVersion"] = 2.into();
+    let invalid_document = to_vec_pretty(&document).unwrap();
+    fs::write(&path, &invalid_document).unwrap();
+
+    let error = ProfileStore::new(&path).load().unwrap_err();
+
+    assert_eq!(error.code(), "invalid_profile_document");
+    assert!(
+        invalid_copy(directory.path(), "profiles.json")
+            .is_some_and(|copy| { fs::read(copy).unwrap() == invalid_document })
+    );
+}
+
+#[test]
 fn recovery_is_only_cleared_explicitly() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("recovery.json");
@@ -104,6 +169,24 @@ fn recovery_is_only_cleared_explicitly() {
 
     assert_eq!(journal.load().unwrap(), None);
     assert!(!path.exists());
+}
+
+#[test]
+fn invalid_recovery_journal_is_preserved_and_reported() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("recovery.json");
+    let mut document = serde_json::to_value(snapshot()).unwrap();
+    document["schemaVersion"] = 2.into();
+    let invalid_document = to_vec(&document).unwrap();
+    fs::write(&path, &invalid_document).unwrap();
+
+    let error = RecoveryJournal::new(&path).load().unwrap_err();
+
+    assert_eq!(error.code(), "invalid_recovery_journal");
+    assert!(
+        invalid_copy(directory.path(), "recovery.json")
+            .is_some_and(|copy| { fs::read(copy).unwrap() == invalid_document })
+    );
 }
 
 fn invalid_copy(directory: &Path, original_name: &str) -> Option<std::path::PathBuf> {
