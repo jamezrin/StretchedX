@@ -5,9 +5,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, TimeZone, Utc};
 use gameresx_lib::{
-    automation::{AutomationEngine, AutomationEvent},
+    automation::{AutomationClock, AutomationEngine, AutomationEvent},
     backend::DisplayBackend,
     domain::{
         AutomationRules, BackendCapabilities, Display, DisplaySettings, DisplaySnapshot,
@@ -22,6 +22,14 @@ use gameresx_lib::{
 use serde_json::json;
 use tempfile::tempdir;
 use uuid::Uuid;
+
+struct FixedClock(DateTime<Utc>);
+
+impl AutomationClock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
 
 #[derive(Clone)]
 struct FakeBackend {
@@ -209,6 +217,25 @@ async fn start_applies_and_final_exit_restores() {
 }
 
 #[tokio::test]
+async fn active_layer_uses_the_injected_timestamp() {
+    let directory = tempdir().unwrap();
+    let journal_path = directory.path().join("recovery.json");
+    let backend = FakeBackend::new(&journal_path);
+    let expected = Utc.with_ymd_and_hms(2026, 8, 26, 12, 34, 56).unwrap();
+    let mut engine = AutomationEngine::with_clock(
+        backend,
+        RecoveryJournal::new(&journal_path),
+        vec![profile("A", "a.exe", 1)],
+        ExecutableCaseSensitivity::Sensitive,
+        FixedClock(expected),
+    );
+
+    engine.reconcile(processes(&[(1, "a.exe")])).await;
+
+    assert_eq!(engine.active_layers()[0].applied_at, expected);
+}
+
+#[tokio::test]
 async fn overlapping_profiles_restore_as_a_stack() {
     let directory = tempdir().unwrap();
     let journal_path = directory.path().join("recovery.json");
@@ -257,6 +284,51 @@ async fn overlapping_profiles_restore_as_a_stack() {
 }
 
 #[tokio::test]
+async fn upper_apply_rollback_preserves_the_lower_layers_recovery_baseline() {
+    let directory = tempdir().unwrap();
+    let journal_path = directory.path().join("recovery.json");
+    let backend = FakeBackend::new(&journal_path);
+    let mut engine = AutomationEngine::with_case_sensitivity(
+        backend.clone(),
+        RecoveryJournal::new(&journal_path),
+        vec![profile("A", "a.exe", 1), profile("B", "b.exe", 2)],
+        ExecutableCaseSensitivity::Sensitive,
+    );
+    engine.reconcile(processes(&[(1, "a.exe")])).await;
+    backend.fail_next_apply();
+
+    let events = engine
+        .reconcile(processes(&[(1, "a.exe"), (2, "b.exe")]))
+        .await;
+
+    assert!(matches!(
+        events.as_slice(),
+        [AutomationEvent::ApplyFailed { profile_id, .. }] if *profile_id == Uuid::from_u128(2)
+    ));
+    assert!(!engine.is_paused());
+    assert_eq!(engine.active_layers().len(), 1);
+    assert_eq!(engine.active_layers()[0].profile_id, Uuid::from_u128(1));
+    assert_eq!(
+        RecoveryJournal::new(&journal_path)
+            .load()
+            .unwrap()
+            .unwrap()
+            .payload["state"],
+        "desktop"
+    );
+    assert_eq!(
+        backend.operations(),
+        vec![
+            "snapshot:desktop",
+            "apply:A:journal=true",
+            "snapshot:A",
+            "apply:B:journal=true",
+            "restore:A:journal=true",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn lower_layer_waits_for_the_upper_layer_before_restoring() {
     let directory = tempdir().unwrap();
     let journal_path = directory.path().join("recovery.json");
@@ -284,6 +356,62 @@ async fn lower_layer_waits_for_the_upper_layer_before_restoring() {
     assert_eq!(
         &backend.operations()[4..],
         ["restore:A:journal=true", "restore:desktop:journal=true"]
+    );
+}
+
+#[tokio::test]
+async fn exited_top_layer_restores_before_a_simultaneous_activation() {
+    let directory = tempdir().unwrap();
+    let journal_path = directory.path().join("recovery.json");
+    let backend = FakeBackend::new(&journal_path);
+    let mut engine = AutomationEngine::with_case_sensitivity(
+        backend.clone(),
+        RecoveryJournal::new(&journal_path),
+        vec![
+            profile("A", "a.exe", 1),
+            profile("B", "b.exe", 2),
+            profile("C", "c.exe", 3),
+        ],
+        ExecutableCaseSensitivity::Sensitive,
+    );
+    engine.reconcile(processes(&[(1, "a.exe")])).await;
+    engine
+        .reconcile(processes(&[(1, "a.exe"), (2, "b.exe")]))
+        .await;
+
+    let transition = engine
+        .reconcile(processes(&[(1, "a.exe"), (3, "c.exe")]))
+        .await;
+
+    assert!(matches!(
+        transition.as_slice(),
+        [
+            AutomationEvent::Restored { profile_id: restored },
+            AutomationEvent::Applied { profile_id: applied, .. },
+        ] if *restored == Uuid::from_u128(2) && *applied == Uuid::from_u128(3)
+    ));
+    assert_eq!(
+        backend.operations(),
+        vec![
+            "snapshot:desktop",
+            "apply:A:journal=true",
+            "snapshot:A",
+            "apply:B:journal=true",
+            "restore:A:journal=true",
+            "snapshot:A",
+            "apply:C:journal=true",
+        ]
+    );
+
+    let c_exit = engine.reconcile(processes(&[(1, "a.exe")])).await;
+
+    assert!(matches!(
+        c_exit.as_slice(),
+        [AutomationEvent::Restored { profile_id }] if *profile_id == Uuid::from_u128(3)
+    ));
+    assert_eq!(
+        backend.operations().last().unwrap(),
+        "restore:A:journal=true"
     );
 }
 

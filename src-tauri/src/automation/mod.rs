@@ -1,3 +1,3 @@
 mod engine;
 
-pub use engine::{AutomationEngine, AutomationEvent};
+pub use engine::{AutomationClock, AutomationEngine, AutomationEvent, SystemClock};

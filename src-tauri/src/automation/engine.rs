@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -32,6 +32,18 @@ pub enum AutomationEvent {
     },
 }
 
+pub trait AutomationClock: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
+}
+
+pub struct SystemClock;
+
+impl AutomationClock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
 pub struct AutomationEngine<B> {
     backend: B,
     journal: RecoveryJournal,
@@ -40,15 +52,17 @@ pub struct AutomationEngine<B> {
     layers: Vec<ActiveProfileLayer>,
     previous_matches: BTreeMap<Uuid, BTreeSet<u32>>,
     paused: bool,
+    clock: Box<dyn AutomationClock>,
 }
 
 impl<B: DisplayBackend> AutomationEngine<B> {
     pub fn new(backend: B, journal: RecoveryJournal, profiles: Vec<GameProfile>) -> Self {
-        Self::with_case_sensitivity(
+        Self::with_clock(
             backend,
             journal,
             profiles,
             ExecutableCaseSensitivity::platform_default(),
+            SystemClock,
         )
     }
 
@@ -58,6 +72,16 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         profiles: Vec<GameProfile>,
         case_sensitivity: ExecutableCaseSensitivity,
     ) -> Self {
+        Self::with_clock(backend, journal, profiles, case_sensitivity, SystemClock)
+    }
+
+    pub fn with_clock<C: AutomationClock + 'static>(
+        backend: B,
+        journal: RecoveryJournal,
+        profiles: Vec<GameProfile>,
+        case_sensitivity: ExecutableCaseSensitivity,
+        clock: C,
+    ) -> Self {
         Self {
             backend,
             journal,
@@ -66,6 +90,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             layers: Vec::new(),
             previous_matches: BTreeMap::new(),
             paused: false,
+            clock: Box::new(clock),
         }
     }
 
@@ -84,6 +109,17 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
         let matches = self.profile_matches(&snapshot);
         self.update_active_processes(&matches);
+
+        let mut events = Vec::new();
+        while self.top_layer_is_ready_to_restore() {
+            let event = self.restore_top_layer().await;
+            let is_critical = matches!(event, AutomationEvent::Critical { .. });
+            events.push(event);
+            if is_critical {
+                self.previous_matches = matches;
+                return events;
+            }
+        }
 
         let activation_ids: Vec<Uuid> = self
             .profiles
@@ -105,7 +141,6 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
         self.previous_matches = matches.clone();
 
-        let mut events = Vec::new();
         for profile_id in activation_ids {
             let Some(profile) = self
                 .profiles
@@ -122,15 +157,6 @@ impl<B: DisplayBackend> AutomationEngine<B> {
                 if is_critical {
                     return events;
                 }
-            }
-        }
-
-        while self.top_layer_is_ready_to_restore() {
-            let event = self.restore_top_layer().await;
-            let is_critical = matches!(event, AutomationEvent::Critical { .. });
-            events.push(event);
-            if is_critical {
-                break;
             }
         }
 
@@ -199,7 +225,11 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             }
         };
 
-        if let Err(error) = self.journal.write(&prior_snapshot) {
+        let recovery_baseline = self
+            .layers
+            .first()
+            .map_or(&prior_snapshot, |layer| &layer.prior_snapshot);
+        if let Err(error) = self.journal.write(recovery_baseline) {
             return Some(AutomationEvent::ApplyFailed {
                 profile_id: profile.id,
                 error,
@@ -217,7 +247,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             profile_id: profile.id,
             matching_process_ids: process_ids.clone(),
             prior_snapshot,
-            applied_at: Utc::now(),
+            applied_at: self.clock.now(),
             status: ActiveProfileStatus::Active,
         });
 
@@ -247,14 +277,18 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             };
         }
 
-        if let Err(clear_error) = self.journal.clear() {
+        let recovery_result = match self.layers.first() {
+            Some(layer) => self.journal.write(&layer.prior_snapshot),
+            None => self.journal.clear(),
+        };
+        if let Err(recovery_error) = recovery_result {
             self.paused = true;
             return AutomationEvent::Critical {
                 profile_id: Some(profile_id),
                 error: AppError::recovery(
-                    "rollback_journal_clear_failed",
+                    "rollback_recovery_update_failed",
                     format!(
-                        "The display state was rolled back after an apply failure, but the recovery journal could not be cleared: {clear_error}"
+                        "The display state was rolled back after an apply failure, but durable recovery state could not be updated: {recovery_error}"
                     ),
                 ),
             };
