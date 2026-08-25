@@ -2,6 +2,7 @@ pub mod automation;
 pub mod backend;
 pub mod domain;
 pub mod error;
+pub mod integrations;
 pub mod process;
 pub mod storage;
 

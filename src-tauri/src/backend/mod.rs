@@ -5,6 +5,8 @@ use crate::{
     error::AppError,
 };
 
+pub mod gamescope;
+
 /// Platform-neutral boundary for display discovery and reversible changes.
 #[async_trait]
 pub trait DisplayBackend: Send + Sync {
