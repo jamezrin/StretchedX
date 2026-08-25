@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    domain::display::{BackendCapabilities, DisplaySnapshot, Resolution, ScalingMode},
+    domain::{
+        SCHEMA_VERSION,
+        display::{BackendCapabilities, DisplaySnapshot, Resolution, ScalingMode},
+        validate_schema_version,
+    },
     error::AppError,
 };
 
@@ -25,7 +29,7 @@ pub struct ExecutableMatcher {
     pub executable_name: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameProfile {
     pub schema_version: u32,
@@ -37,8 +41,41 @@ pub struct GameProfile {
     pub enabled: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameProfileData {
+    schema_version: u32,
+    id: Uuid,
+    game: Game,
+    target_display_id: String,
+    display_settings: DisplaySettings,
+    automation_rules: AutomationRules,
+    enabled: bool,
+}
+
+impl<'de> Deserialize<'de> for GameProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let data = GameProfileData::deserialize(deserializer)?;
+        validate_schema_version(data.schema_version).map_err(serde::de::Error::custom)?;
+
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            id: data.id,
+            game: data.game,
+            target_display_id: data.target_display_id,
+            display_settings: data.display_settings,
+            automation_rules: data.automation_rules,
+            enabled: data.enabled,
+        })
+    }
+}
+
 impl GameProfile {
     pub fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
+        validate_schema_version(self.schema_version)?;
         self.display_settings.validate(capabilities)?;
 
         if self.target_display_id.trim().is_empty() {
@@ -146,7 +183,10 @@ pub enum ActiveProfileStatus {
 #[cfg(test)]
 mod tests {
     use super::{AutomationRules, DisplaySettings, ExecutableMatcher, Game, GameProfile};
-    use crate::domain::display::{BackendCapabilities, Resolution, ScalingMode};
+    use crate::domain::{
+        SCHEMA_VERSION,
+        display::{BackendCapabilities, Resolution, ScalingMode},
+    };
     use uuid::Uuid;
 
     mod fixtures {
@@ -154,7 +194,7 @@ mod tests {
 
         pub fn stretch_profile() -> GameProfile {
             GameProfile {
-                schema_version: 1,
+                schema_version: SCHEMA_VERSION,
                 id: Uuid::nil(),
                 game: Game {
                     id: Uuid::nil(),
@@ -223,5 +263,37 @@ mod tests {
                 .code(),
             "unsupported_refresh_rate"
         );
+    }
+
+    #[test]
+    fn profile_schema_version_one_is_accepted() {
+        let profile = fixtures::stretch_profile();
+
+        assert_eq!(profile.schema_version, SCHEMA_VERSION);
+        assert!(profile.validate(&BackendCapabilities::all()).is_ok());
+    }
+
+    #[test]
+    fn profile_rejects_an_unsupported_schema_version_during_validation() {
+        let mut profile = fixtures::stretch_profile();
+        profile.schema_version = 2;
+
+        assert_eq!(
+            profile
+                .validate(&BackendCapabilities::all())
+                .unwrap_err()
+                .code(),
+            "unsupported_schema_version"
+        );
+    }
+
+    #[test]
+    fn profile_deserialization_rejects_an_unsupported_schema_version() {
+        let mut json = serde_json::to_value(fixtures::stretch_profile()).unwrap();
+        json["schemaVersion"] = 2.into();
+
+        let error = serde_json::from_value::<GameProfile>(json).unwrap_err();
+
+        assert!(error.to_string().contains("unsupported_schema_version"));
     }
 }

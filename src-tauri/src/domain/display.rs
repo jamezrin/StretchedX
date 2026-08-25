@@ -2,7 +2,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::AppError;
+use crate::{
+    domain::{SCHEMA_VERSION, validate_schema_version},
+    error::AppError,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +64,7 @@ pub struct Display {
     pub primary: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplaySnapshot {
     pub schema_version: u32,
@@ -69,6 +72,40 @@ pub struct DisplaySnapshot {
     pub captured_at: DateTime<Utc>,
     pub payload: Value,
     pub summary: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplaySnapshotData {
+    schema_version: u32,
+    backend_id: String,
+    captured_at: DateTime<Utc>,
+    payload: Value,
+    summary: String,
+}
+
+impl<'de> Deserialize<'de> for DisplaySnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let data = DisplaySnapshotData::deserialize(deserializer)?;
+        validate_schema_version(data.schema_version).map_err(serde::de::Error::custom)?;
+
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            backend_id: data.backend_id,
+            captured_at: data.captured_at,
+            payload: data.payload,
+            summary: data.summary,
+        })
+    }
+}
+
+impl DisplaySnapshot {
+    pub fn validate(&self) -> Result<(), AppError> {
+        validate_schema_version(self.schema_version)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -143,7 +180,21 @@ impl BackendCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendCapabilities, DisplayMode, Resolution, ScalingMode};
+    use chrono::Utc;
+    use serde_json::json;
+
+    use super::{BackendCapabilities, DisplayMode, DisplaySnapshot, Resolution, ScalingMode};
+    use crate::domain::SCHEMA_VERSION;
+
+    fn snapshot() -> DisplaySnapshot {
+        DisplaySnapshot {
+            schema_version: SCHEMA_VERSION,
+            backend_id: "test-backend".into(),
+            captured_at: Utc::now(),
+            payload: json!({ "mode": "native" }),
+            summary: "Test snapshot".into(),
+        }
+    }
 
     #[test]
     fn resolution_rejects_zero_dimensions() {
@@ -168,5 +219,27 @@ mod tests {
 
         assert!(capabilities.supports_scaling(ScalingMode::Stretch));
         assert!(!BackendCapabilities::none().supports_scaling(ScalingMode::Stretch));
+    }
+
+    #[test]
+    fn snapshot_schema_version_one_deserializes() {
+        let json = serde_json::to_value(snapshot()).unwrap();
+
+        assert_eq!(
+            serde_json::from_value::<DisplaySnapshot>(json)
+                .unwrap()
+                .schema_version,
+            SCHEMA_VERSION
+        );
+    }
+
+    #[test]
+    fn snapshot_deserialization_rejects_an_unsupported_schema_version() {
+        let mut json = serde_json::to_value(snapshot()).unwrap();
+        json["schemaVersion"] = 2.into();
+
+        let error = serde_json::from_value::<DisplaySnapshot>(json).unwrap_err();
+
+        assert!(error.to_string().contains("unsupported_schema_version"));
     }
 }
