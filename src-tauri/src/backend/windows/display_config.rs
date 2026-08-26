@@ -20,10 +20,14 @@ use windows::{
             DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, DISPLAYCONFIG_VIDEO_SIGNAL_INFO,
             DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0, DisplayConfigGetDeviceInfo,
             GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QDC_VIRTUAL_MODE_AWARE,
-            QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
-            SDC_VALIDATE, SDC_VIRTUAL_MODE_AWARE, SET_DISPLAY_CONFIG_FLAGS, SetDisplayConfig,
+            QDC_VIRTUAL_REFRESH_RATE_AWARE, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SDC_VIRTUAL_MODE_AWARE,
+            SDC_VIRTUAL_REFRESH_RATE_AWARE, SET_DISPLAY_CONFIG_FLAGS, SetDisplayConfig,
         },
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID, POINTL, RECTL, WIN32_ERROR},
+        Foundation::{
+            ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, LUID, POINTL, RECTL,
+            WIN32_ERROR,
+        },
         Graphics::Gdi::{DEVMODEW, ENUM_DISPLAY_SETTINGS_MODE, EnumDisplaySettingsW},
     },
     core::{BOOL, PCWSTR},
@@ -31,8 +35,10 @@ use windows::{
 
 use super::conversion::{
     AdapterLuid, DesktopImageMode, ModeCandidate, ModeRecord, ModeRecordKind, PathRecord, Point,
-    Rational, Rect, Size, SourceMode, TargetKey, TargetMode, TargetRecord, WindowsDisplaySnapshot,
-    apply_mode_to_target, millihertz, select_mode, unrelated_paths_preserved,
+    Rational, Rect, RefreshPrecision, RestorePreparation, Size, SourceMode, TargetKey, TargetMode,
+    TargetRecord, WindowsDisplaySnapshot, applied_topology_matches, apply_mode_to_target,
+    millihertz, native_scaling_sizes_valid, preferred_rollback_platform_code, prepare_restore,
+    select_mode,
 };
 use crate::{
     backend::DisplayBackend,
@@ -48,7 +54,6 @@ const MAX_QUERY_ATTEMPTS: usize = 8;
 const PATH_SUPPORT_VIRTUAL_MODE: u32 = 0x0000_0008;
 const VIRTUAL_MODE_INDEX_INVALID: u32 = 0xffff;
 const MAX_ENUMERATED_MODES: u32 = 16_384;
-const REFRESH_VERIFICATION_TOLERANCE_MILLIHERTZ: u32 = 100;
 
 /// Native Windows 10/11 backend built on Connecting and Configuring Displays (CCD).
 #[derive(Clone, Copy, Debug, Default)]
@@ -166,6 +171,17 @@ impl DisplayBackend for WindowsDisplayBackend {
             )
         })?;
 
+        if !native_scaling_sizes_valid(
+            game_size,
+            output_size,
+            profile.display_settings.scaling_mode == ScalingMode::Native,
+        ) {
+            return Err(AppError::validation(
+                "native_scaling_requires_matching_resolutions",
+                "Windows Native scaling requires identical game/source and output resolutions; use Stretch or Fit when they differ.",
+            ));
+        }
+
         let mut desired =
             apply_mode_to_target(&original, &target.stable_id, game_size, selected_output)
                 .map_err(|error| {
@@ -193,18 +209,7 @@ impl DisplayBackend for WindowsDisplayBackend {
             return rollback_after_failure(&original, apply_error);
         }
 
-        let verification = verify_applied_mode(
-            &original,
-            &target.stable_id,
-            game_size,
-            selected_output.size,
-            millihertz(selected_output.refresh_rate).ok_or_else(|| {
-                AppError::validation(
-                    "invalid_refresh_rate",
-                    "The selected Windows refresh rate could not be represented in millihertz.",
-                )
-            })?,
-        );
+        let verification = verify_applied_topology(&desired, &target.stable_id, selected_output);
         if let Err(verification_error) = verification {
             return rollback_after_failure(&original, verification_error);
         }
@@ -224,14 +229,24 @@ impl DisplayBackend for WindowsDisplayBackend {
             ));
         }
 
-        let snapshot: WindowsDisplaySnapshot = serde_json::from_value(snapshot.payload.clone())
+        let saved: WindowsDisplaySnapshot = serde_json::from_value(snapshot.payload.clone())
             .map_err(|error| {
                 AppError::validation(
                     "invalid_windows_snapshot",
                     format!("The Windows DisplayConfig snapshot is invalid: {error}"),
                 )
             })?;
-        let native = native_from_snapshot(&snapshot)?;
+        let current = capture_snapshot()?;
+        let remapped = match prepare_restore(&saved, &current).map_err(|error| {
+            AppError::validation(
+                "unsafe_windows_restore_topology",
+                format!("The saved Windows topology cannot be safely restored: {error}"),
+            )
+        })? {
+            RestorePreparation::AlreadyRestored => return Ok(()),
+            RestorePreparation::Apply(remapped) => remapped,
+        };
+        let native = native_from_snapshot(&remapped)?;
         validate_native_configuration(&native, false)?;
         apply_native_configuration(&native, false)
     }
@@ -240,10 +255,25 @@ impl DisplayBackend for WindowsDisplayBackend {
 struct NativeConfiguration {
     paths: Vec<DISPLAYCONFIG_PATH_INFO>,
     modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+    virtual_refresh_rate_aware: bool,
 }
 
 fn query_active_configuration() -> Result<NativeConfiguration, AppError> {
-    let flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE;
+    match query_active_configuration_with_awareness(true) {
+        Err(error) if error.platform_code == Some(i64::from(ERROR_INVALID_PARAMETER.0)) => {
+            query_active_configuration_with_awareness(false)
+        }
+        result => result,
+    }
+}
+
+fn query_active_configuration_with_awareness(
+    virtual_refresh_rate_aware: bool,
+) -> Result<NativeConfiguration, AppError> {
+    let mut flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE;
+    if virtual_refresh_rate_aware {
+        flags |= QDC_VIRTUAL_REFRESH_RATE_AWARE;
+    }
 
     for _ in 0..MAX_QUERY_ATTEMPTS {
         let mut path_count = 0;
@@ -274,7 +304,11 @@ fn query_active_configuration() -> Result<NativeConfiguration, AppError> {
         ensure_win32_success("QueryDisplayConfig", status)?;
         paths.truncate(path_count as usize);
         modes.truncate(mode_count as usize);
-        return Ok(NativeConfiguration { paths, modes });
+        return Ok(NativeConfiguration {
+            paths,
+            modes,
+            virtual_refresh_rate_aware,
+        });
     }
 
     Err(platform_error(
@@ -312,6 +346,7 @@ fn snapshot_from_native(native: &NativeConfiguration) -> Result<WindowsDisplaySn
     }
 
     Ok(WindowsDisplaySnapshot {
+        virtual_refresh_rate_aware: native.virtual_refresh_rate_aware,
         paths,
         modes,
         targets,
@@ -499,10 +534,10 @@ fn enumerate_modes(source_device_name: &str) -> Vec<ModeCandidate> {
         {
             continue;
         }
-        modes.push(ModeCandidate::new(
+        modes.push(ModeCandidate::nominal(
             mode.dmPelsWidth,
             mode.dmPelsHeight,
-            Rational::new(mode.dmDisplayFrequency, 1),
+            mode.dmDisplayFrequency,
         ));
     }
 
@@ -516,6 +551,10 @@ fn deduplicate_modes(modes: &mut Vec<ModeCandidate>) {
             mode.size.width,
             mode.size.height,
             millihertz(mode.refresh_rate).unwrap_or(0),
+            match mode.refresh_precision {
+                RefreshPrecision::Exact => 0,
+                RefreshPrecision::Nominal => 1,
+            },
         )
     });
     modes.dedup();
@@ -630,6 +669,7 @@ fn current_target_mode(snapshot: &WindowsDisplaySnapshot, key: TargetKey) -> Opt
         return Some(ModeCandidate {
             size: mode.active_size,
             refresh_rate: mode.vertical_sync_frequency,
+            refresh_precision: RefreshPrecision::Exact,
         });
     }
 
@@ -676,85 +716,16 @@ fn mode_index(raw: u32, flags: u32) -> Option<usize> {
     (index != VIRTUAL_MODE_INDEX_INVALID).then_some(index as usize)
 }
 
-fn verify_applied_mode(
-    original: &WindowsDisplaySnapshot,
+fn verify_applied_topology(
+    expected: &WindowsDisplaySnapshot,
     stable_id: &str,
-    expected_source_size: Size,
-    expected_target_size: Size,
-    expected_refresh_millihertz: u32,
+    selected_output_mode: ModeCandidate,
 ) -> Result<(), AppError> {
     let current = capture_snapshot()?;
-    if !unrelated_paths_preserved(original, &current, stable_id) {
+    if !applied_topology_matches(expected, &current, stable_id, selected_output_mode) {
         return Err(AppError::backend(
-            "unrelated_display_topology_changed",
-            "Windows changed an unrelated display path while applying the selected profile.",
-            None,
-        ));
-    }
-    let target = current
-        .targets
-        .iter()
-        .find(|target| target.stable_id.eq_ignore_ascii_case(stable_id))
-        .ok_or_else(|| {
-            AppError::backend(
-                "display_mode_verification_failed",
-                "The target display disappeared after SetDisplayConfig applied the profile.",
-                None,
-            )
-        })?;
-    let path = current
-        .paths
-        .iter()
-        .find(|path| path_target_key(path) == target.key)
-        .ok_or_else(|| {
-            AppError::backend(
-                "display_mode_verification_failed",
-                "The target display path disappeared after SetDisplayConfig applied the profile.",
-                None,
-            )
-        })?;
-    let source = source_mode(&current, path).ok_or_else(|| {
-        AppError::backend(
-            "display_mode_verification_failed",
-            "Windows did not report the applied source mode.",
-            None,
-        )
-    })?;
-    let target_mode = current_target_mode(&current, target.key).ok_or_else(|| {
-        AppError::backend(
-            "display_mode_verification_failed",
-            "Windows did not report the applied target mode.",
-            None,
-        )
-    })?;
-    let actual_refresh = millihertz(target_mode.refresh_rate).ok_or_else(|| {
-        AppError::backend(
-            "display_mode_verification_failed",
-            "Windows reported an invalid applied refresh rate.",
-            None,
-        )
-    })?;
-    let refresh_difference = actual_refresh.abs_diff(expected_refresh_millihertz);
-
-    if Size::new(source.width, source.height) != expected_source_size
-        || target_mode.size != expected_target_size
-        || refresh_difference > REFRESH_VERIFICATION_TOLERANCE_MILLIHERTZ
-    {
-        return Err(AppError::backend(
-            "display_mode_verification_failed",
-            format!(
-                "Windows applied source {}x{}, target {}x{} at {} mHz instead of source {}x{}, target {}x{} at {} mHz.",
-                source.width,
-                source.height,
-                target_mode.size.width,
-                target_mode.size.height,
-                actual_refresh,
-                expected_source_size.width,
-                expected_source_size.height,
-                expected_target_size.width,
-                expected_target_size.height,
-                expected_refresh_millihertz,
-            ),
+            "display_topology_verification_failed",
+            "Windows normalized fields outside the requested source size, target timing/refresh, and CCD scaling intent; the pre-apply topology will be restored.",
             None,
         ));
     }
@@ -782,7 +753,11 @@ fn native_from_snapshot(
         .iter()
         .map(mode_record_to_native)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(NativeConfiguration { paths, modes })
+    Ok(NativeConfiguration {
+        paths,
+        modes,
+        virtual_refresh_rate_aware: snapshot.virtual_refresh_rate_aware,
+    })
 }
 
 fn path_record_to_native(path: &PathRecord) -> Result<DISPLAYCONFIG_PATH_INFO, AppError> {
@@ -890,6 +865,9 @@ fn validate_native_configuration(
     allow_changes: bool,
 ) -> Result<(), AppError> {
     let mut flags = SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE;
+    if native.virtual_refresh_rate_aware {
+        flags |= SDC_VIRTUAL_REFRESH_RATE_AWARE;
+    }
     if allow_changes {
         flags |= SDC_ALLOW_CHANGES;
     }
@@ -901,6 +879,9 @@ fn apply_native_configuration(
     allow_changes: bool,
 ) -> Result<(), AppError> {
     let mut flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE;
+    if native.virtual_refresh_rate_aware {
+        flags |= SDC_VIRTUAL_REFRESH_RATE_AWARE;
+    }
     if allow_changes {
         flags |= SDC_ALLOW_CHANGES;
     }
@@ -928,10 +909,16 @@ fn rollback_after_failure(
         Err(rollback_error) => Err(AppError::backend(
             "display_apply_and_rollback_failed",
             format!(
-                "{} Immediate DisplayConfig rollback also failed: {}",
-                original_error, rollback_error
+                "{} (apply Windows status {:?}). Immediate DisplayConfig rollback also failed: {} (rollback Windows status {:?}).",
+                original_error,
+                original_error.platform_code,
+                rollback_error,
+                rollback_error.platform_code,
             ),
-            original_error.platform_code,
+            preferred_rollback_platform_code(
+                original_error.platform_code,
+                rollback_error.platform_code,
+            ),
         )),
     }
 }

@@ -2,15 +2,22 @@
 
 ## Status and scope
 
-This checklist is required before calling the Windows backend hardware-validated. The backend has
-been compile-checked against the Windows Rust target and its platform-neutral topology conversion
-is covered by automated tests. It has **not** been exercised on Windows display hardware in the
-Linux development environment.
+This checklist is required before calling the Windows backend hardware-validated. The owned native
+Rust source has been compile-checked in a build-script-free harness against the Windows GNU Rust
+target and its platform-neutral topology conversion is covered by automated tests. The full Tauri
+Windows target remains unverified on this Linux host because the MinGW `windres` resource compiler
+is unavailable. The backend has **not** been exercised on Windows display hardware.
 
 GameResX v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel
 vendor APIs. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
 a particular stretch policy. Confirm the desired GPU/monitor scaling policy before testing Stretch.
 Fill/crop and Integer are reported unsupported by this backend.
+
+`EnumDisplaySettingsW` exposes whole-Hz nominal refresh buckets. GameResX tracks those entries as
+nominal rather than exact CCD rationals: nominal 60 and 120 Hz may result in exact CCD timings of
+59.94 and 119.88 Hz. Record both the requested nominal value and the rational rate reported after
+apply. On Windows 11 the backend first requests virtual-refresh-rate-aware CCD queries and uses
+matching SetDisplayConfig flags; an older system must exercise the compatible non-aware fallback.
 
 ## Independent implementation and license notes
 
@@ -62,6 +69,8 @@ journal:
 1. Put two displays in Extend mode with different resolutions and non-zero horizontal positions.
 2. In GameResX, choose the non-primary display and an enumerated game resolution, output
    resolution, and refresh rate.
+   Native is valid only when the game/source and output resolutions are identical; choose Stretch
+   or Fit for deliberately different sizes.
 3. Apply the profile.
 4. Confirm the selected display reaches the requested source/output sizes and refresh.
 5. Confirm the unrelated display retains its resolution, refresh, rotation, active state, and
@@ -109,14 +118,22 @@ active journal after a successful restore.
 
 ### 6. Reboot recovery
 
-1. Launch the game and wait for the changed display mode and durable recovery journal.
-2. Force-terminate GameResX so normal restoration cannot run; do not manually clear recovery.
-3. Reboot Windows, launch GameResX, and accept/observe startup recovery.
+1. Record each connected monitor's `monitorDevicePath` and the current adapter LUID, target ID, and
+   source ID from a diagnostic snapshot.
+2. Launch the game and wait for the changed display mode and durable recovery journal.
+3. Force-terminate GameResX so normal restoration cannot run; do not manually clear recovery.
+4. Reboot Windows. If practical, disconnect/reconnect the same monitor or update/restart the
+   display adapter so runtime LUID/source/target identifiers are reassigned without changing the
+   connected `monitorDevicePath` set.
+5. Capture the post-reboot identifiers, launch GameResX, and accept/observe startup recovery.
+6. Repeat once with one saved monitor disconnected before recovery.
 
-Pass: startup recovery applies the captured complete path/mode arrays, restores both displays'
-baseline topology, and clears the journal only after success. If the monitor set changed during the
-reboot, GameResX must retain the journal and report the Windows status instead of pretending the
-restore succeeded.
+Pass: when only runtime identifiers changed, startup recovery matches every display by its stable,
+case-insensitive `monitorDevicePath`, remaps every saved source/target/desktop mode record to the
+current identifiers, restores both displays' baseline topology, and clears the journal only after
+success. If the baseline is already active, recovery performs no SetDisplayConfig call. If monitor
+paths were added, removed, duplicated, or the source/clone mapping became ambiguous, GameResX must
+retain the journal and report `unsafe_windows_restore_topology` instead of submitting stale LUIDs.
 
 ### 7. Clone-topology safety
 

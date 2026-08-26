@@ -72,6 +72,16 @@ pub struct Rect {
 pub struct ModeCandidate {
     pub size: Size,
     pub refresh_rate: Rational,
+    #[serde(default)]
+    pub refresh_precision: RefreshPrecision,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshPrecision {
+    #[default]
+    Exact,
+    Nominal,
 }
 
 impl ModeCandidate {
@@ -79,6 +89,15 @@ impl ModeCandidate {
         Self {
             size: Size::new(width, height),
             refresh_rate,
+            refresh_precision: RefreshPrecision::Exact,
+        }
+    }
+
+    pub const fn nominal(width: u32, height: u32, refresh_hertz: u32) -> Self {
+        Self {
+            size: Size::new(width, height),
+            refresh_rate: Rational::new(refresh_hertz, 1),
+            refresh_precision: RefreshPrecision::Nominal,
         }
     }
 }
@@ -113,12 +132,28 @@ impl PathRecord {
         }
     }
 
-    fn source_mode_index(&self) -> Option<usize> {
+    pub fn source_mode_index(&self) -> Option<usize> {
         self.mode_index(self.source_mode_info)
     }
 
-    fn target_mode_index(&self) -> Option<usize> {
+    pub fn target_mode_index(&self) -> Option<usize> {
         self.mode_index(self.target_mode_info)
+    }
+
+    pub fn clone_group_id(&self) -> Option<u16> {
+        if self.flags & PATH_SUPPORT_VIRTUAL_MODE == 0 {
+            return None;
+        }
+        let id = self.source_mode_info as u16;
+        (id != VIRTUAL_MODE_INDEX_INVALID as u16).then_some(id)
+    }
+
+    pub fn desktop_image_index(&self) -> Option<usize> {
+        if self.flags & PATH_SUPPORT_VIRTUAL_MODE == 0 {
+            return None;
+        }
+        let index = self.target_mode_info & VIRTUAL_MODE_INDEX_INVALID;
+        (index != VIRTUAL_MODE_INDEX_INVALID).then_some(index as usize)
     }
 
     fn mode_index(&self, raw_mode_info: u32) -> Option<usize> {
@@ -212,6 +247,8 @@ pub struct TargetRecord {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowsDisplaySnapshot {
+    #[serde(default)]
+    pub virtual_refresh_rate_aware: bool,
     pub paths: Vec<PathRecord>,
     pub modes: Vec<ModeRecord>,
     pub targets: Vec<TargetRecord>,
@@ -227,6 +264,18 @@ pub enum ConversionError {
     SharedSourceMode,
     #[error("the selected display mode is invalid")]
     InvalidMode,
+    #[error("the connected monitor set differs from the saved snapshot")]
+    ChangedMonitorSet,
+    #[error("the display topology cannot be mapped unambiguously")]
+    AmbiguousTopology,
+    #[error("virtual refresh-rate awareness differs from the saved snapshot")]
+    VirtualRefreshAwarenessChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestorePreparation {
+    AlreadyRestored,
+    Apply(WindowsDisplaySnapshot),
 }
 
 /// Produces a stable, case-insensitive profile identifier from the CCD monitor path.
@@ -253,10 +302,315 @@ pub fn select_mode(
     requested_size: Size,
     requested_refresh_millihertz: u32,
 ) -> Option<ModeCandidate> {
-    modes.iter().copied().find(|mode| {
-        mode.size == requested_size
-            && millihertz(mode.refresh_rate) == Some(requested_refresh_millihertz)
+    let requested = Rational::new(requested_refresh_millihertz, 1_000);
+    modes
+        .iter()
+        .copied()
+        .filter(|mode| mode.size == requested_size && mode_refresh_matches(*mode, requested))
+        .min_by_key(|mode| match mode.refresh_precision {
+            RefreshPrecision::Exact => 0,
+            RefreshPrecision::Nominal => 1,
+        })
+}
+
+/// Matches exact CCD rationals exactly and GDI nominal rates by their rounded whole-Hz bucket.
+pub fn mode_refresh_matches(expected: ModeCandidate, actual: Rational) -> bool {
+    let Some(expected_millihertz) = millihertz(expected.refresh_rate) else {
+        return false;
+    };
+    let Some(actual_millihertz) = millihertz(actual) else {
+        return false;
+    };
+
+    match expected.refresh_precision {
+        RefreshPrecision::Exact => expected_millihertz == actual_millihertz,
+        RefreshPrecision::Nominal => {
+            rounded_hertz(expected_millihertz) == rounded_hertz(actual_millihertz)
+        }
+    }
+}
+
+fn rounded_hertz(millihertz: u32) -> u32 {
+    millihertz.saturating_add(500) / 1_000
+}
+
+pub fn native_scaling_sizes_valid(source_size: Size, output_size: Size, native: bool) -> bool {
+    !native || source_size == output_size
+}
+
+pub fn preferred_rollback_platform_code(
+    apply_code: Option<i64>,
+    rollback_code: Option<i64>,
+) -> Option<i64> {
+    rollback_code.or(apply_code)
+}
+
+/// Rebinds persisted runtime identifiers to the current devices using monitor device paths.
+pub fn prepare_restore(
+    saved: &WindowsDisplaySnapshot,
+    current: &WindowsDisplaySnapshot,
+) -> Result<RestorePreparation, ConversionError> {
+    if saved.virtual_refresh_rate_aware != current.virtual_refresh_rate_aware {
+        return Err(ConversionError::VirtualRefreshAwarenessChanged);
+    }
+    if saved.targets.len() != current.targets.len()
+        || saved.paths.len() != current.paths.len()
+        || saved.targets.len() != saved.paths.len()
+    {
+        return Err(ConversionError::ChangedMonitorSet);
+    }
+    if !monitor_identities_unique(&saved.targets)
+        || !monitor_identities_unique(&current.targets)
+        || !mode_identifiers_unique(&saved.modes)
+        || !mode_identifiers_unique(&current.modes)
+        || !all_modes_referenced(saved)
+        || !all_modes_referenced(current)
+    {
+        return Err(ConversionError::AmbiguousTopology);
+    }
+
+    let mut mappings = Vec::with_capacity(saved.targets.len());
+    for saved_target in &saved.targets {
+        let saved_monitor_identity =
+            monitor_identity(saved_target).ok_or(ConversionError::AmbiguousTopology)?;
+        let current_matches = current
+            .targets
+            .iter()
+            .filter(|target| monitor_identity(target).as_deref() == Some(&saved_monitor_identity))
+            .collect::<Vec<_>>();
+        let [current_target] = current_matches.as_slice() else {
+            return Err(ConversionError::ChangedMonitorSet);
+        };
+        let saved_path = unique_path_for_target(saved, saved_target.key)?;
+        let current_path = unique_path_for_target(current, current_target.key)?;
+        mappings.push(RuntimeMapping {
+            old_target: saved_target.key,
+            new_target: current_target.key,
+            old_source_adapter: saved_path.source_adapter_id,
+            old_source_id: saved_path.source_id,
+            new_source_adapter: current_path.source_adapter_id,
+            new_source_id: current_path.source_id,
+            current_target: (*current_target).clone(),
+        });
+    }
+
+    let mut remapped = saved.clone();
+    for path in &mut remapped.paths {
+        let mapping = mapping_for_target(&mappings, path.target_key())?;
+        path.source_adapter_id = mapping.new_source_adapter;
+        path.source_id = mapping.new_source_id;
+        path.target_adapter_id = mapping.new_target.adapter_id;
+        path.target_id = mapping.new_target.target_id;
+    }
+    for mode in &mut remapped.modes {
+        match mode.kind {
+            ModeRecordKind::Source(_) => {
+                let source_matches = mappings
+                    .iter()
+                    .filter(|mapping| {
+                        mapping.old_source_adapter == mode.adapter_id
+                            && mapping.old_source_id == mode.id
+                    })
+                    .collect::<Vec<_>>();
+                let Some(first) = source_matches.first() else {
+                    return Err(ConversionError::AmbiguousTopology);
+                };
+                if source_matches.iter().any(|mapping| {
+                    mapping.new_source_adapter != first.new_source_adapter
+                        || mapping.new_source_id != first.new_source_id
+                }) {
+                    return Err(ConversionError::AmbiguousTopology);
+                }
+                mode.adapter_id = first.new_source_adapter;
+                mode.id = first.new_source_id;
+            }
+            ModeRecordKind::Target(_) | ModeRecordKind::DesktopImage(_) => {
+                let mapping =
+                    unique_mapping_for_old_target_identity(&mappings, mode.adapter_id, mode.id)?;
+                mode.adapter_id = mapping.new_target.adapter_id;
+                mode.id = mapping.new_target.target_id;
+            }
+        }
+    }
+    remapped.targets = mappings
+        .iter()
+        .map(|mapping| mapping.current_target.clone())
+        .collect();
+
+    if !mode_identifiers_unique(&remapped.modes) || !all_modes_referenced(&remapped) {
+        return Err(ConversionError::AmbiguousTopology);
+    }
+    if exact_topology_semantics_equal(&remapped, current) {
+        Ok(RestorePreparation::AlreadyRestored)
+    } else {
+        Ok(RestorePreparation::Apply(remapped))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RuntimeMapping {
+    old_target: TargetKey,
+    new_target: TargetKey,
+    old_source_adapter: AdapterLuid,
+    old_source_id: u32,
+    new_source_adapter: AdapterLuid,
+    new_source_id: u32,
+    current_target: TargetRecord,
+}
+
+fn monitor_identity(target: &TargetRecord) -> Option<String> {
+    let path = target.monitor_device_path.trim();
+    (!path.is_empty()).then(|| path.to_lowercase())
+}
+
+fn monitor_identities_unique(targets: &[TargetRecord]) -> bool {
+    targets.iter().enumerate().all(|(index, target)| {
+        let Some(identity) = monitor_identity(target) else {
+            return false;
+        };
+        targets[index + 1..]
+            .iter()
+            .all(|other| monitor_identity(other).as_deref() != Some(&identity))
     })
+}
+
+fn unique_path_for_target(
+    snapshot: &WindowsDisplaySnapshot,
+    key: TargetKey,
+) -> Result<&PathRecord, ConversionError> {
+    let paths = snapshot
+        .paths
+        .iter()
+        .filter(|path| path.target_key() == key)
+        .collect::<Vec<_>>();
+    let [path] = paths.as_slice() else {
+        return Err(ConversionError::AmbiguousTopology);
+    };
+    Ok(path)
+}
+
+fn mapping_for_target(
+    mappings: &[RuntimeMapping],
+    key: TargetKey,
+) -> Result<&RuntimeMapping, ConversionError> {
+    let matches = mappings
+        .iter()
+        .filter(|mapping| mapping.old_target == key)
+        .collect::<Vec<_>>();
+    let [mapping] = matches.as_slice() else {
+        return Err(ConversionError::AmbiguousTopology);
+    };
+    Ok(mapping)
+}
+
+fn unique_mapping_for_old_target_identity(
+    mappings: &[RuntimeMapping],
+    adapter_id: AdapterLuid,
+    target_id: u32,
+) -> Result<&RuntimeMapping, ConversionError> {
+    mapping_for_target(
+        mappings,
+        TargetKey {
+            adapter_id,
+            target_id,
+        },
+    )
+}
+
+fn all_modes_referenced(snapshot: &WindowsDisplaySnapshot) -> bool {
+    let mut referenced = vec![false; snapshot.modes.len()];
+    for path in &snapshot.paths {
+        let Some(source_index) = path.source_mode_index() else {
+            return false;
+        };
+        let Some(ModeRecord {
+            adapter_id,
+            id,
+            kind: ModeRecordKind::Source(_),
+        }) = snapshot.modes.get(source_index)
+        else {
+            return false;
+        };
+        if *adapter_id != path.source_adapter_id || *id != path.source_id {
+            return false;
+        }
+        referenced[source_index] = true;
+
+        if let Some(target_index) = path.target_mode_index() {
+            let Some(ModeRecord {
+                adapter_id,
+                id,
+                kind: ModeRecordKind::Target(_),
+            }) = snapshot.modes.get(target_index)
+            else {
+                return false;
+            };
+            if *adapter_id != path.target_adapter_id || *id != path.target_id {
+                return false;
+            }
+            referenced[target_index] = true;
+        }
+        if let Some(desktop_index) = path.desktop_image_index() {
+            let Some(ModeRecord {
+                adapter_id,
+                id,
+                kind: ModeRecordKind::DesktopImage(_),
+            }) = snapshot.modes.get(desktop_index)
+            else {
+                return false;
+            };
+            if *adapter_id != path.target_adapter_id || *id != path.target_id {
+                return false;
+            }
+            referenced[desktop_index] = true;
+        }
+    }
+    referenced.into_iter().all(|value| value)
+}
+
+fn exact_topology_semantics_equal(
+    expected: &WindowsDisplaySnapshot,
+    actual: &WindowsDisplaySnapshot,
+) -> bool {
+    expected.virtual_refresh_rate_aware == actual.virtual_refresh_rate_aware
+        && expected.targets == actual.targets
+        && expected.paths.len() == actual.paths.len()
+        && expected.modes.len() == actual.modes.len()
+        && all_modes_referenced(expected)
+        && all_modes_referenced(actual)
+        && expected
+            .paths
+            .iter()
+            .zip(&actual.paths)
+            .all(|(expected_path, actual_path)| {
+                path_fields_equal(expected_path, actual_path)
+                    && referenced_mode(expected, expected_path.source_mode_index())
+                        == referenced_mode(actual, actual_path.source_mode_index())
+                    && referenced_mode(expected, expected_path.target_mode_index())
+                        == referenced_mode(actual, actual_path.target_mode_index())
+                    && referenced_mode(expected, expected_path.desktop_image_index())
+                        == referenced_mode(actual, actual_path.desktop_image_index())
+            })
+}
+
+fn path_fields_equal(expected: &PathRecord, actual: &PathRecord) -> bool {
+    expected.source_adapter_id == actual.source_adapter_id
+        && expected.source_id == actual.source_id
+        && expected.source_status_flags == actual.source_status_flags
+        && expected.target_adapter_id == actual.target_adapter_id
+        && expected.target_id == actual.target_id
+        && expected.output_technology == actual.output_technology
+        && expected.rotation == actual.rotation
+        && expected.scaling == actual.scaling
+        && expected.refresh_rate == actual.refresh_rate
+        && expected.scan_line_ordering == actual.scan_line_ordering
+        && expected.target_available == actual.target_available
+        && expected.target_status_flags == actual.target_status_flags
+        && expected.flags == actual.flags
+        && expected.clone_group_id() == actual.clone_group_id()
+        && expected.source_mode_index().is_some() == actual.source_mode_index().is_some()
+        && expected.target_mode_index().is_some() == actual.target_mode_index().is_some()
+        && expected.desktop_image_index().is_some() == actual.desktop_image_index().is_some()
 }
 
 /// Builds a changed topology while leaving all non-target paths and modes byte-for-byte equal.
@@ -270,6 +624,9 @@ pub fn apply_mode_to_target(
         || !selected_output_mode.size.is_valid()
         || millihertz(selected_output_mode.refresh_rate).is_none()
     {
+        return Err(ConversionError::InvalidMode);
+    }
+    if !mode_identifiers_unique(&snapshot.modes) {
         return Err(ConversionError::InvalidMode);
     }
 
@@ -293,6 +650,7 @@ pub fn apply_mode_to_target(
     let ModeRecordKind::Source(current_source) = &current_source.kind else {
         return Err(ConversionError::SourceModeNotFound);
     };
+    let source_size_changed = Size::new(current_source.width, current_source.height) != source_size;
     let selected_path = &snapshot.paths[path_index];
     let source_is_shared = snapshot.paths.iter().enumerate().any(|(index, path)| {
         index != path_index
@@ -300,7 +658,16 @@ pub fn apply_mode_to_target(
             && path.source_id == selected_path.source_id
             && path.source_mode_index() == Some(source_mode_index)
     });
-    if source_is_shared && Size::new(current_source.width, current_source.height) != source_size {
+    if source_is_shared && source_size_changed {
+        return Err(ConversionError::SharedSourceMode);
+    }
+    let desktop_mode_index = selected_path.desktop_image_index();
+    let desktop_is_shared = desktop_mode_index.is_some_and(|desktop_index| {
+        snapshot.paths.iter().enumerate().any(|(index, path)| {
+            index != path_index && path.desktop_image_index() == Some(desktop_index)
+        })
+    });
+    if desktop_is_shared && source_size_changed {
         return Err(ConversionError::SharedSourceMode);
     }
 
@@ -324,20 +691,72 @@ pub fn apply_mode_to_target(
     source_mode.width = source_size.width;
     source_mode.height = source_size.height;
 
-    let target_mode_index = changed.modes.len();
-    changed.modes.push(ModeRecord {
-        adapter_id: target_adapter_id,
-        id: target_id,
-        kind: ModeRecordKind::Target(TargetMode {
-            pixel_rate: 0,
-            horizontal_sync_frequency: Rational::new(0, 0),
-            vertical_sync_frequency: selected_output_mode.refresh_rate,
-            active_size: selected_output_mode.size,
-            total_size: Size::new(0, 0),
-            video_standard: 0,
-            scan_line_ordering: 0,
-        }),
-    });
+    if source_size_changed && let Some(desktop_mode_index) = desktop_mode_index {
+        let right = i32::try_from(source_size.width).map_err(|_| ConversionError::InvalidMode)?;
+        let bottom = i32::try_from(source_size.height).map_err(|_| ConversionError::InvalidMode)?;
+        let desktop_mode = changed
+            .modes
+            .get_mut(desktop_mode_index)
+            .ok_or(ConversionError::InvalidMode)?;
+        if desktop_mode.adapter_id != target_adapter_id || desktop_mode.id != target_id {
+            return Err(ConversionError::InvalidMode);
+        }
+        let ModeRecordKind::DesktopImage(desktop_mode) = &mut desktop_mode.kind else {
+            return Err(ConversionError::InvalidMode);
+        };
+        let full_surface = Rect {
+            left: 0,
+            top: 0,
+            right,
+            bottom,
+        };
+        desktop_mode.path_source_size = source_size;
+        desktop_mode.desktop_image_region = full_surface;
+        desktop_mode.desktop_image_clip = full_surface;
+    }
+
+    let selected_target_mode = TargetMode {
+        pixel_rate: 0,
+        horizontal_sync_frequency: Rational::new(0, 0),
+        vertical_sync_frequency: selected_output_mode.refresh_rate,
+        active_size: selected_output_mode.size,
+        total_size: Size::new(0, 0),
+        video_standard: 0,
+        scan_line_ordering: 0,
+    };
+    let target_mode_index = if let Some(index) = changed.paths[path_index].target_mode_index() {
+        let target_mode = changed
+            .modes
+            .get_mut(index)
+            .ok_or(ConversionError::InvalidMode)?;
+        if target_mode.adapter_id != target_adapter_id || target_mode.id != target_id {
+            return Err(ConversionError::InvalidMode);
+        }
+        let ModeRecordKind::Target(target_mode) = &mut target_mode.kind else {
+            return Err(ConversionError::InvalidMode);
+        };
+        *target_mode = selected_target_mode;
+        index
+    } else {
+        if let Some((index, target_mode)) =
+            changed.modes.iter_mut().enumerate().find(|(_, mode)| {
+                mode.adapter_id == target_adapter_id
+                    && mode.id == target_id
+                    && matches!(mode.kind, ModeRecordKind::Target(_))
+            })
+        {
+            target_mode.kind = ModeRecordKind::Target(selected_target_mode);
+            index
+        } else {
+            let index = changed.modes.len();
+            changed.modes.push(ModeRecord {
+                adapter_id: target_adapter_id,
+                id: target_id,
+                kind: ModeRecordKind::Target(selected_target_mode),
+            });
+            index
+        }
+    };
 
     let path = &mut changed.paths[path_index];
     path.refresh_rate = selected_output_mode.refresh_rate;
@@ -345,6 +764,139 @@ pub fn apply_mode_to_target(
     path.set_target_mode_index(target_mode_index)?;
 
     Ok(changed)
+}
+
+fn mode_identifiers_unique(modes: &[ModeRecord]) -> bool {
+    modes.iter().enumerate().all(|(index, mode)| {
+        modes[index + 1..].iter().all(|other| {
+            mode.adapter_id != other.adapter_id
+                || mode.id != other.id
+                || mode_kind_discriminant(&mode.kind) != mode_kind_discriminant(&other.kind)
+        })
+    })
+}
+
+fn mode_kind_discriminant(kind: &ModeRecordKind) -> u8 {
+    match kind {
+        ModeRecordKind::Source(_) => 1,
+        ModeRecordKind::Target(_) => 2,
+        ModeRecordKind::DesktopImage(_) => 3,
+    }
+}
+
+/// Compares a post-apply query with the desired topology, allowing only the requested target
+/// timing normalization while requiring every other path and desktop semantic to remain exact.
+pub fn applied_topology_matches(
+    expected: &WindowsDisplaySnapshot,
+    actual: &WindowsDisplaySnapshot,
+    selected_stable_id: &str,
+    selected_output_mode: ModeCandidate,
+) -> bool {
+    if expected.virtual_refresh_rate_aware != actual.virtual_refresh_rate_aware
+        || expected.paths.len() != actual.paths.len()
+        || expected.modes.len() != actual.modes.len()
+        || expected.targets != actual.targets
+        || !mode_identifiers_unique(&expected.modes)
+        || !mode_identifiers_unique(&actual.modes)
+        || !all_modes_referenced(expected)
+        || !all_modes_referenced(actual)
+    {
+        return false;
+    }
+    let Some(selected_target) = expected
+        .targets
+        .iter()
+        .find(|target| target.stable_id.eq_ignore_ascii_case(selected_stable_id))
+    else {
+        return false;
+    };
+
+    expected
+        .paths
+        .iter()
+        .zip(&actual.paths)
+        .all(|(expected_path, actual_path)| {
+            if expected_path.target_key() != actual_path.target_key() {
+                return false;
+            }
+            let selected = expected_path.target_key() == selected_target.key;
+            let path_matches = if selected {
+                selected_path_fields_equal(expected_path, actual_path, selected_output_mode)
+            } else {
+                path_fields_equal(expected_path, actual_path)
+            };
+            if !path_matches {
+                return false;
+            }
+
+            let source_matches = referenced_mode(expected, expected_path.source_mode_index())
+                == referenced_mode(actual, actual_path.source_mode_index());
+            let desktop_matches = referenced_mode(expected, expected_path.desktop_image_index())
+                == referenced_mode(actual, actual_path.desktop_image_index());
+            let target_matches = if selected {
+                selected_target_modes_equal(
+                    referenced_mode(expected, expected_path.target_mode_index()),
+                    referenced_mode(actual, actual_path.target_mode_index()),
+                    selected_output_mode,
+                )
+            } else {
+                referenced_mode(expected, expected_path.target_mode_index())
+                    == referenced_mode(actual, actual_path.target_mode_index())
+            };
+
+            source_matches && desktop_matches && target_matches
+        })
+}
+
+fn selected_path_fields_equal(
+    expected: &PathRecord,
+    actual: &PathRecord,
+    selected_output_mode: ModeCandidate,
+) -> bool {
+    expected.source_adapter_id == actual.source_adapter_id
+        && expected.source_id == actual.source_id
+        && expected.source_status_flags == actual.source_status_flags
+        && expected.target_adapter_id == actual.target_adapter_id
+        && expected.target_id == actual.target_id
+        && expected.output_technology == actual.output_technology
+        && expected.rotation == actual.rotation
+        && expected.scaling == actual.scaling
+        && mode_refresh_matches(selected_output_mode, actual.refresh_rate)
+        && expected.target_available == actual.target_available
+        && expected.target_status_flags == actual.target_status_flags
+        && expected.flags == actual.flags
+        && expected.clone_group_id() == actual.clone_group_id()
+        && expected.source_mode_index().is_some() == actual.source_mode_index().is_some()
+        && expected.target_mode_index().is_some() == actual.target_mode_index().is_some()
+        && expected.desktop_image_index().is_some() == actual.desktop_image_index().is_some()
+}
+
+fn selected_target_modes_equal(
+    expected: Option<&ModeRecord>,
+    actual: Option<&ModeRecord>,
+    selected_output_mode: ModeCandidate,
+) -> bool {
+    let (
+        Some(ModeRecord {
+            adapter_id: expected_adapter,
+            id: expected_id,
+            kind: ModeRecordKind::Target(expected_mode),
+        }),
+        Some(ModeRecord {
+            adapter_id: actual_adapter,
+            id: actual_id,
+            kind: ModeRecordKind::Target(actual_mode),
+        }),
+    ) = (expected, actual)
+    else {
+        return expected == actual;
+    };
+
+    expected_adapter == actual_adapter
+        && expected_id == actual_id
+        && expected_mode.active_size == selected_output_mode.size
+        && actual_mode.active_size == selected_output_mode.size
+        && mode_refresh_matches(selected_output_mode, actual_mode.vertical_sync_frequency)
 }
 
 /// Confirms that applying one target did not semantically alter any other active target.

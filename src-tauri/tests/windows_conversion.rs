@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+
 use gameresx_lib::backend::windows::conversion::{
-    AdapterLuid, ConversionError, ModeCandidate, ModeRecord, ModeRecordKind, PathRecord, Point,
-    Rational, Size, SourceMode, TargetKey, TargetMode, TargetRecord, WindowsDisplaySnapshot,
-    apply_mode_to_target, millihertz, select_mode, stable_target_id, unrelated_paths_preserved,
+    AdapterLuid, ConversionError, DesktopImageMode, ModeCandidate, ModeRecord, ModeRecordKind,
+    PathRecord, Point, Rational, Rect, RestorePreparation, Size, SourceMode, TargetKey, TargetMode,
+    TargetRecord, WindowsDisplaySnapshot, applied_topology_matches, apply_mode_to_target,
+    millihertz, mode_refresh_matches, native_scaling_sizes_valid, preferred_rollback_platform_code,
+    prepare_restore, select_mode, stable_target_id, unrelated_paths_preserved,
 };
 
 fn adapter(low_part: u32) -> AdapterLuid {
@@ -66,11 +70,30 @@ fn target_mode(adapter_id: AdapterLuid, target_id: u32, width: u32, height: u32)
     }
 }
 
+fn desktop_mode(adapter_id: AdapterLuid, target_id: u32, width: u32, height: u32) -> ModeRecord {
+    let region = Rect {
+        left: 0,
+        top: 0,
+        right: width as i32,
+        bottom: height as i32,
+    };
+    ModeRecord {
+        adapter_id,
+        id: target_id,
+        kind: ModeRecordKind::DesktopImage(DesktopImageMode {
+            path_source_size: Size::new(width, height),
+            desktop_image_region: region,
+            desktop_image_clip: region,
+        }),
+    }
+}
+
 fn topology() -> WindowsDisplaySnapshot {
     let first_adapter = adapter(11);
     let second_adapter = adapter(22);
 
     WindowsDisplaySnapshot {
+        virtual_refresh_rate_aware: true,
         paths: vec![path(first_adapter, 0, 7, 0), path(second_adapter, 1, 9, 1)],
         modes: vec![
             source_mode(first_adapter, 0, 2_560, 1_440, 0),
@@ -111,6 +134,42 @@ fn topology() -> WindowsDisplaySnapshot {
     }
 }
 
+fn rekeyed_runtime_topology(snapshot: &WindowsDisplaySnapshot) -> WindowsDisplaySnapshot {
+    let mut current = snapshot.clone();
+    let first_adapter = adapter(111);
+    let second_adapter = adapter(222);
+
+    current.paths[0].source_adapter_id = first_adapter;
+    current.paths[0].source_id = 10;
+    current.paths[0].target_adapter_id = first_adapter;
+    current.paths[0].target_id = 70;
+    current.paths[1].source_adapter_id = second_adapter;
+    current.paths[1].source_id = 11;
+    current.paths[1].target_adapter_id = second_adapter;
+    current.paths[1].target_id = 90;
+
+    current.modes[0].adapter_id = first_adapter;
+    current.modes[0].id = 10;
+    current.modes[1].adapter_id = second_adapter;
+    current.modes[1].id = 11;
+    current.modes[2].adapter_id = first_adapter;
+    current.modes[2].id = 70;
+    current.modes[3].adapter_id = second_adapter;
+    current.modes[3].id = 90;
+
+    current.targets[0].key = TargetKey {
+        adapter_id: first_adapter,
+        target_id: 70,
+    };
+    current.targets[0].source_device_name = r"\\.\DISPLAY10".into();
+    current.targets[1].key = TargetKey {
+        adapter_id: second_adapter,
+        target_id: 90,
+    };
+    current.targets[1].source_device_name = r"\\.\DISPLAY11".into();
+    current
+}
+
 #[test]
 fn target_identity_uses_the_case_insensitive_monitor_device_path() {
     let upper = stable_target_id(
@@ -148,6 +207,72 @@ fn mode_selection_requires_an_enumerated_resolution_and_refresh() {
 }
 
 #[test]
+fn nominal_gdi_refresh_matches_fractional_ccd_rates_without_becoming_exact() {
+    let nominal_60 = ModeCandidate::nominal(2_560, 1_440, 60);
+    let nominal_120 = ModeCandidate::nominal(2_560, 1_440, 120);
+    let exact_60 = ModeCandidate::new(2_560, 1_440, Rational::new(60, 1));
+    let modes = [nominal_60, nominal_120, exact_60];
+
+    assert_eq!(
+        select_mode(&modes, Size::new(2_560, 1_440), 59_940),
+        Some(nominal_60)
+    );
+    assert_eq!(
+        select_mode(&modes, Size::new(2_560, 1_440), 119_880),
+        Some(nominal_120)
+    );
+    let exact_fractional = ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001));
+    assert_eq!(
+        select_mode(
+            &[nominal_60, exact_fractional],
+            Size::new(2_560, 1_440),
+            59_940,
+        ),
+        Some(exact_fractional)
+    );
+    assert!(mode_refresh_matches(
+        nominal_60,
+        Rational::new(60_000, 1_001)
+    ));
+    assert!(mode_refresh_matches(
+        nominal_120,
+        Rational::new(120_000, 1_001)
+    ));
+    assert!(!mode_refresh_matches(
+        exact_60,
+        Rational::new(60_000, 1_001)
+    ));
+}
+
+#[test]
+fn native_scaling_requires_identical_source_and_output_sizes() {
+    assert!(native_scaling_sizes_valid(
+        Size::new(2_560, 1_440),
+        Size::new(2_560, 1_440),
+        true,
+    ));
+    assert!(!native_scaling_sizes_valid(
+        Size::new(1_920, 1_080),
+        Size::new(2_560, 1_440),
+        true,
+    ));
+    assert!(native_scaling_sizes_valid(
+        Size::new(1_920, 1_080),
+        Size::new(2_560, 1_440),
+        false,
+    ));
+}
+
+#[test]
+fn rollback_platform_status_takes_precedence_over_the_apply_status() {
+    assert_eq!(
+        preferred_rollback_platform_code(Some(87), Some(31)),
+        Some(31)
+    );
+    assert_eq!(preferred_rollback_platform_code(Some(87), None), Some(87));
+}
+
+#[test]
 fn applying_a_mode_preserves_every_unrelated_path_and_mode() {
     let snapshot = topology();
     let unrelated_path = snapshot.paths[1].clone();
@@ -169,7 +294,8 @@ fn applying_a_mode_preserves_every_unrelated_path_and_mode() {
     assert_eq!(changed.paths[0].rotation, snapshot.paths[0].rotation);
     assert_eq!(changed.paths[0].flags, snapshot.paths[0].flags);
     assert_eq!(changed.paths[0].refresh_rate, Rational::new(240, 1));
-    assert_eq!(changed.paths[0].target_mode_info, 4);
+    assert_eq!(changed.modes.len(), snapshot.modes.len());
+    assert_eq!(changed.paths[0].target_mode_info, 2);
     assert_eq!(
         changed.modes[0].kind,
         ModeRecordKind::Source(SourceMode {
@@ -180,7 +306,7 @@ fn applying_a_mode_preserves_every_unrelated_path_and_mode() {
         })
     );
     assert_eq!(
-        changed.modes[4].kind,
+        changed.modes[2].kind,
         ModeRecordKind::Target(TargetMode {
             pixel_rate: 0,
             horizontal_sync_frequency: Rational::new(0, 0),
@@ -191,6 +317,24 @@ fn applying_a_mode_preserves_every_unrelated_path_and_mode() {
             scan_line_ordering: 0,
         })
     );
+    let identities = changed
+        .modes
+        .iter()
+        .map(|mode| {
+            let kind = match mode.kind {
+                ModeRecordKind::Source(_) => 1,
+                ModeRecordKind::Target(_) => 2,
+                ModeRecordKind::DesktopImage(_) => 3,
+            };
+            (
+                mode.adapter_id.low_part,
+                mode.adapter_id.high_part,
+                mode.id,
+                kind,
+            )
+        })
+        .collect::<HashSet<_>>();
+    assert_eq!(identities.len(), changed.modes.len());
     assert!(unrelated_paths_preserved(&snapshot, &changed, &target_id));
 
     let mut moved_unrelated_display = changed;
@@ -225,6 +369,341 @@ fn changing_a_source_mode_shared_by_a_clone_is_rejected() {
 }
 
 #[test]
+fn an_unreferenced_existing_target_mode_is_reused_instead_of_duplicated() {
+    let mut snapshot = topology();
+    snapshot.paths[0].target_mode_info = u32::MAX;
+    let target_id = snapshot.targets[0].stable_id.clone();
+
+    let changed = apply_mode_to_target(
+        &snapshot,
+        &target_id,
+        Size::new(2_560, 1_440),
+        ModeCandidate::new(2_560, 1_440, Rational::new(120, 1)),
+    )
+    .unwrap();
+
+    assert_eq!(changed.modes.len(), snapshot.modes.len());
+    assert_eq!(changed.paths[0].target_mode_info, 2);
+}
+
+#[test]
+fn duplicate_mode_identifiers_are_rejected_before_building_a_topology() {
+    let mut snapshot = topology();
+    snapshot.modes.push(snapshot.modes[2].clone());
+    let target_id = snapshot.targets[0].stable_id.clone();
+
+    let error = apply_mode_to_target(
+        &snapshot,
+        &target_id,
+        Size::new(2_560, 1_440),
+        ModeCandidate::new(2_560, 1_440, Rational::new(120, 1)),
+    )
+    .unwrap_err();
+
+    assert_eq!(error, ConversionError::InvalidMode);
+}
+
+#[test]
+fn packed_virtual_indices_and_desktop_regions_remain_coherent_after_resize() {
+    let mut snapshot = topology();
+    let selected_adapter = snapshot.paths[0].target_adapter_id;
+    snapshot.paths[0].flags |= 0x0000_0008;
+    snapshot.paths[0].source_mode_info = 0x002a;
+    snapshot.paths[0].target_mode_info = (2 << 16) | 4;
+    snapshot
+        .modes
+        .push(desktop_mode(selected_adapter, 7, 2_560, 1_440));
+    let selected_id = snapshot.targets[0].stable_id.clone();
+
+    assert_eq!(snapshot.paths[0].source_mode_index(), Some(0));
+    assert_eq!(snapshot.paths[0].clone_group_id(), Some(42));
+    assert_eq!(snapshot.paths[0].target_mode_index(), Some(2));
+    assert_eq!(snapshot.paths[0].desktop_image_index(), Some(4));
+
+    let changed = apply_mode_to_target(
+        &snapshot,
+        &selected_id,
+        Size::new(1_920, 1_080),
+        ModeCandidate::new(2_560, 1_440, Rational::new(120, 1)),
+    )
+    .unwrap();
+
+    assert_eq!(changed.modes.len(), snapshot.modes.len());
+    assert_eq!(changed.paths[0].source_mode_info, 0x002a);
+    assert_eq!(changed.paths[0].target_mode_info, (2 << 16) | 4);
+    assert_eq!(
+        changed.modes[4].kind,
+        ModeRecordKind::DesktopImage(DesktopImageMode {
+            path_source_size: Size::new(1_920, 1_080),
+            desktop_image_region: Rect {
+                left: 0,
+                top: 0,
+                right: 1_920,
+                bottom: 1_080,
+            },
+            desktop_image_clip: Rect {
+                left: 0,
+                top: 0,
+                right: 1_920,
+                bottom: 1_080,
+            },
+        })
+    );
+}
+
+#[test]
+fn refresh_only_virtual_apply_preserves_the_existing_desktop_image() {
+    let mut snapshot = topology();
+    let selected_adapter = snapshot.paths[0].target_adapter_id;
+    snapshot.paths[0].flags |= 0x0000_0008;
+    snapshot.paths[0].source_mode_info = 0x002a;
+    snapshot.paths[0].target_mode_info = (2 << 16) | 4;
+    let mut desktop = desktop_mode(selected_adapter, 7, 2_560, 1_440);
+    let ModeRecordKind::DesktopImage(image) = &mut desktop.kind else {
+        unreachable!();
+    };
+    image.desktop_image_region = Rect {
+        left: 100,
+        top: 50,
+        right: 2_500,
+        bottom: 1_400,
+    };
+    snapshot.modes.push(desktop.clone());
+    let selected_id = snapshot.targets[0].stable_id.clone();
+
+    let changed = apply_mode_to_target(
+        &snapshot,
+        &selected_id,
+        Size::new(2_560, 1_440),
+        ModeCandidate::new(2_560, 1_440, Rational::new(120, 1)),
+    )
+    .unwrap();
+
+    assert_eq!(changed.modes[4], desktop);
+}
+
+#[test]
+fn restore_is_a_noop_when_saved_semantics_are_already_active_after_rekeying() {
+    let saved = topology();
+    let current = rekeyed_runtime_topology(&saved);
+
+    assert_eq!(
+        prepare_restore(&saved, &current),
+        Ok(RestorePreparation::AlreadyRestored)
+    );
+}
+
+#[test]
+fn restore_remaps_saved_modes_and_paths_to_current_runtime_identifiers() {
+    let saved = topology();
+    let mut current = rekeyed_runtime_topology(&saved);
+    let ModeRecordKind::Source(current_source) = &mut current.modes[0].kind else {
+        unreachable!();
+    };
+    current_source.width = 1_920;
+
+    let RestorePreparation::Apply(remapped) = prepare_restore(&saved, &current).unwrap() else {
+        panic!("changed current mode must produce an apply plan");
+    };
+
+    assert_eq!(remapped.paths[0].source_adapter_id, adapter(111));
+    assert_eq!(remapped.paths[0].source_id, 10);
+    assert_eq!(remapped.paths[0].target_adapter_id, adapter(111));
+    assert_eq!(remapped.paths[0].target_id, 70);
+    assert_eq!(remapped.modes[0].adapter_id, adapter(111));
+    assert_eq!(remapped.modes[0].id, 10);
+    assert_eq!(remapped.modes[2].adapter_id, adapter(111));
+    assert_eq!(remapped.modes[2].id, 70);
+    assert_eq!(remapped.targets, current.targets);
+    assert_eq!(remapped.modes[0].kind, saved.modes[0].kind);
+}
+
+#[test]
+fn restore_remaps_packed_virtual_desktop_and_target_mode_identities() {
+    let mut saved = topology();
+    let selected_adapter = saved.paths[0].target_adapter_id;
+    saved.paths[0].flags |= 0x0000_0008;
+    saved.paths[0].source_mode_info = 0x002a;
+    saved.paths[0].target_mode_info = (2 << 16) | 4;
+    saved
+        .modes
+        .push(desktop_mode(selected_adapter, 7, 2_560, 1_440));
+    let mut current = rekeyed_runtime_topology(&saved);
+    current.modes[4].adapter_id = adapter(111);
+    current.modes[4].id = 70;
+    let ModeRecordKind::Source(current_source) = &mut current.modes[0].kind else {
+        unreachable!();
+    };
+    current_source.width = 1_920;
+
+    let RestorePreparation::Apply(remapped) = prepare_restore(&saved, &current).unwrap() else {
+        panic!("changed current mode must produce an apply plan");
+    };
+
+    assert_eq!(remapped.paths[0].source_mode_index(), Some(0));
+    assert_eq!(remapped.paths[0].clone_group_id(), Some(42));
+    assert_eq!(remapped.paths[0].target_mode_index(), Some(2));
+    assert_eq!(remapped.paths[0].desktop_image_index(), Some(4));
+    assert_eq!(remapped.modes[4].adapter_id, adapter(111));
+    assert_eq!(remapped.modes[4].id, 70);
+    assert_eq!(remapped.modes[4].kind, saved.modes[4].kind);
+}
+
+#[test]
+fn restore_refuses_changed_or_ambiguous_monitor_sets() {
+    let saved = topology();
+    let mut changed_set = rekeyed_runtime_topology(&saved);
+    changed_set.targets[1].monitor_device_path = r"\\?\DISPLAY#NEW0003#changed".into();
+    changed_set.targets[1].stable_id =
+        stable_target_id(&changed_set.targets[1].monitor_device_path).unwrap();
+    assert_eq!(
+        prepare_restore(&saved, &changed_set),
+        Err(ConversionError::ChangedMonitorSet)
+    );
+
+    let mut ambiguous = rekeyed_runtime_topology(&saved);
+    ambiguous.targets[1].monitor_device_path = ambiguous.targets[0].monitor_device_path.clone();
+    ambiguous.targets[1].stable_id = ambiguous.targets[0].stable_id.clone();
+    assert_eq!(
+        prepare_restore(&saved, &ambiguous),
+        Err(ConversionError::AmbiguousTopology)
+    );
+
+    let mut incompatible_awareness = rekeyed_runtime_topology(&saved);
+    incompatible_awareness.virtual_refresh_rate_aware = false;
+    assert_eq!(
+        prepare_restore(&saved, &incompatible_awareness),
+        Err(ConversionError::VirtualRefreshAwarenessChanged)
+    );
+}
+
+#[test]
+fn restore_refuses_mode_references_that_point_at_the_wrong_endpoint() {
+    let mut malformed = topology();
+    malformed.paths[0].source_mode_info = 1;
+    malformed.paths[1].source_mode_info = 0;
+
+    assert_eq!(
+        prepare_restore(&malformed, &malformed),
+        Err(ConversionError::AmbiguousTopology)
+    );
+}
+
+#[test]
+fn applied_topology_verification_allows_only_the_selected_mode_intent() {
+    let mut original = topology();
+    let selected_adapter = original.paths[0].target_adapter_id;
+    original.paths[0].flags |= 0x0000_0008;
+    original.paths[0].source_mode_info = 0x002a;
+    original.paths[0].target_mode_info = (2 << 16) | 4;
+    original
+        .modes
+        .push(desktop_mode(selected_adapter, 7, 2_560, 1_440));
+    let selected_id = original.targets[0].stable_id.clone();
+    let selected_output = ModeCandidate::nominal(2_560, 1_440, 120);
+    let mut expected = apply_mode_to_target(
+        &original,
+        &selected_id,
+        Size::new(1_920, 1_080),
+        selected_output,
+    )
+    .unwrap();
+    expected.paths[0].scaling = 3;
+
+    let mut normalized_by_windows = expected.clone();
+    normalized_by_windows.paths[0].refresh_rate = Rational::new(120_000, 1_001);
+    normalized_by_windows.paths[0].scan_line_ordering = 2;
+    let ModeRecordKind::Target(target) = &mut normalized_by_windows.modes[2].kind else {
+        unreachable!();
+    };
+    target.pixel_rate = 497_664_000;
+    target.horizontal_sync_frequency = Rational::new(266_000, 1_000);
+    target.vertical_sync_frequency = Rational::new(120_000, 1_001);
+    target.total_size = Size::new(2_720, 1_525);
+    target.video_standard = 16;
+    target.scan_line_ordering = 2;
+
+    assert!(applied_topology_matches(
+        &expected,
+        &normalized_by_windows,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows.clone();
+    wrong.paths.swap(0, 1);
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows.clone();
+    wrong.paths[0].source_status_flags ^= 1;
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows.clone();
+    wrong.paths[0].flags ^= 0x10;
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows.clone();
+    wrong.paths[0].scaling ^= 1;
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows.clone();
+    let ModeRecordKind::Source(selected_source) = &mut wrong.modes[0].kind else {
+        unreachable!();
+    };
+    selected_source.width -= 1;
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows.clone();
+    let ModeRecordKind::DesktopImage(desktop) = &mut wrong.modes[4].kind else {
+        unreachable!();
+    };
+    desktop.desktop_image_clip.right -= 1;
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+
+    let mut wrong = normalized_by_windows;
+    let ModeRecordKind::Source(unrelated_source) = &mut wrong.modes[1].kind else {
+        unreachable!();
+    };
+    unrelated_source.position.x -= 1;
+    assert!(!applied_topology_matches(
+        &expected,
+        &wrong,
+        &selected_id,
+        selected_output,
+    ));
+}
+
+#[test]
 fn complete_windows_snapshot_round_trips_through_json() {
     let snapshot = topology();
 
@@ -232,4 +711,12 @@ fn complete_windows_snapshot_round_trips_through_json() {
     let decoded: WindowsDisplaySnapshot = serde_json::from_str(&encoded).unwrap();
 
     assert_eq!(decoded, snapshot);
+
+    let mut legacy_value = serde_json::to_value(&snapshot).unwrap();
+    legacy_value
+        .as_object_mut()
+        .unwrap()
+        .remove("virtualRefreshRateAware");
+    let legacy: WindowsDisplaySnapshot = serde_json::from_value(legacy_value).unwrap();
+    assert!(!legacy.virtual_refresh_rate_aware);
 }
