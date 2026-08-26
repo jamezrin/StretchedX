@@ -6,6 +6,7 @@ use crate::{
 };
 
 pub mod gamescope;
+pub mod windows;
 
 /// Platform-neutral boundary for display discovery and reversible changes.
 #[async_trait]
