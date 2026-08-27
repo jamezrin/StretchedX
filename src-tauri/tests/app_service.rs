@@ -1,6 +1,10 @@
 use std::{
     collections::{BTreeSet, VecDeque},
-    sync::{Arc, Mutex},
+    fs,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,17 +27,22 @@ use gameresx_lib::{
 };
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::task::yield_now;
+use tokio::{sync::Notify, task::yield_now};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
 struct FakeBackend {
     calls: Arc<Mutex<Vec<String>>>,
+    fail_restore: Arc<AtomicBool>,
 }
 
 impl FakeBackend {
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn fail_restore(&self) {
+        self.fail_restore.store(true, Ordering::Release);
     }
 }
 
@@ -71,6 +80,13 @@ impl DisplayBackend for FakeBackend {
             .lock()
             .unwrap()
             .push(format!("restore:{}", snapshot.summary));
+        if self.fail_restore.load(Ordering::Acquire) {
+            return Err(AppError::backend(
+                "fake_restore_failed",
+                "The fake restore failed.",
+                None,
+            ));
+        }
         Ok(())
     }
 }
@@ -92,6 +108,53 @@ impl EventSink for RecordingEvents {
 
 struct SequenceSource {
     snapshots: Mutex<VecDeque<ProcessSnapshot>>,
+}
+
+struct CountingSource(AtomicUsize);
+
+#[async_trait]
+impl ProcessSource for CountingSource {
+    async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Ok(ProcessSnapshot::empty())
+    }
+}
+
+#[derive(Clone, Default)]
+struct BlockingRestoreBackend {
+    calls: Arc<Mutex<Vec<String>>>,
+    restore_started: Arc<Notify>,
+    allow_restore: Arc<Notify>,
+}
+
+#[async_trait]
+impl DisplayBackend for BlockingRestoreBackend {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        Ok(BackendCapabilities::all())
+    }
+
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        Ok(Vec::new())
+    }
+
+    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+        Ok(snapshot("Blocking baseline"))
+    }
+
+    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("apply:{}", profile.id));
+        Ok(())
+    }
+
+    async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        self.calls.lock().unwrap().push("restore".into());
+        self.restore_started.notify_one();
+        self.allow_restore.notified().await;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -228,7 +291,6 @@ async fn safe_test_timeout_reverts_after_exactly_fifteen_seconds() {
 
     service.test_profile(id).await.unwrap();
     assert_eq!(service.get_status().await.test_seconds_remaining, Some(15));
-    yield_now().await;
 
     tokio::time::advance(TEST_DURATION - Duration::from_millis(1)).await;
     yield_now().await;
@@ -249,6 +311,230 @@ async fn safe_test_timeout_reverts_after_exactly_fifteen_seconds() {
     assert!(events.events().iter().any(
         |event| matches!(event, AppEvent::TestCountdown(payload) if payload.seconds_remaining == 0)
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_last_service_handle_terminates_watcher_and_countdown_tasks() {
+    let temp = TempDir::new().unwrap();
+    let backend: Arc<dyn DisplayBackend> = Arc::new(FakeBackend::default());
+    let weak_backend = Arc::downgrade(&backend);
+    let service = AppService::new(
+        AppPaths::in_directory(temp.path()),
+        backend.clone(),
+        BackendDescriptor::test("Fake display backend"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    drop(backend);
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service
+        .start_automation(Arc::new(CountingSource(AtomicUsize::new(0))))
+        .await
+        .unwrap();
+    service.test_profile(id).await.unwrap();
+
+    drop(service);
+    yield_now().await;
+
+    assert!(weak_backend.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn shutdown_admission_rejects_a_concurrent_display_apply() {
+    let temp = TempDir::new().unwrap();
+    let backend = BlockingRestoreBackend::default();
+    let service = AppService::new(
+        AppPaths::in_directory(temp.path()),
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Blocking backend"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.apply_profile(id).await.unwrap();
+
+    let shutdown_service = service.clone();
+    let shutdown = tokio::spawn(async move { shutdown_service.shutdown().await });
+    backend.restore_started.notified().await;
+
+    assert_eq!(
+        service.apply_profile(id).await.unwrap_err().code(),
+        "app_shutting_down"
+    );
+
+    backend.allow_restore.notify_waiters();
+    shutdown.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn ordinary_restore_is_safe_even_when_engine_rebuild_fails() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    let backend = FakeBackend::default();
+    let events = Arc::new(RecordingEvents::default());
+    RecoveryJournal::new(paths.recovery_path())
+        .write(&snapshot("Pending recovery"))
+        .unwrap();
+    let service = AppService::new(
+        paths.clone(),
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Fake display backend"),
+        events.clone(),
+    )
+    .await
+    .unwrap();
+    fs::write(paths.profiles_path(), b"{").unwrap();
+
+    assert_eq!(
+        service.restore_desktop().await.unwrap_err().code(),
+        "invalid_profile_document"
+    );
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    assert_eq!(service.get_status().await.recovery, RecoveryState::None);
+    assert!(service.get_status().await.automation_paused);
+    assert!(
+        RecoveryJournal::new(paths.recovery_path())
+            .load()
+            .unwrap()
+            .is_none()
+    );
+    assert!(events.events().iter().any(
+        |event| matches!(event, AppEvent::Critical(error) if error.code() == "invalid_profile_document")
+    ));
+}
+
+#[tokio::test]
+async fn shutdown_succeeds_after_physical_restore_even_when_engine_rebuild_fails() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    let events = Arc::new(RecordingEvents::default());
+    RecoveryJournal::new(paths.recovery_path())
+        .write(&snapshot("Pending recovery"))
+        .unwrap();
+    let service = AppService::new(
+        paths.clone(),
+        Arc::new(FakeBackend::default()),
+        BackendDescriptor::test("Fake display backend"),
+        events.clone(),
+    )
+    .await
+    .unwrap();
+    fs::write(paths.profiles_path(), b"{").unwrap();
+
+    service.shutdown().await.unwrap();
+
+    assert!(service.shutdown_complete());
+    assert!(events.events().iter().any(
+        |event| matches!(event, AppEvent::Critical(error) if error.code() == "invalid_profile_document")
+    ));
+}
+
+#[tokio::test]
+async fn restore_failure_retains_critical_recovery_state() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    let backend = FakeBackend::default();
+    let events = Arc::new(RecordingEvents::default());
+    let service = AppService::new(
+        paths.clone(),
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Fake display backend"),
+        events.clone(),
+    )
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.apply_profile(id).await.unwrap();
+    backend.fail_restore();
+
+    assert_eq!(
+        service.restore_desktop().await.unwrap_err().code(),
+        "fake_restore_failed"
+    );
+    assert!(service.get_status().await.automation_paused);
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id])
+    );
+    assert!(
+        RecoveryJournal::new(paths.recovery_path())
+            .load()
+            .unwrap()
+            .is_some()
+    );
+    assert!(events.events().iter().any(
+        |event| matches!(event, AppEvent::Critical(error) if error.code() == "fake_restore_failed")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn keep_at_the_deadline_has_one_linearized_winner() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.test_profile(id).await.unwrap();
+
+    tokio::time::advance(TEST_DURATION).await;
+    let keep_service = service.clone();
+    let keep = tokio::spawn(async move { keep_service.keep_test().await });
+    yield_now().await;
+    let keep_result = keep.await.unwrap();
+    let restore_count = backend
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("restore:"))
+        .count();
+
+    match keep_result {
+        Ok(()) => {
+            assert_eq!(restore_count, 0);
+            assert_eq!(
+                service.get_status().await.active_profile_ids,
+                BTreeSet::from([id])
+            );
+        }
+        Err(error) => {
+            assert_eq!(error.code(), "no_active_test");
+            assert_eq!(restore_count, 1);
+            assert!(service.get_status().await.active_profile_ids.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn saving_watcher_interval_restarts_the_running_watcher() {
+    let temp = TempDir::new().unwrap();
+    let source = Arc::new(CountingSource(AtomicUsize::new(0)));
+    let service = service(&temp, FakeBackend::default(), Arc::default()).await;
+    service.start_automation(source.clone()).await.unwrap();
+    yield_now().await;
+    assert_eq!(source.0.load(Ordering::Acquire), 1);
+
+    service
+        .save_settings(AppSettings {
+            watcher_poll_interval_ms: 2_000,
+            ..AppSettings::default()
+        })
+        .await
+        .unwrap();
+    yield_now().await;
+    let after_restart = source.0.load(Ordering::Acquire);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    yield_now().await;
+    assert_eq!(source.0.load(Ordering::Acquire), after_restart);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    yield_now().await;
+    assert!(source.0.load(Ordering::Acquire) > after_restart);
+    service.shutdown().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{Mutex, RwLock, watch},
+    sync::{Mutex, Notify, RwLock, watch},
     task::JoinHandle,
     time,
 };
@@ -131,6 +131,7 @@ pub struct AppStatus {
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
     pub test_seconds_remaining: Option<u8>,
+    pub shutting_down: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -232,7 +233,10 @@ struct RuntimeStatus {
 
 enum ActiveChangeKind {
     Applied,
-    Test { token: Uuid },
+    Test {
+        token: Uuid,
+        deadline: time::Instant,
+    },
 }
 
 struct ActiveChange {
@@ -246,6 +250,13 @@ struct ActiveChange {
 struct AutomationTask {
     cancel: watch::Sender<bool>,
     handle: JoinHandle<()>,
+    source: Arc<dyn ProcessSource>,
+}
+
+struct TestSession {
+    profile_id: Uuid,
+    token: Uuid,
+    cancelled: watch::Receiver<bool>,
 }
 
 struct AppServiceInner {
@@ -256,14 +267,17 @@ struct AppServiceInner {
     events: Arc<dyn EventSink>,
     profile_gate: Mutex<()>,
     display_gate: Mutex<()>,
-    shutdown_gate: Mutex<()>,
     settings: RwLock<AppSettings>,
     status: RwLock<RuntimeStatus>,
     active_change: Mutex<Option<ActiveChange>>,
-    engine: Mutex<AutomationEngine<SharedBackend>>,
+    engine: Mutex<Option<AutomationEngine<SharedBackend>>>,
     automation_task: Mutex<Option<AutomationTask>>,
     test_task: Mutex<Option<JoinHandle<()>>>,
     close_to_tray: AtomicBool,
+    shutting_down: AtomicBool,
+    shutdown_complete: AtomicBool,
+    shutdown_result: StdMutex<Option<Result<(), AppError>>>,
+    shutdown_notify: Notify,
 }
 
 #[derive(Clone)]
@@ -384,7 +398,6 @@ impl AppService {
                 events,
                 profile_gate: Mutex::new(()),
                 display_gate: Mutex::new(()),
-                shutdown_gate: Mutex::new(()),
                 settings: RwLock::new(settings),
                 status: RwLock::new(RuntimeStatus {
                     automation_paused,
@@ -393,10 +406,14 @@ impl AppService {
                     test_seconds_remaining: None,
                 }),
                 active_change: Mutex::new(None),
-                engine: Mutex::new(engine),
+                engine: Mutex::new(Some(engine)),
                 automation_task: Mutex::new(None),
                 test_task: Mutex::new(None),
                 close_to_tray: AtomicBool::new(close_to_tray),
+                shutting_down: AtomicBool::new(false),
+                shutdown_complete: AtomicBool::new(false),
+                shutdown_result: StdMutex::new(None),
+                shutdown_notify: Notify::new(),
             }),
         };
         if let Some(error) = startup_error {
@@ -415,6 +432,7 @@ impl AppService {
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
             test_seconds_remaining: status.test_seconds_remaining,
+            shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
         }
     }
 
@@ -425,8 +443,10 @@ impl AppService {
     }
 
     pub async fn save_profile(&self, profile: GameProfile) -> Result<(), AppError> {
+        self.ensure_running()?;
         profile.validate(&self.inner.capabilities)?;
         let _display_gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
         let _gate = self.inner.profile_gate.lock().await;
         let store = ProfileStore::new(self.inner.paths.profiles_path());
         let mut config = store.load()?;
@@ -445,7 +465,9 @@ impl AppService {
     }
 
     pub async fn delete_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
+        self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
         if self
             .inner
             .status
@@ -469,25 +491,36 @@ impl AppService {
     }
 
     pub async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        self.ensure_running()?;
+        let _display_gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
         self.inner.backend.list_displays().await
     }
 
     pub async fn apply_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
-        self.apply_change(profile_id, false).await
+        self.apply_change(profile_id, false).await.map(|_| ())
     }
 
     pub async fn test_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
-        self.apply_change(profile_id, true).await?;
-        self.spawn_test_timeout(profile_id).await;
+        let session = self
+            .apply_change(profile_id, true)
+            .await?
+            .expect("test apply always creates a test session");
+        self.spawn_test_timeout(session).await;
         Ok(())
     }
 
-    async fn apply_change(&self, profile_id: Uuid, is_test: bool) -> Result<(), AppError> {
+    async fn apply_change(
+        &self,
+        profile_id: Uuid,
+        is_test: bool,
+    ) -> Result<Option<TestSession>, AppError> {
+        self.ensure_running()?;
         let profile = self.profile(profile_id).await?;
         profile.validate(&self.inner.capabilities)?;
         let _display_gate = self.inner.display_gate.lock().await;
-        let mut active = self.inner.active_change.lock().await;
-        if active.is_some()
+        self.ensure_running()?;
+        if self.inner.active_change.lock().await.is_some()
             || RecoveryJournal::new(self.inner.paths.recovery_path())
                 .load()?
                 .is_some()
@@ -550,16 +583,18 @@ impl AppService {
         }
 
         let token = Uuid::new_v4();
-        *active = Some(ActiveChange {
+        let deadline = time::Instant::now() + TEST_DURATION;
+        let (cancel, cancelled) = watch::channel(false);
+        *self.inner.active_change.lock().await = Some(ActiveChange {
             profile_id,
             baseline: baseline.clone(),
             was_paused,
             kind: if is_test {
-                ActiveChangeKind::Test { token }
+                ActiveChangeKind::Test { token, deadline }
             } else {
                 ActiveChangeKind::Applied
             },
-            cancel: None,
+            cancel: is_test.then_some(cancel),
         });
         {
             let mut status = self.inner.status.write().await;
@@ -570,21 +605,28 @@ impl AppService {
             status.test_seconds_remaining = is_test.then_some(15);
         }
         self.emit_status().await;
-        Ok(())
+        Ok(is_test.then_some(TestSession {
+            profile_id,
+            token,
+            cancelled,
+        }))
     }
 
-    async fn spawn_test_timeout(&self, profile_id: Uuid) {
-        let (cancel, mut cancelled) = watch::channel(false);
-        let token = {
-            let mut active = self.inner.active_change.lock().await;
-            let Some(change) = active.as_mut() else {
-                return;
-            };
-            let ActiveChangeKind::Test { token } = change.kind else {
-                return;
-            };
-            change.cancel = Some(cancel);
-            token
+    async fn spawn_test_timeout(&self, session: TestSession) {
+        let TestSession {
+            profile_id,
+            token,
+            mut cancelled,
+        } = session;
+        let deadline = {
+            let active = self.inner.active_change.lock().await;
+            match active.as_ref().map(|change| &change.kind) {
+                Some(ActiveChangeKind::Test {
+                    token: active_token,
+                    deadline,
+                }) if *active_token == token => *deadline,
+                _ => return,
+            }
         };
         self.inner
             .events
@@ -592,9 +634,8 @@ impl AppService {
                 profile_id,
                 seconds_remaining: 15,
             }));
-        let service = self.clone();
+        let weak = Arc::downgrade(&self.inner);
         let handle = tokio::spawn(async move {
-            let deadline = time::Instant::now() + TEST_DURATION;
             let deadline_sleep = time::sleep_until(deadline);
             tokio::pin!(deadline_sleep);
             let mut countdown = time::interval_at(
@@ -604,6 +645,10 @@ impl AppService {
             loop {
                 tokio::select! {
                     _ = &mut deadline_sleep => {
+                        let Some(inner) = weak.upgrade() else {
+                            return;
+                        };
+                        let service = AppService { inner };
                         {
                             let mut status = service.inner.status.write().await;
                             status.test_seconds_remaining = Some(0);
@@ -614,7 +659,7 @@ impl AppService {
                                 seconds_remaining: 0,
                             },
                         ));
-                        if let Err(error) = service.revert_test_token(token).await {
+                        if let Err(error) = service.revert_test_token(token, false).await {
                             service.inner.events.emit(AppEvent::Critical(error));
                         }
                         return;
@@ -627,6 +672,10 @@ impl AppService {
                         continue;
                     }
                 }
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let service = AppService { inner };
                 let remaining = deadline.saturating_duration_since(time::Instant::now());
                 let seconds_remaining = remaining.as_secs().saturating_add(1).min(15) as u8;
                 {
@@ -649,7 +698,10 @@ impl AppService {
     }
 
     pub async fn keep_test(&self) -> Result<(), AppError> {
+        self.ensure_running()?;
         let cancel = {
+            let _display_gate = self.inner.display_gate.lock().await;
+            self.ensure_running()?;
             let mut active = self.inner.active_change.lock().await;
             let change = active.as_mut().ok_or_else(|| {
                 AppError::validation("no_active_test", "There is no active display test to keep.")
@@ -670,7 +722,8 @@ impl AppService {
         if let Some(cancel) = cancel {
             let _ = cancel.send(true);
         }
-        if let Some(handle) = self.inner.test_task.lock().await.take() {
+        let test_handle = self.inner.test_task.lock().await.take();
+        if let Some(handle) = test_handle {
             let _ = handle.await;
         }
         self.inner.status.write().await.test_seconds_remaining = None;
@@ -679,10 +732,11 @@ impl AppService {
     }
 
     pub async fn revert_test(&self) -> Result<(), AppError> {
+        self.ensure_running()?;
         let token = {
             let active = self.inner.active_change.lock().await;
             match active.as_ref().map(|change| &change.kind) {
-                Some(ActiveChangeKind::Test { token }) => *token,
+                Some(ActiveChangeKind::Test { token, .. }) => *token,
                 _ => {
                     return Err(AppError::validation(
                         "no_active_test",
@@ -691,33 +745,57 @@ impl AppService {
                 }
             }
         };
-        self.revert_test_token(token).await
+        self.revert_test_token(token, true).await
     }
 
-    async fn revert_test_token(&self, token: Uuid) -> Result<(), AppError> {
+    async fn revert_test_token(
+        &self,
+        token: Uuid,
+        reject_during_shutdown: bool,
+    ) -> Result<(), AppError> {
         let _display_gate = self.inner.display_gate.lock().await;
-        let mut active = self.inner.active_change.lock().await;
-        let matches = active.as_ref().is_some_and(|change| {
-            matches!(change.kind, ActiveChangeKind::Test { token: active } if active == token)
-        });
-        if !matches {
-            return Ok(());
+        if self.inner.shutting_down.load(Ordering::Acquire) {
+            return if reject_during_shutdown {
+                self.ensure_running()
+            } else {
+                Ok(())
+            };
         }
-        let change = active.take().expect("active test checked above");
+        let change = {
+            let mut active = self.inner.active_change.lock().await;
+            let change = active.take();
+            match change {
+                Some(change) if matches!(change.kind, ActiveChangeKind::Test { token: active, .. } if active == token) => {
+                    change
+                }
+                other => {
+                    *active = other;
+                    return Ok(());
+                }
+            }
+        };
         if let Some(cancel) = &change.cancel {
             let _ = cancel.send(true);
         }
-        self.restore_change(change, &mut active).await
+        self.restore_change(change).await
     }
 
     pub async fn restore_desktop(&self) -> Result<(), AppError> {
+        self.ensure_running()?;
+        self.restore_desktop_internal(false).await
+    }
+
+    async fn restore_desktop_internal(&self, during_shutdown: bool) -> Result<(), AppError> {
         let _display_gate = self.inner.display_gate.lock().await;
-        let mut active = self.inner.active_change.lock().await;
-        if let Some(change) = active.take() {
+        if !during_shutdown {
+            self.ensure_running()?;
+        }
+        let active = self.inner.active_change.lock().await.take();
+        if let Some(change) = active {
             if let Some(cancel) = &change.cancel {
                 let _ = cancel.send(true);
             }
-            return self.restore_change(change, &mut active).await;
+            return self.restore_change(change).await;
         }
 
         let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
@@ -738,7 +816,6 @@ impl AppService {
             self.emit_status().await;
             return Err(error);
         }
-        self.reset_engine().await?;
         {
             let mut status = self.inner.status.write().await;
             status.active_profile_ids.clear();
@@ -747,16 +824,20 @@ impl AppService {
             status.automation_paused = !startup_recovery;
         }
         self.emit_status().await;
+        if let Err(error) = self.reset_engine().await {
+            self.set_paused_without_event(true).await;
+            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            self.emit_status().await;
+            if !during_shutdown {
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
-    async fn restore_change(
-        &self,
-        change: ActiveChange,
-        active_slot: &mut Option<ActiveChange>,
-    ) -> Result<(), AppError> {
+    async fn restore_change(&self, change: ActiveChange) -> Result<(), AppError> {
         if let Err(error) = self.inner.backend.restore(&change.baseline).await {
-            *active_slot = Some(change);
+            *self.inner.active_change.lock().await = Some(change);
             self.inner.events.emit(AppEvent::Critical(error.clone()));
             return Err(error);
         }
@@ -778,6 +859,10 @@ impl AppService {
     }
 
     pub async fn set_automation_paused(&self, paused: bool) {
+        let _display_gate = self.inner.display_gate.lock().await;
+        if self.ensure_running().is_err() {
+            return;
+        }
         self.set_paused_without_event(paused).await;
         self.emit_status().await;
     }
@@ -795,7 +880,9 @@ impl AppService {
     }
 
     pub async fn start_automation(&self, source: Arc<dyn ProcessSource>) -> Result<(), AppError> {
+        self.ensure_running()?;
         let mut task_slot = self.inner.automation_task.lock().await;
+        self.ensure_running()?;
         if task_slot.is_some() {
             return Ok(());
         }
@@ -807,7 +894,8 @@ impl AppService {
         let poll_interval =
             Duration::from_millis(self.inner.settings.read().await.watcher_poll_interval_ms);
         let (cancel, mut cancelled) = watch::channel(false);
-        let service = self.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let task_source = source.clone();
         let handle = tokio::spawn(async move {
             let mut interval = time::interval(poll_interval);
             let mut watcher = ProcessWatcher::new(poll_interval);
@@ -821,33 +909,53 @@ impl AppService {
                         continue;
                     }
                 }
-                if service.inner.status.read().await.automation_paused {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                if inner.shutting_down.load(Ordering::Acquire) {
+                    return;
+                }
+                let paused = inner.status.read().await.automation_paused;
+                drop(inner);
+                if paused {
                     continue;
                 }
                 let snapshot = match watcher.poll_once(source.as_ref()).await {
                     Ok(Some(snapshot)) => snapshot,
                     Ok(None) => continue,
                     Err(error) => {
+                        let Some(inner) = weak.upgrade() else {
+                            return;
+                        };
+                        let service = AppService { inner };
                         service.set_paused_without_event(true).await;
                         service.inner.events.emit(AppEvent::Critical(error));
                         service.emit_status().await;
                         continue;
                     }
                 };
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let service = AppService { inner };
                 let _display_gate = service.inner.display_gate.lock().await;
-                if service.inner.status.read().await.automation_paused {
+                if service.inner.shutting_down.load(Ordering::Acquire)
+                    || service.inner.status.read().await.automation_paused
+                {
                     continue;
                 }
-                let (events, active_ids) = {
-                    let mut engine = service.inner.engine.lock().await;
-                    let events = engine.reconcile(snapshot).await;
-                    let active_ids = engine
-                        .active_layers()
-                        .iter()
-                        .map(|layer| layer.profile_id)
-                        .collect::<BTreeSet<_>>();
-                    (events, active_ids)
+                let mut engine = {
+                    let mut slot = service.inner.engine.lock().await;
+                    slot.take()
+                        .expect("automation engine is not concurrently owned")
                 };
+                let events = engine.reconcile(snapshot).await;
+                let active_ids = engine
+                    .active_layers()
+                    .iter()
+                    .map(|layer| layer.profile_id)
+                    .collect::<BTreeSet<_>>();
+                *service.inner.engine.lock().await = Some(engine);
                 for event in events {
                     if let AutomationEvent::Critical { error, .. } = &event {
                         service.set_paused_without_event(true).await;
@@ -884,7 +992,11 @@ impl AppService {
                 service.emit_status().await;
             }
         });
-        *task_slot = Some(AutomationTask { cancel, handle });
+        *task_slot = Some(AutomationTask {
+            cancel,
+            handle,
+            source: task_source,
+        });
         Ok(())
     }
 
@@ -893,13 +1005,26 @@ impl AppService {
     }
 
     pub async fn save_settings(&self, settings: AppSettings) -> Result<(), AppError> {
+        self.ensure_running()?;
         settings.validate()?;
+        let previous_interval = self.inner.settings.read().await.watcher_poll_interval_ms;
         SettingsStore::new(self.inner.paths.settings_path()).save(&settings)?;
         self.inner
             .close_to_tray
             .store(settings.close_to_tray, Ordering::Release);
+        let restart_watcher = previous_interval != settings.watcher_poll_interval_ms;
         *self.inner.settings.write().await = settings;
+        if restart_watcher && let Some(source) = self.stop_automation().await {
+            self.start_automation(source).await?;
+        }
         Ok(())
+    }
+
+    async fn stop_automation(&self) -> Option<Arc<dyn ProcessSource>> {
+        let task = self.inner.automation_task.lock().await.take()?;
+        let _ = task.cancel.send(true);
+        let _ = task.handle.await;
+        Some(task.source)
     }
 
     pub fn close_to_tray(&self) -> bool {
@@ -938,21 +1063,71 @@ impl AppService {
     }
 
     pub async fn shutdown(&self) -> Result<(), AppError> {
-        let _shutdown = self.inner.shutdown_gate.lock().await;
-        self.set_paused_without_event(true).await;
-        if let Some(task) = self.inner.automation_task.lock().await.take() {
-            let _ = task.cancel.send(true);
-            let _ = task.handle.await;
-        }
-        if let Some(active) = self.inner.active_change.lock().await.as_ref()
-            && let Some(cancel) = &active.cancel
+        if self
+            .inner
+            .shutting_down
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
         {
+            return self.wait_for_shutdown().await;
+        }
+        self.emit_status().await;
+        let result = self.perform_shutdown().await;
+        if result.is_ok() {
+            self.inner.shutdown_complete.store(true, Ordering::Release);
+        }
+        *self.inner.shutdown_result.lock().unwrap() = Some(result.clone());
+        self.inner.shutdown_notify.notify_waiters();
+        result
+    }
+
+    async fn perform_shutdown(&self) -> Result<(), AppError> {
+        self.set_paused_without_event(true).await;
+        let _ = self.stop_automation().await;
+        let test_cancel = self
+            .inner
+            .active_change
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|active| active.cancel.clone());
+        if let Some(cancel) = test_cancel {
             let _ = cancel.send(true);
         }
-        if let Some(handle) = self.inner.test_task.lock().await.take() {
+        let test_handle = self.inner.test_task.lock().await.take();
+        if let Some(handle) = test_handle {
             let _ = handle.await;
         }
-        self.restore_desktop().await
+        self.restore_desktop_internal(true).await
+    }
+
+    async fn wait_for_shutdown(&self) -> Result<(), AppError> {
+        loop {
+            let notified = self.inner.shutdown_notify.notified();
+            if let Some(result) = self.inner.shutdown_result.lock().unwrap().clone() {
+                return result;
+            }
+            notified.await;
+        }
+    }
+
+    pub fn shutdown_complete(&self) -> bool {
+        self.inner.shutdown_complete.load(Ordering::Acquire)
+    }
+
+    pub fn note_runtime_exit(&self) {
+        self.inner.shutting_down.store(true, Ordering::Release);
+    }
+
+    fn ensure_running(&self) -> Result<(), AppError> {
+        if self.inner.shutting_down.load(Ordering::Acquire) {
+            Err(AppError::validation(
+                "app_shutting_down",
+                "GameResX is shutting down and cannot start another display operation.",
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     async fn profile(&self, profile_id: Uuid) -> Result<GameProfile, AppError> {
@@ -970,11 +1145,11 @@ impl AppService {
 
     async fn reset_engine(&self) -> Result<(), AppError> {
         let profiles = self.list_profiles().await?;
-        *self.inner.engine.lock().await = AutomationEngine::new(
+        *self.inner.engine.lock().await = Some(AutomationEngine::new(
             self.inner.backend.clone(),
             RecoveryJournal::new(self.inner.paths.recovery_path()),
             profiles,
-        );
+        ));
         Ok(())
     }
 

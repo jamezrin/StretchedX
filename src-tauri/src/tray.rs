@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::{
     App, AppHandle, Manager,
     menu::{Menu, MenuItem},
@@ -16,6 +18,8 @@ pub struct TrayMenuState {
     status: MenuItem<tauri::Wry>,
     pause: MenuItem<tauri::Wry>,
 }
+
+pub struct ExitCoordinator(AtomicBool);
 
 pub fn setup(app: &App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, SHOW_ID, "Show GameResX", true, None::<&str>)?;
@@ -52,6 +56,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     }
     builder.build(app)?;
     app.manage(TrayMenuState { status, pause });
+    app.manage(ExitCoordinator(AtomicBool::new(false)));
     Ok(())
 }
 
@@ -98,10 +103,22 @@ fn toggle_pause(app: AppHandle) {
 }
 
 pub fn graceful_quit(app: AppHandle) {
+    let Some(coordinator) = app.try_state::<ExitCoordinator>() else {
+        return;
+    };
+    if coordinator
+        .0
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
     let service = app.state::<AppService>().inner().clone();
     tauri::async_runtime::spawn(async move {
         if service.shutdown().await.is_ok() {
             app.exit(0);
+        } else if let Some(coordinator) = app.try_state::<ExitCoordinator>() {
+            coordinator.0.store(false, Ordering::Release);
         }
     });
 }

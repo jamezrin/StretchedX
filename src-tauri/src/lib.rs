@@ -34,7 +34,7 @@ impl EventSink for TauriEventSink {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -94,6 +94,24 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running GameResX");
+        .build(tauri::generate_context!())
+        .expect("error while building GameResX");
+
+    app.run(|app, event| match event {
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            let service = app.state::<AppService>();
+            if !service.shutdown_complete() {
+                api.prevent_exit();
+                tray::graceful_quit(app.clone());
+            }
+        }
+        tauri::RunEvent::Exit => {
+            if let Some(service) = app.try_state::<AppService>() {
+                service.note_runtime_exit();
+            }
+            // Exit is post-decision and cannot be prevented. Weak task ownership and the service
+            // Drop fallback cover forced runtime teardown after this point.
+        }
+        _ => {}
+    });
 }

@@ -13,7 +13,11 @@ use crate::{
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum AutomationEvent {
     Applied {
         profile_id: Uuid,
