@@ -1,0 +1,1058 @@
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::{Mutex, RwLock, watch},
+    task::JoinHandle,
+    time,
+};
+use uuid::Uuid;
+
+use crate::{
+    automation::{AutomationEngine, AutomationEvent},
+    backend::DisplayBackend,
+    domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
+    error::AppError,
+    integrations::steam::{SteamDiscovery, SteamGame},
+    process::{ProcessSource, ProcessWatcher},
+    settings::{AppSettings, SettingsStore},
+    storage::{ProfileStore, RecoveryJournal},
+};
+
+pub const TEST_DURATION: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug)]
+pub struct AppPaths {
+    profiles: PathBuf,
+    recovery: PathBuf,
+    settings: PathBuf,
+}
+
+impl AppPaths {
+    pub fn in_directory(directory: impl AsRef<Path>) -> Self {
+        let directory = directory.as_ref();
+        Self {
+            profiles: directory.join("profiles.json"),
+            recovery: directory.join("recovery.json"),
+            settings: directory.join("settings.json"),
+        }
+    }
+
+    pub fn profiles_path(&self) -> &Path {
+        &self.profiles
+    }
+
+    pub fn recovery_path(&self) -> &Path {
+        &self.recovery
+    }
+
+    pub fn settings_path(&self) -> &Path {
+        &self.settings
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendKind {
+    WindowsNative,
+    Gamescope,
+    Unsupported,
+    Test,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendDescriptor {
+    pub kind: BackendKind,
+    pub name: String,
+}
+
+impl BackendDescriptor {
+    pub fn test(name: impl Into<String>) -> Self {
+        Self {
+            kind: BackendKind::Test,
+            name: name.into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct UnavailableBackend {
+    error: AppError,
+}
+
+#[async_trait]
+impl DisplayBackend for UnavailableBackend {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        Ok(BackendCapabilities::none())
+    }
+
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        Err(self.error.clone())
+    }
+
+    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+        Err(self.error.clone())
+    }
+
+    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
+        Err(self.error.clone())
+    }
+
+    async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        Err(self.error.clone())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RecoveryState {
+    None,
+    Pending { summary: String },
+    Active { summary: String },
+    Failed { error: AppError },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStatus {
+    pub backend: BackendDescriptor,
+    pub capabilities: BackendCapabilities,
+    pub automation_paused: bool,
+    pub active_profile_ids: BTreeSet<Uuid>,
+    pub recovery: RecoveryState,
+    pub test_seconds_remaining: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestCountdownPayload {
+    pub profile_id: Uuid,
+    pub seconds_remaining: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationEventPayload {
+    #[serde(flatten)]
+    pub event: AutomationEvent,
+}
+
+impl AutomationEventPayload {
+    pub fn profile_id(&self) -> Option<Uuid> {
+        match &self.event {
+            AutomationEvent::Applied { profile_id, .. }
+            | AutomationEvent::Restored { profile_id }
+            | AutomationEvent::ApplyFailed { profile_id, .. } => Some(*profile_id),
+            AutomationEvent::Critical { profile_id, .. } => *profile_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppEvent {
+    Status(AppStatus),
+    Automation(AutomationEventPayload),
+    TestCountdown(TestCountdownPayload),
+    Critical(AppError),
+}
+
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: AppEvent);
+}
+
+#[derive(Default)]
+pub struct NoopEventSink;
+
+impl EventSink for NoopEventSink {
+    fn emit(&self, _event: AppEvent) {}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamGamePayload {
+    pub app_id: u32,
+    pub name: String,
+    pub install_dir: PathBuf,
+    pub manifest_path: PathBuf,
+}
+
+impl From<SteamGame> for SteamGamePayload {
+    fn from(game: SteamGame) -> Self {
+        Self {
+            app_id: game.app_id,
+            name: game.name,
+            install_dir: game.install_dir,
+            manifest_path: game.manifest_path,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SharedBackend(Arc<dyn DisplayBackend>);
+
+#[async_trait]
+impl DisplayBackend for SharedBackend {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        self.0.capabilities().await
+    }
+
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        self.0.list_displays().await
+    }
+
+    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+        self.0.snapshot().await
+    }
+
+    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+        self.0.apply(profile).await
+    }
+
+    async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        self.0.restore(snapshot).await
+    }
+}
+
+struct RuntimeStatus {
+    automation_paused: bool,
+    active_profile_ids: BTreeSet<Uuid>,
+    recovery: RecoveryState,
+    test_seconds_remaining: Option<u8>,
+}
+
+enum ActiveChangeKind {
+    Applied,
+    Test { token: Uuid },
+}
+
+struct ActiveChange {
+    profile_id: Uuid,
+    baseline: DisplaySnapshot,
+    was_paused: bool,
+    kind: ActiveChangeKind,
+    cancel: Option<watch::Sender<bool>>,
+}
+
+struct AutomationTask {
+    cancel: watch::Sender<bool>,
+    handle: JoinHandle<()>,
+}
+
+struct AppServiceInner {
+    paths: AppPaths,
+    backend: SharedBackend,
+    descriptor: BackendDescriptor,
+    capabilities: BackendCapabilities,
+    events: Arc<dyn EventSink>,
+    profile_gate: Mutex<()>,
+    display_gate: Mutex<()>,
+    shutdown_gate: Mutex<()>,
+    settings: RwLock<AppSettings>,
+    status: RwLock<RuntimeStatus>,
+    active_change: Mutex<Option<ActiveChange>>,
+    engine: Mutex<AutomationEngine<SharedBackend>>,
+    automation_task: Mutex<Option<AutomationTask>>,
+    test_task: Mutex<Option<JoinHandle<()>>>,
+    close_to_tray: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct AppService {
+    inner: Arc<AppServiceInner>,
+}
+
+impl AppService {
+    pub async fn from_platform(
+        paths: AppPaths,
+        events: Arc<dyn EventSink>,
+    ) -> Result<Self, AppError> {
+        #[cfg(target_os = "windows")]
+        {
+            Self::new(
+                paths,
+                Arc::new(crate::backend::windows::WindowsDisplayBackend::new()),
+                BackendDescriptor {
+                    kind: BackendKind::WindowsNative,
+                    name: "Windows DisplayConfig".into(),
+                },
+                events,
+            )
+            .await
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match crate::backend::gamescope::GamescopeBackend::probe() {
+                Ok(backend) => {
+                    Self::new(
+                        paths,
+                        Arc::new(backend),
+                        BackendDescriptor {
+                            kind: BackendKind::Gamescope,
+                            name: "Gamescope launch wrapping".into(),
+                        },
+                        events,
+                    )
+                    .await
+                }
+                Err(error) => {
+                    Self::new(
+                        paths,
+                        Arc::new(UnavailableBackend {
+                            error: error.clone(),
+                        }),
+                        BackendDescriptor {
+                            kind: BackendKind::Unsupported,
+                            name: format!("Gamescope unavailable: {}", error.message),
+                        },
+                        events,
+                    )
+                    .await
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            let error = AppError::unsupported(
+                "unsupported_platform",
+                "GameResX v0.1 supports Windows display switching and Linux Gamescope launch wrapping.",
+            );
+            Self::new(
+                paths,
+                Arc::new(UnavailableBackend {
+                    error: error.clone(),
+                }),
+                BackendDescriptor {
+                    kind: BackendKind::Unsupported,
+                    name: "Unsupported platform".into(),
+                },
+                events,
+            )
+            .await
+        }
+    }
+
+    pub async fn new(
+        paths: AppPaths,
+        backend: Arc<dyn DisplayBackend>,
+        descriptor: BackendDescriptor,
+        events: Arc<dyn EventSink>,
+    ) -> Result<Self, AppError> {
+        let capabilities = backend.capabilities().await?;
+        let profiles = ProfileStore::new(paths.profiles_path()).load()?.profiles;
+        let settings = SettingsStore::new(paths.settings_path()).load()?;
+        let close_to_tray = settings.close_to_tray;
+        let (recovery_state, automation_paused, startup_error) =
+            match RecoveryJournal::new(paths.recovery_path()).load() {
+                Ok(Some(snapshot)) => (
+                    RecoveryState::Pending {
+                        summary: snapshot.summary,
+                    },
+                    true,
+                    None,
+                ),
+                Ok(None) => (RecoveryState::None, false, None),
+                Err(error) => (
+                    RecoveryState::Failed {
+                        error: error.clone(),
+                    },
+                    true,
+                    Some(error),
+                ),
+            };
+        let shared_backend = SharedBackend(backend);
+        let engine = AutomationEngine::new(
+            shared_backend.clone(),
+            RecoveryJournal::new(paths.recovery_path()),
+            profiles,
+        );
+        let service = Self {
+            inner: Arc::new(AppServiceInner {
+                paths,
+                backend: shared_backend,
+                descriptor,
+                capabilities,
+                events,
+                profile_gate: Mutex::new(()),
+                display_gate: Mutex::new(()),
+                shutdown_gate: Mutex::new(()),
+                settings: RwLock::new(settings),
+                status: RwLock::new(RuntimeStatus {
+                    automation_paused,
+                    active_profile_ids: BTreeSet::new(),
+                    recovery: recovery_state,
+                    test_seconds_remaining: None,
+                }),
+                active_change: Mutex::new(None),
+                engine: Mutex::new(engine),
+                automation_task: Mutex::new(None),
+                test_task: Mutex::new(None),
+                close_to_tray: AtomicBool::new(close_to_tray),
+            }),
+        };
+        if let Some(error) = startup_error {
+            service.inner.events.emit(AppEvent::Critical(error));
+        }
+        service.emit_status().await;
+        Ok(service)
+    }
+
+    pub async fn get_status(&self) -> AppStatus {
+        let status = self.inner.status.read().await;
+        AppStatus {
+            backend: self.inner.descriptor.clone(),
+            capabilities: self.inner.capabilities.clone(),
+            automation_paused: status.automation_paused,
+            active_profile_ids: status.active_profile_ids.clone(),
+            recovery: status.recovery.clone(),
+            test_seconds_remaining: status.test_seconds_remaining,
+        }
+    }
+
+    pub async fn list_profiles(&self) -> Result<Vec<GameProfile>, AppError> {
+        Ok(ProfileStore::new(self.inner.paths.profiles_path())
+            .load()?
+            .profiles)
+    }
+
+    pub async fn save_profile(&self, profile: GameProfile) -> Result<(), AppError> {
+        profile.validate(&self.inner.capabilities)?;
+        let _display_gate = self.inner.display_gate.lock().await;
+        let _gate = self.inner.profile_gate.lock().await;
+        let store = ProfileStore::new(self.inner.paths.profiles_path());
+        let mut config = store.load()?;
+        if let Some(existing) = config
+            .profiles
+            .iter_mut()
+            .find(|existing| existing.id == profile.id)
+        {
+            *existing = profile;
+        } else {
+            config.profiles.push(profile);
+        }
+        store.save(&config)?;
+        drop(_gate);
+        self.refresh_engine_if_idle().await
+    }
+
+    pub async fn delete_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
+        let _display_gate = self.inner.display_gate.lock().await;
+        if self
+            .inner
+            .status
+            .read()
+            .await
+            .active_profile_ids
+            .contains(&profile_id)
+        {
+            return Err(AppError::validation(
+                "profile_is_active",
+                "Restore the desktop before deleting an active profile.",
+            ));
+        }
+        let _gate = self.inner.profile_gate.lock().await;
+        let store = ProfileStore::new(self.inner.paths.profiles_path());
+        let mut config = store.load()?;
+        config.profiles.retain(|profile| profile.id != profile_id);
+        store.save(&config)?;
+        drop(_gate);
+        self.refresh_engine_if_idle().await
+    }
+
+    pub async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        self.inner.backend.list_displays().await
+    }
+
+    pub async fn apply_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
+        self.apply_change(profile_id, false).await
+    }
+
+    pub async fn test_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
+        self.apply_change(profile_id, true).await?;
+        self.spawn_test_timeout(profile_id).await;
+        Ok(())
+    }
+
+    async fn apply_change(&self, profile_id: Uuid, is_test: bool) -> Result<(), AppError> {
+        let profile = self.profile(profile_id).await?;
+        profile.validate(&self.inner.capabilities)?;
+        let _display_gate = self.inner.display_gate.lock().await;
+        let mut active = self.inner.active_change.lock().await;
+        if active.is_some()
+            || RecoveryJournal::new(self.inner.paths.recovery_path())
+                .load()?
+                .is_some()
+        {
+            return Err(AppError::validation(
+                "display_change_active",
+                "Restore the active display change before applying another profile.",
+            ));
+        }
+
+        let was_paused = self.inner.status.read().await.automation_paused;
+        self.set_paused_without_event(true).await;
+        let baseline = match self.inner.backend.snapshot().await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.set_paused_without_event(was_paused).await;
+                self.emit_status().await;
+                return Err(error);
+            }
+        };
+        let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
+        if let Err(error) = journal.write(&baseline) {
+            self.set_paused_without_event(was_paused).await;
+            self.emit_status().await;
+            return Err(error);
+        }
+        if let Err(apply_error) = self.inner.backend.apply(&profile).await {
+            let rollback = self.inner.backend.restore(&baseline).await;
+            if rollback.is_ok() {
+                if let Err(clear_error) = journal.clear() {
+                    self.set_recovery_failure(clear_error.clone()).await;
+                    self.inner
+                        .events
+                        .emit(AppEvent::Critical(clear_error.clone()));
+                    self.emit_status().await;
+                    return Err(clear_error);
+                }
+                self.set_paused_without_event(was_paused).await;
+                self.emit_status().await;
+                return Err(apply_error);
+            }
+            let rollback_error = rollback.unwrap_err();
+            let critical = AppError::backend(
+                "manual_apply_and_rollback_failed",
+                format!(
+                    "Applying the profile failed ({apply_error}); restoring the captured display state also failed ({rollback_error})."
+                ),
+                rollback_error.platform_code.or(apply_error.platform_code),
+            );
+            {
+                let mut status = self.inner.status.write().await;
+                status.automation_paused = true;
+                status.recovery = RecoveryState::Active {
+                    summary: baseline.summary,
+                };
+            }
+            self.inner.events.emit(AppEvent::Critical(critical.clone()));
+            self.emit_status().await;
+            return Err(critical);
+        }
+
+        let token = Uuid::new_v4();
+        *active = Some(ActiveChange {
+            profile_id,
+            baseline: baseline.clone(),
+            was_paused,
+            kind: if is_test {
+                ActiveChangeKind::Test { token }
+            } else {
+                ActiveChangeKind::Applied
+            },
+            cancel: None,
+        });
+        {
+            let mut status = self.inner.status.write().await;
+            status.active_profile_ids = BTreeSet::from([profile_id]);
+            status.recovery = RecoveryState::Active {
+                summary: baseline.summary,
+            };
+            status.test_seconds_remaining = is_test.then_some(15);
+        }
+        self.emit_status().await;
+        Ok(())
+    }
+
+    async fn spawn_test_timeout(&self, profile_id: Uuid) {
+        let (cancel, mut cancelled) = watch::channel(false);
+        let token = {
+            let mut active = self.inner.active_change.lock().await;
+            let Some(change) = active.as_mut() else {
+                return;
+            };
+            let ActiveChangeKind::Test { token } = change.kind else {
+                return;
+            };
+            change.cancel = Some(cancel);
+            token
+        };
+        self.inner
+            .events
+            .emit(AppEvent::TestCountdown(TestCountdownPayload {
+                profile_id,
+                seconds_remaining: 15,
+            }));
+        let service = self.clone();
+        let handle = tokio::spawn(async move {
+            let deadline = time::Instant::now() + TEST_DURATION;
+            let deadline_sleep = time::sleep_until(deadline);
+            tokio::pin!(deadline_sleep);
+            let mut countdown = time::interval_at(
+                time::Instant::now() + Duration::from_secs(1),
+                Duration::from_secs(1),
+            );
+            loop {
+                tokio::select! {
+                    _ = &mut deadline_sleep => {
+                        {
+                            let mut status = service.inner.status.write().await;
+                            status.test_seconds_remaining = Some(0);
+                        }
+                        service.inner.events.emit(AppEvent::TestCountdown(
+                            TestCountdownPayload {
+                                profile_id,
+                                seconds_remaining: 0,
+                            },
+                        ));
+                        if let Err(error) = service.revert_test_token(token).await {
+                            service.inner.events.emit(AppEvent::Critical(error));
+                        }
+                        return;
+                    }
+                    _ = countdown.tick() => {}
+                    changed = cancelled.changed() => {
+                        if changed.is_err() || *cancelled.borrow() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(time::Instant::now());
+                let seconds_remaining = remaining.as_secs().saturating_add(1).min(15) as u8;
+                {
+                    let mut status = service.inner.status.write().await;
+                    status.test_seconds_remaining = Some(seconds_remaining);
+                }
+                service
+                    .inner
+                    .events
+                    .emit(AppEvent::TestCountdown(TestCountdownPayload {
+                        profile_id,
+                        seconds_remaining,
+                    }));
+            }
+        });
+        let old = self.inner.test_task.lock().await.replace(handle);
+        if let Some(old) = old {
+            old.abort();
+        }
+    }
+
+    pub async fn keep_test(&self) -> Result<(), AppError> {
+        let cancel = {
+            let mut active = self.inner.active_change.lock().await;
+            let change = active.as_mut().ok_or_else(|| {
+                AppError::validation("no_active_test", "There is no active display test to keep.")
+            })?;
+            match change.kind {
+                ActiveChangeKind::Test { .. } => {
+                    change.kind = ActiveChangeKind::Applied;
+                    change.cancel.take()
+                }
+                ActiveChangeKind::Applied => {
+                    return Err(AppError::validation(
+                        "no_active_test",
+                        "The active display change is already committed.",
+                    ));
+                }
+            }
+        };
+        if let Some(cancel) = cancel {
+            let _ = cancel.send(true);
+        }
+        if let Some(handle) = self.inner.test_task.lock().await.take() {
+            let _ = handle.await;
+        }
+        self.inner.status.write().await.test_seconds_remaining = None;
+        self.emit_status().await;
+        Ok(())
+    }
+
+    pub async fn revert_test(&self) -> Result<(), AppError> {
+        let token = {
+            let active = self.inner.active_change.lock().await;
+            match active.as_ref().map(|change| &change.kind) {
+                Some(ActiveChangeKind::Test { token }) => *token,
+                _ => {
+                    return Err(AppError::validation(
+                        "no_active_test",
+                        "There is no active display test to revert.",
+                    ));
+                }
+            }
+        };
+        self.revert_test_token(token).await
+    }
+
+    async fn revert_test_token(&self, token: Uuid) -> Result<(), AppError> {
+        let _display_gate = self.inner.display_gate.lock().await;
+        let mut active = self.inner.active_change.lock().await;
+        let matches = active.as_ref().is_some_and(|change| {
+            matches!(change.kind, ActiveChangeKind::Test { token: active } if active == token)
+        });
+        if !matches {
+            return Ok(());
+        }
+        let change = active.take().expect("active test checked above");
+        if let Some(cancel) = &change.cancel {
+            let _ = cancel.send(true);
+        }
+        self.restore_change(change, &mut active).await
+    }
+
+    pub async fn restore_desktop(&self) -> Result<(), AppError> {
+        let _display_gate = self.inner.display_gate.lock().await;
+        let mut active = self.inner.active_change.lock().await;
+        if let Some(change) = active.take() {
+            if let Some(cancel) = &change.cancel {
+                let _ = cancel.send(true);
+            }
+            return self.restore_change(change, &mut active).await;
+        }
+
+        let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
+        let Some(snapshot) = journal.load()? else {
+            return Ok(());
+        };
+        let startup_recovery = matches!(
+            self.inner.status.read().await.recovery,
+            RecoveryState::Pending { .. }
+        );
+        if let Err(error) = self.inner.backend.restore(&snapshot).await {
+            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            return Err(error);
+        }
+        if let Err(error) = journal.clear() {
+            self.set_recovery_failure(error.clone()).await;
+            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            self.emit_status().await;
+            return Err(error);
+        }
+        self.reset_engine().await?;
+        {
+            let mut status = self.inner.status.write().await;
+            status.active_profile_ids.clear();
+            status.recovery = RecoveryState::None;
+            status.test_seconds_remaining = None;
+            status.automation_paused = !startup_recovery;
+        }
+        self.emit_status().await;
+        Ok(())
+    }
+
+    async fn restore_change(
+        &self,
+        change: ActiveChange,
+        active_slot: &mut Option<ActiveChange>,
+    ) -> Result<(), AppError> {
+        if let Err(error) = self.inner.backend.restore(&change.baseline).await {
+            *active_slot = Some(change);
+            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            return Err(error);
+        }
+        if let Err(error) = RecoveryJournal::new(self.inner.paths.recovery_path()).clear() {
+            self.set_recovery_failure(error.clone()).await;
+            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            self.emit_status().await;
+            return Err(error);
+        }
+        {
+            let mut status = self.inner.status.write().await;
+            status.active_profile_ids.remove(&change.profile_id);
+            status.recovery = RecoveryState::None;
+            status.test_seconds_remaining = None;
+            status.automation_paused = change.was_paused;
+        }
+        self.emit_status().await;
+        Ok(())
+    }
+
+    pub async fn set_automation_paused(&self, paused: bool) {
+        self.set_paused_without_event(paused).await;
+        self.emit_status().await;
+    }
+
+    async fn set_paused_without_event(&self, paused: bool) {
+        self.inner.status.write().await.automation_paused = paused;
+    }
+
+    async fn set_recovery_failure(&self, error: AppError) {
+        let mut status = self.inner.status.write().await;
+        status.active_profile_ids.clear();
+        status.test_seconds_remaining = None;
+        status.automation_paused = true;
+        status.recovery = RecoveryState::Failed { error };
+    }
+
+    pub async fn start_automation(&self, source: Arc<dyn ProcessSource>) -> Result<(), AppError> {
+        let mut task_slot = self.inner.automation_task.lock().await;
+        if task_slot.is_some() {
+            return Ok(());
+        }
+        if !self.inner.capabilities.physical_switching
+            || !self.inner.capabilities.snapshot_restoration
+        {
+            return Ok(());
+        }
+        let poll_interval =
+            Duration::from_millis(self.inner.settings.read().await.watcher_poll_interval_ms);
+        let (cancel, mut cancelled) = watch::channel(false);
+        let service = self.clone();
+        let handle = tokio::spawn(async move {
+            let mut interval = time::interval(poll_interval);
+            let mut watcher = ProcessWatcher::new(poll_interval);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {}
+                    changed = cancelled.changed() => {
+                        if changed.is_err() || *cancelled.borrow() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+                if service.inner.status.read().await.automation_paused {
+                    continue;
+                }
+                let snapshot = match watcher.poll_once(source.as_ref()).await {
+                    Ok(Some(snapshot)) => snapshot,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        service.set_paused_without_event(true).await;
+                        service.inner.events.emit(AppEvent::Critical(error));
+                        service.emit_status().await;
+                        continue;
+                    }
+                };
+                let _display_gate = service.inner.display_gate.lock().await;
+                if service.inner.status.read().await.automation_paused {
+                    continue;
+                }
+                let (events, active_ids) = {
+                    let mut engine = service.inner.engine.lock().await;
+                    let events = engine.reconcile(snapshot).await;
+                    let active_ids = engine
+                        .active_layers()
+                        .iter()
+                        .map(|layer| layer.profile_id)
+                        .collect::<BTreeSet<_>>();
+                    (events, active_ids)
+                };
+                for event in events {
+                    if let AutomationEvent::Critical { error, .. } = &event {
+                        service.set_paused_without_event(true).await;
+                        service.inner.events.emit(AppEvent::Critical(error.clone()));
+                    }
+                    service
+                        .inner
+                        .events
+                        .emit(AppEvent::Automation(AutomationEventPayload { event }));
+                }
+                let mut recovery_error = None;
+                {
+                    let mut status = service.inner.status.write().await;
+                    status.active_profile_ids = active_ids;
+                    match RecoveryJournal::new(service.inner.paths.recovery_path()).load() {
+                        Ok(Some(snapshot)) => {
+                            status.recovery = RecoveryState::Active {
+                                summary: snapshot.summary,
+                            };
+                        }
+                        Ok(None) => status.recovery = RecoveryState::None,
+                        Err(error) => {
+                            status.automation_paused = true;
+                            status.recovery = RecoveryState::Failed {
+                                error: error.clone(),
+                            };
+                            recovery_error = Some(error);
+                        }
+                    }
+                }
+                if let Some(error) = recovery_error {
+                    service.inner.events.emit(AppEvent::Critical(error));
+                }
+                service.emit_status().await;
+            }
+        });
+        *task_slot = Some(AutomationTask { cancel, handle });
+        Ok(())
+    }
+
+    pub async fn get_settings(&self) -> AppSettings {
+        self.inner.settings.read().await.clone()
+    }
+
+    pub async fn save_settings(&self, settings: AppSettings) -> Result<(), AppError> {
+        settings.validate()?;
+        SettingsStore::new(self.inner.paths.settings_path()).save(&settings)?;
+        self.inner
+            .close_to_tray
+            .store(settings.close_to_tray, Ordering::Release);
+        *self.inner.settings.write().await = settings;
+        Ok(())
+    }
+
+    pub fn close_to_tray(&self) -> bool {
+        self.inner.close_to_tray.load(Ordering::Acquire)
+    }
+
+    pub async fn discover_steam(&self) -> Result<Vec<SteamGamePayload>, AppError> {
+        let games = tokio::task::spawn_blocking(SteamDiscovery::scan_standard)
+            .await
+            .map_err(|error| {
+                AppError::backend(
+                    "steam_discovery_task_failed",
+                    format!("Steam discovery task failed: {error}"),
+                    None,
+                )
+            })??;
+        Ok(games.into_iter().map(SteamGamePayload::from).collect())
+    }
+
+    pub async fn gamescope_launch_options(
+        &self,
+        settings: &DisplaySettings,
+    ) -> Result<String, AppError> {
+        #[cfg(target_os = "linux")]
+        {
+            crate::backend::gamescope::GamescopeBackend::probe()?.launch_options(settings)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = settings;
+            Err(AppError::unsupported(
+                "gamescope_unavailable",
+                "Gamescope launch options are only available on Linux.",
+            ))
+        }
+    }
+
+    pub async fn shutdown(&self) -> Result<(), AppError> {
+        let _shutdown = self.inner.shutdown_gate.lock().await;
+        self.set_paused_without_event(true).await;
+        if let Some(task) = self.inner.automation_task.lock().await.take() {
+            let _ = task.cancel.send(true);
+            let _ = task.handle.await;
+        }
+        if let Some(active) = self.inner.active_change.lock().await.as_ref()
+            && let Some(cancel) = &active.cancel
+        {
+            let _ = cancel.send(true);
+        }
+        if let Some(handle) = self.inner.test_task.lock().await.take() {
+            let _ = handle.await;
+        }
+        self.restore_desktop().await
+    }
+
+    async fn profile(&self, profile_id: Uuid) -> Result<GameProfile, AppError> {
+        self.list_profiles()
+            .await?
+            .into_iter()
+            .find(|profile| profile.id == profile_id)
+            .ok_or_else(|| {
+                AppError::validation(
+                    "profile_not_found",
+                    format!("No profile exists with ID {profile_id}."),
+                )
+            })
+    }
+
+    async fn reset_engine(&self) -> Result<(), AppError> {
+        let profiles = self.list_profiles().await?;
+        *self.inner.engine.lock().await = AutomationEngine::new(
+            self.inner.backend.clone(),
+            RecoveryJournal::new(self.inner.paths.recovery_path()),
+            profiles,
+        );
+        Ok(())
+    }
+
+    async fn refresh_engine_if_idle(&self) -> Result<(), AppError> {
+        let status = self.inner.status.read().await;
+        let idle =
+            status.active_profile_ids.is_empty() && matches!(status.recovery, RecoveryState::None);
+        drop(status);
+        if idle {
+            self.reset_engine().await?;
+        }
+        Ok(())
+    }
+
+    async fn emit_status(&self) {
+        self.inner
+            .events
+            .emit(AppEvent::Status(self.get_status().await));
+    }
+}
+
+pub struct SystemProcessSource {
+    system: Arc<StdMutex<sysinfo::System>>,
+}
+
+impl Default for SystemProcessSource {
+    fn default() -> Self {
+        Self {
+            system: Arc::new(StdMutex::new(sysinfo::System::new_all())),
+        }
+    }
+}
+
+#[async_trait]
+impl ProcessSource for SystemProcessSource {
+    async fn snapshot(&self) -> Result<crate::process::ProcessSnapshot, AppError> {
+        let system = Arc::clone(&self.system);
+        tokio::task::spawn_blocking(move || {
+            let mut system = system.lock().map_err(|_| {
+                AppError::backend(
+                    "process_source_lock_failed",
+                    "The process watcher state was poisoned.",
+                    None,
+                )
+            })?;
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            let processes = system
+                .processes()
+                .iter()
+                .map(|(pid, process)| {
+                    let executable = process
+                        .exe()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| process.name().to_string_lossy().into_owned());
+                    crate::process::ProcessInfo::new(pid.as_u32(), executable)
+                })
+                .collect();
+            Ok(crate::process::ProcessSnapshot::new(processes))
+        })
+        .await
+        .map_err(|error| {
+            AppError::backend(
+                "process_source_task_failed",
+                format!("The process watcher task failed: {error}"),
+                None,
+            )
+        })?
+    }
+}
+
+impl Drop for AppServiceInner {
+    fn drop(&mut self) {
+        if let Some(task) = self.automation_task.get_mut().take() {
+            let _ = task.cancel.send(true);
+            task.handle.abort();
+        }
+        if let Some(task) = self.test_task.get_mut().take() {
+            task.abort();
+        }
+    }
+}
