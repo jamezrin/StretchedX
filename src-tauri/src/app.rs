@@ -498,23 +498,14 @@ impl AppService {
     }
 
     pub async fn apply_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
-        self.apply_change(profile_id, false).await.map(|_| ())
+        self.apply_change(profile_id, false).await
     }
 
     pub async fn test_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
-        let session = self
-            .apply_change(profile_id, true)
-            .await?
-            .expect("test apply always creates a test session");
-        self.spawn_test_timeout(session).await;
-        Ok(())
+        self.apply_change(profile_id, true).await
     }
 
-    async fn apply_change(
-        &self,
-        profile_id: Uuid,
-        is_test: bool,
-    ) -> Result<Option<TestSession>, AppError> {
+    async fn apply_change(&self, profile_id: Uuid, is_test: bool) -> Result<(), AppError> {
         self.ensure_running()?;
         let profile = self.profile(profile_id).await?;
         profile.validate(&self.inner.capabilities)?;
@@ -605,19 +596,33 @@ impl AppService {
             status.test_seconds_remaining = is_test.then_some(15);
         }
         self.emit_status().await;
-        Ok(is_test.then_some(TestSession {
-            profile_id,
-            token,
-            cancelled,
-        }))
+        if is_test {
+            self.register_test_timeout(TestSession {
+                profile_id,
+                token,
+                cancelled,
+            })
+            .await?;
+        }
+        Ok(())
     }
 
-    async fn spawn_test_timeout(&self, session: TestSession) {
+    async fn register_test_timeout(&self, session: TestSession) -> Result<(), AppError> {
         let TestSession {
             profile_id,
             token,
             mut cancelled,
         } = session;
+        let mut task_slot = self.inner.test_task.lock().await;
+        if self.inner.shutting_down.load(Ordering::Acquire) {
+            return self.ensure_running();
+        }
+        if *cancelled.borrow() {
+            return Err(AppError::validation(
+                "test_session_cancelled",
+                "The display test ended before its safety timer could start.",
+            ));
+        }
         let deadline = {
             let active = self.inner.active_change.lock().await;
             match active.as_ref().map(|change| &change.kind) {
@@ -625,15 +630,27 @@ impl AppService {
                     token: active_token,
                     deadline,
                 }) if *active_token == token => *deadline,
-                _ => return,
+                _ => {
+                    return Err(AppError::validation(
+                        "test_session_cancelled",
+                        "The display test ended before its safety timer could start.",
+                    ));
+                }
             }
         };
-        self.inner
-            .events
-            .emit(AppEvent::TestCountdown(TestCountdownPayload {
-                profile_id,
-                seconds_remaining: 15,
-            }));
+        if let Some(previous) = task_slot.take() {
+            previous.abort();
+            let _ = previous.await;
+        }
+        if self.inner.shutting_down.load(Ordering::Acquire) {
+            return self.ensure_running();
+        }
+        if *cancelled.borrow() {
+            return Err(AppError::validation(
+                "test_session_cancelled",
+                "The display test ended before its safety timer could start.",
+            ));
+        }
         let weak = Arc::downgrade(&self.inner);
         let handle = tokio::spawn(async move {
             let deadline_sleep = time::sleep_until(deadline);
@@ -648,6 +665,9 @@ impl AppService {
                         let Some(inner) = weak.upgrade() else {
                             return;
                         };
+                        if inner.shutting_down.load(Ordering::Acquire) {
+                            return;
+                        }
                         let service = AppService { inner };
                         {
                             let mut status = service.inner.status.write().await;
@@ -675,6 +695,9 @@ impl AppService {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
+                if inner.shutting_down.load(Ordering::Acquire) {
+                    return;
+                }
                 let service = AppService { inner };
                 let remaining = deadline.saturating_duration_since(time::Instant::now());
                 let seconds_remaining = remaining.as_secs().saturating_add(1).min(15) as u8;
@@ -691,10 +714,14 @@ impl AppService {
                     }));
             }
         });
-        let old = self.inner.test_task.lock().await.replace(handle);
-        if let Some(old) = old {
-            old.abort();
-        }
+        *task_slot = Some(handle);
+        self.inner
+            .events
+            .emit(AppEvent::TestCountdown(TestCountdownPayload {
+                profile_id,
+                seconds_remaining: 15,
+            }));
+        Ok(())
     }
 
     pub async fn keep_test(&self) -> Result<(), AppError> {
@@ -1104,6 +1131,8 @@ impl AppService {
     async fn wait_for_shutdown(&self) -> Result<(), AppError> {
         loop {
             let notified = self.inner.shutdown_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if let Some(result) = self.inner.shutdown_result.lock().unwrap().clone() {
                 return result;
             }

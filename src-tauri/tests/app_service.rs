@@ -127,6 +127,46 @@ struct BlockingRestoreBackend {
     allow_restore: Arc<Notify>,
 }
 
+#[derive(Clone, Default)]
+struct BlockingApplyBackend {
+    calls: Arc<Mutex<Vec<String>>>,
+    physical_apply_completed: Arc<Notify>,
+    allow_apply_return: Arc<Notify>,
+}
+
+#[async_trait]
+impl DisplayBackend for BlockingApplyBackend {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        Ok(BackendCapabilities::all())
+    }
+
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        Ok(Vec::new())
+    }
+
+    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+        Ok(snapshot("Pre-test desktop"))
+    }
+
+    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("apply:{}", profile.id));
+        self.physical_apply_completed.notify_one();
+        self.allow_apply_return.notified().await;
+        Ok(())
+    }
+
+    async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("restore:{}", snapshot.summary));
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl DisplayBackend for BlockingRestoreBackend {
     async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
@@ -339,6 +379,66 @@ async fn dropping_the_last_service_handle_terminates_watcher_and_countdown_tasks
     yield_now().await;
 
     assert!(weak_backend.upgrade().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_cannot_miss_a_countdown_registration_after_a_successful_apply() {
+    let temp = TempDir::new().unwrap();
+    let backend = BlockingApplyBackend::default();
+    let events = Arc::new(RecordingEvents::default());
+    let service = AppService::new(
+        AppPaths::in_directory(temp.path()),
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Blocking apply backend"),
+        events.clone(),
+    )
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+
+    let test_service = service.clone();
+    let test = tokio::spawn(async move { test_service.test_profile(id).await });
+    backend.physical_apply_completed.notified().await;
+
+    let first_service = service.clone();
+    let first_shutdown = tokio::spawn(async move { first_service.shutdown().await });
+    while !service.get_status().await.shutting_down {
+        yield_now().await;
+    }
+    let second_service = service.clone();
+    let second_shutdown = tokio::spawn(async move { second_service.shutdown().await });
+
+    backend.allow_apply_return.notify_one();
+
+    assert_eq!(test.await.unwrap().unwrap_err().code(), "app_shutting_down");
+    assert_eq!(first_shutdown.await.unwrap(), Ok(()));
+    assert_eq!(second_shutdown.await.unwrap(), Ok(()));
+    assert!(service.shutdown_complete());
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    assert_eq!(service.get_status().await.test_seconds_remaining, None);
+    assert_eq!(service.get_status().await.recovery, RecoveryState::None);
+    assert_eq!(
+        backend
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("restore:"))
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .events()
+            .iter()
+            .any(|event| matches!(event, AppEvent::TestCountdown(_)))
+    );
+
+    let event_count = events.events().len();
+    tokio::time::advance(TEST_DURATION * 2).await;
+    yield_now().await;
+    assert_eq!(events.events().len(), event_count);
 }
 
 #[tokio::test]
