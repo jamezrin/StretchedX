@@ -1,0 +1,142 @@
+import { Check, Compass, Plus, RefreshCw } from "lucide-react";
+import { useState } from "react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  normalizeAppError,
+  type GameProfile,
+  type GameResXApi,
+  type SteamGame,
+} from "@/lib/tauri";
+
+type DiscoverPageProps = {
+  api: GameResXApi;
+  profiles: GameProfile[];
+  onCreate: (game: SteamGame) => Promise<void>;
+};
+
+export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
+  const [games, setGames] = useState<SteamGame[]>([]);
+  const [hasScanned, setHasScanned] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [creating, setCreating] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const scan = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setGames(await api.discoverSteam());
+      setHasScanned(true);
+    } catch (scanError) {
+      setError(normalizeAppError(scanError).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <section className="standard-page" aria-labelledby="discover-heading">
+      <header className="page-header">
+        <div>
+          <h1 id="discover-heading">Discover Steam games</h1>
+          <p>Scan local Steam libraries and create a display profile.</p>
+        </div>
+        <Button onClick={() => void scan()} disabled={loading}>
+          {loading ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <RefreshCw data-icon="inline-start" />
+          )}
+          Scan Steam
+        </Button>
+      </header>
+
+      {error ? (
+        <Alert variant="destructive">
+          <Compass aria-hidden="true" />
+          <AlertTitle>Steam discovery failed</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {hasScanned && games.length === 0 ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><Compass /></EmptyMedia>
+            <EmptyTitle>No Steam games found</EmptyTitle>
+            <EmptyDescription>
+              Check that Steam is installed and at least one library is available.
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button variant="outline" onClick={() => void scan()}>Try again</Button>
+          </EmptyContent>
+        </Empty>
+      ) : (
+        <div className="card-list">
+          {games.map((game) => {
+            const configured = profiles.some(
+              (profile) => profile.game.steamAppId === game.appId,
+            );
+            return (
+              <Card key={game.appId} size="sm">
+                <CardHeader>
+                  <CardTitle>{game.name}</CardTitle>
+                  <CardDescription>Steam App {game.appId}</CardDescription>
+                  <CardAction>
+                    <Badge variant={configured ? "secondary" : "outline"}>
+                      {configured ? "Already configured" : "Installed"}
+                    </Badge>
+                  </CardAction>
+                </CardHeader>
+                <CardContent>
+                  <p className="path-text">{game.installDir}</p>
+                </CardContent>
+                <CardFooter>
+                  <Button
+                    variant={configured ? "secondary" : "default"}
+                    disabled={configured || creating !== null}
+                    onClick={() => {
+                      setCreating(game.appId);
+                      void onCreate(game).finally(() => setCreating(null));
+                    }}
+                  >
+                    {configured ? (
+                      <Check data-icon="inline-start" />
+                    ) : creating === game.appId ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <Plus data-icon="inline-start" />
+                    )}
+                    {configured ? "Already configured" : "Create profile"}
+                  </Button>
+                </CardFooter>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

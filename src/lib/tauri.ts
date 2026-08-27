@@ -1,0 +1,385 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+import type {
+  EditableDisplaySettings,
+  Resolution,
+  ScalingMode,
+} from "@/lib/profile-math";
+
+export type { Resolution, ScalingMode };
+
+export type BackendCapabilities = {
+  gameResolution: boolean;
+  outputResolution: boolean;
+  refreshRate: boolean;
+  scalingStretch: boolean;
+  scalingFit: boolean;
+  scalingFill: boolean;
+  scalingInteger: boolean;
+  scalingNative: boolean;
+  physicalSwitching: boolean;
+  snapshotRestoration: boolean;
+  launchWrapping: boolean;
+};
+
+export type AppError = {
+  category:
+    | "validation"
+    | "unsupported"
+    | "storage"
+    | "backend"
+    | "recovery"
+    | "internal";
+  code: string;
+  message: string;
+  platformCode: number | null;
+};
+
+export type RecoveryState =
+  | { state: "none" }
+  | { state: "pending"; summary: string }
+  | { state: "active"; summary: string }
+  | { state: "failed"; error: AppError };
+
+export type AppStatus = {
+  backend: {
+    kind: "windows_native" | "gamescope" | "unsupported" | "test";
+    name: string;
+  };
+  capabilities: BackendCapabilities;
+  automationPaused: boolean;
+  activeProfileIds: string[];
+  recovery: RecoveryState;
+  testSecondsRemaining: number | null;
+  shuttingDown: boolean;
+};
+
+export type ExecutableMatcher = {
+  executableName: string;
+};
+
+export type GameProfile = {
+  schemaVersion: 1;
+  id: string;
+  game: {
+    id: string;
+    name: string;
+    steamAppId: number | null;
+    executableMatchers: ExecutableMatcher[];
+    artwork: string | null;
+  };
+  targetDisplayId: string;
+  displaySettings: EditableDisplaySettings;
+  automationRules: {
+    applyOnProcessStart: boolean;
+    restoreOnFinalProcessExit: boolean;
+  };
+  enabled: boolean;
+};
+
+export type DisplayMode = {
+  resolution: Resolution;
+  refreshRateMillihertz: number;
+};
+
+export type Display = {
+  id: string;
+  name: string;
+  currentMode: DisplayMode;
+  availableModes: DisplayMode[];
+  primary: boolean;
+};
+
+export type SteamGame = {
+  appId: number;
+  name: string;
+  installDir: string;
+  manifestPath: string;
+};
+
+export type AppSettings = {
+  startWithOs: boolean;
+  closeToTray: boolean;
+  watcherPollIntervalMs: number;
+};
+
+export type TestCountdownPayload = {
+  profileId: string;
+  secondsRemaining: number;
+};
+
+export type AutomationEventPayload = Record<string, unknown>;
+
+export type AppEventHandlers = {
+  onStatus: (status: AppStatus) => void;
+  onAutomation: (event: AutomationEventPayload) => void;
+  onTestCountdown: (payload: TestCountdownPayload) => void;
+  onCritical: (error: AppError) => void;
+};
+
+export interface GameResXApi {
+  getStatus(): Promise<AppStatus>;
+  listProfiles(): Promise<GameProfile[]>;
+  listDisplays(): Promise<Display[]>;
+  getSettings(): Promise<AppSettings>;
+  saveProfile(profile: GameProfile): Promise<void>;
+  deleteProfile(profileId: string): Promise<void>;
+  applyProfile(profileId: string): Promise<void>;
+  restoreDesktop(): Promise<void>;
+  testProfile(profileId: string): Promise<void>;
+  keepTest(): Promise<void>;
+  revertTest(): Promise<void>;
+  discoverSteam(): Promise<SteamGame[]>;
+  gamescopeLaunchOptions(settings: EditableDisplaySettings): Promise<string>;
+  saveSettings(settings: AppSettings): Promise<void>;
+  listen(handlers: AppEventHandlers): Promise<UnlistenFn>;
+}
+
+class TauriGameResXApi implements GameResXApi {
+  getStatus = () => invoke<AppStatus>("get_status");
+  listProfiles = () => invoke<GameProfile[]>("list_profiles");
+  listDisplays = () => invoke<Display[]>("list_displays");
+  getSettings = () => invoke<AppSettings>("get_settings");
+  saveProfile = (profile: GameProfile) =>
+    invoke<void>("save_profile", { profile });
+  deleteProfile = (profileId: string) =>
+    invoke<void>("delete_profile", { profileId });
+  applyProfile = (profileId: string) =>
+    invoke<void>("apply_profile", { profileId });
+  restoreDesktop = () => invoke<void>("restore_desktop");
+  testProfile = (profileId: string) =>
+    invoke<void>("test_profile", { profileId });
+  keepTest = () => invoke<void>("keep_test");
+  revertTest = () => invoke<void>("revert_test");
+  discoverSteam = () => invoke<SteamGame[]>("discover_steam");
+  gamescopeLaunchOptions = (settings: EditableDisplaySettings) =>
+    invoke<string>("gamescope_launch_options", { settings });
+  saveSettings = (settings: AppSettings) =>
+    invoke<void>("save_settings", { settings });
+
+  async listen(handlers: AppEventHandlers): Promise<UnlistenFn> {
+    const unlisteners = await Promise.all([
+      listen<AppStatus>("app-status", ({ payload }) => handlers.onStatus(payload)),
+      listen<AutomationEventPayload>("automation-event", ({ payload }) =>
+        handlers.onAutomation(payload),
+      ),
+      listen<TestCountdownPayload>("test-countdown", ({ payload }) =>
+        handlers.onTestCountdown(payload),
+      ),
+      listen<AppError>("critical-error", ({ payload }) =>
+        handlers.onCritical(payload),
+      ),
+    ]);
+    return () => unlisteners.forEach((unlistenEvent) => unlistenEvent());
+  }
+}
+
+const previewCapabilities: BackendCapabilities = {
+  gameResolution: true,
+  outputResolution: true,
+  refreshRate: true,
+  scalingStretch: true,
+  scalingFit: true,
+  scalingFill: true,
+  scalingInteger: true,
+  scalingNative: true,
+  physicalSwitching: false,
+  snapshotRestoration: true,
+  launchWrapping: true,
+};
+
+const previewDisplay: Display = {
+  id: "preview-display",
+  name: "Gigabyte FO27Q2",
+  currentMode: {
+    resolution: { width: 2560, height: 1440 },
+    refreshRateMillihertz: 240_000,
+  },
+  availableModes: [
+    {
+      resolution: { width: 2560, height: 1440 },
+      refreshRateMillihertz: 240_000,
+    },
+    {
+      resolution: { width: 1920, height: 1080 },
+      refreshRateMillihertz: 240_000,
+    },
+    {
+      resolution: { width: 1920, height: 1440 },
+      refreshRateMillihertz: 144_000,
+    },
+  ],
+  primary: true,
+};
+
+const previewGames = [
+  { name: "Rust", executable: "RustClient.exe", appId: 252490 },
+  { name: "Counter-Strike 2", executable: "cs2.exe", appId: 730 },
+  { name: "Apex Legends", executable: "r5apex.exe", appId: 1172470 },
+] as const;
+
+const createPreviewProfile = (
+  game: (typeof previewGames)[number],
+  index: number,
+): GameProfile => ({
+  schemaVersion: 1,
+  id: `preview-profile-${index}`,
+  game: {
+    id: `preview-game-${index}`,
+    name: game.name,
+    steamAppId: game.appId,
+    executableMatchers: [{ executableName: game.executable }],
+    artwork: null,
+  },
+  targetDisplayId: previewDisplay.id,
+  displaySettings: {
+    gameResolution: { width: 1920, height: 1440 },
+    outputResolution: { width: 2560, height: 1440 },
+    refreshRateMillihertz: 240_000,
+    scalingMode: "stretch",
+    fullscreen: true,
+  },
+  automationRules: {
+    applyOnProcessStart: true,
+    restoreOnFinalProcessExit: true,
+  },
+  enabled: true,
+});
+
+class WebPreviewGameResXApi implements GameResXApi {
+  private profiles = previewGames.map(createPreviewProfile);
+  private settings: AppSettings = {
+    startWithOs: false,
+    closeToTray: true,
+    watcherPollIntervalMs: 500,
+  };
+  private status: AppStatus = {
+    backend: { kind: "gamescope", name: "Gamescope" },
+    capabilities: previewCapabilities,
+    automationPaused: false,
+    activeProfileIds: [],
+    recovery: { state: "none" },
+    testSecondsRemaining: null,
+    shuttingDown: false,
+  };
+  private handlers: AppEventHandlers | null = null;
+
+  async getStatus() {
+    return structuredClone(this.status);
+  }
+  async listProfiles() {
+    return structuredClone(this.profiles);
+  }
+  async listDisplays() {
+    return [structuredClone(previewDisplay)];
+  }
+  async getSettings() {
+    return structuredClone(this.settings);
+  }
+  async saveProfile(profile: GameProfile) {
+    const index = this.profiles.findIndex((item) => item.id === profile.id);
+    if (index >= 0) this.profiles[index] = structuredClone(profile);
+    else this.profiles.push(structuredClone(profile));
+  }
+  async deleteProfile(profileId: string) {
+    this.profiles = this.profiles.filter((profile) => profile.id !== profileId);
+  }
+  async applyProfile(profileId: string) {
+    this.status = {
+      ...this.status,
+      activeProfileIds: [profileId],
+      recovery: { state: "active", summary: "Preview desktop snapshot" },
+    };
+    this.handlers?.onStatus(structuredClone(this.status));
+  }
+  async restoreDesktop() {
+    this.status = {
+      ...this.status,
+      activeProfileIds: [],
+      recovery: { state: "none" },
+      testSecondsRemaining: null,
+    };
+    this.handlers?.onStatus(structuredClone(this.status));
+  }
+  async testProfile(profileId: string) {
+    this.status = {
+      ...this.status,
+      activeProfileIds: [profileId],
+      testSecondsRemaining: 15,
+    };
+    this.handlers?.onTestCountdown({ profileId, secondsRemaining: 15 });
+  }
+  async keepTest() {
+    this.status = { ...this.status, testSecondsRemaining: null };
+    this.handlers?.onStatus(structuredClone(this.status));
+  }
+  async revertTest() {
+    await this.restoreDesktop();
+  }
+  async discoverSteam() {
+    return [
+      {
+        appId: 730,
+        name: "Counter-Strike 2",
+        installDir: "/preview/steam/Counter-Strike 2",
+        manifestPath: "/preview/steam/appmanifest_730.acf",
+      },
+      {
+        appId: 1172470,
+        name: "Apex Legends",
+        installDir: "/preview/steam/Apex Legends",
+        manifestPath: "/preview/steam/appmanifest_1172470.acf",
+      },
+    ];
+  }
+  async gamescopeLaunchOptions(settings: EditableDisplaySettings) {
+    const game = settings.gameResolution;
+    const output = settings.outputResolution;
+    return `gamescope -w ${game.width} -h ${game.height} -W ${output.width} -H ${output.height} -S ${settings.scalingMode} -f -- %command%`;
+  }
+  async saveSettings(settings: AppSettings) {
+    this.settings = structuredClone(settings);
+  }
+  async listen(handlers: AppEventHandlers) {
+    this.handlers = handlers;
+    return () => {
+      this.handlers = null;
+    };
+  }
+}
+
+const isTauriRuntime = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+let api: GameResXApi | undefined;
+
+export function getGameResXApi(): GameResXApi {
+  api ??= isTauriRuntime()
+    ? new TauriGameResXApi()
+    : new WebPreviewGameResXApi();
+  return api;
+}
+
+export function normalizeAppError(error: unknown): AppError {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    "message" in error
+  ) {
+    const candidate = error as Partial<AppError>;
+    return {
+      category: candidate.category ?? "internal",
+      code: String(candidate.code),
+      message: String(candidate.message),
+      platformCode: candidate.platformCode ?? null,
+    };
+  }
+  return {
+    category: "internal",
+    code: "unexpected_error",
+    message: error instanceof Error ? error.message : String(error),
+    platformCode: null,
+  };
+}
