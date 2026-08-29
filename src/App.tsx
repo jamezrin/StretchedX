@@ -14,7 +14,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   getGameResXApi, normalizeAppError, type AppError, type AppSettings, type AppStatus,
   type AutomationEventPayload, type Display, type GameProfile, type GameResXApi,
-  type SteamGame, type TestCountdownPayload,
+  type ScalingMode, type SteamGame, type TestCountdownPayload,
 } from "@/lib/tauri";
 import { DiscoverPage } from "@/pages/discover-page";
 import { DisplaysPage } from "@/pages/displays-page";
@@ -30,6 +30,15 @@ const defaultSettings: AppSettings = {
   watcherPollIntervalMs: 500,
 };
 const emptyReady: ResourceReady = { status: false, profiles: false, displays: false, settings: false };
+const scalingPreference = [
+  ["native", "scalingNative"],
+  ["stretch", "scalingStretch"],
+  ["fit", "scalingFit"],
+  ["fill", "scalingFill"],
+  ["integer", "scalingInteger"],
+] as const satisfies ReadonlyArray<readonly [ScalingMode, keyof AppStatus["capabilities"]]>;
+const preferredScalingMode = (appStatus: AppStatus | null): ScalingMode | null =>
+  scalingPreference.find(([, capability]) => appStatus?.capabilities[capability])?.[0] ?? null;
 const newId = () => typeof crypto.randomUUID === "function"
   ? crypto.randomUUID()
   : `00000000-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`;
@@ -161,6 +170,12 @@ export function App({ api = getGameResXApi() }: AppProps) {
   const selectedProfile = profiles.find((profile) => profile.id === selectedProfileId) ?? null;
   const selectedDraft = selectedProfileId ? profileDrafts[selectedProfileId] ?? null : null;
   const canRestore = Boolean(status?.capabilities.snapshotRestoration && status.capabilities.physicalSwitching);
+  const profileCreationError: AppError | null = status && preferredScalingMode(status) === null ? {
+    category: "unsupported",
+    code: "unsupported_scaling_mode",
+    message: "No supported scaling mode is available.",
+    platformCode: null,
+  } : null;
 
   const restoreDesktop = async () => {
     if (!canRestore) throw {
@@ -202,6 +217,11 @@ export function App({ api = getGameResXApi() }: AppProps) {
     setTestCountdown((current) => current ?? { profileId, secondsRemaining: 15 });
   };
   const createSteamProfile = async (game: SteamGame) => {
+    const scalingMode = preferredScalingMode(status);
+    if (scalingMode === null) throw profileCreationError ?? {
+      category: "unsupported", code: "backend_unavailable",
+      message: "The display backend is unavailable.", platformCode: null,
+    } satisfies AppError;
     const physical = Boolean(status?.capabilities.physicalSwitching);
     if (physical && displays.length === 0) throw {
       category: "validation", code: "display_required",
@@ -215,7 +235,7 @@ export function App({ api = getGameResXApi() }: AppProps) {
       displaySettings: {
         gameResolution: { ...nativeResolution }, outputResolution: { ...nativeResolution },
         refreshRateMillihertz: displays[0]?.currentMode.refreshRateMillihertz ?? null,
-        scalingMode: "native", fullscreen: true,
+        scalingMode, fullscreen: true,
       },
       automationRules: { applyOnProcessStart: false, restoreOnFinalProcessExit: false },
       enabled: false,
@@ -239,7 +259,10 @@ export function App({ api = getGameResXApi() }: AppProps) {
     switch (page) {
       case "discover":
         return ready.status && ready.profiles && ready.displays
-          ? <DiscoverPage api={api} profiles={profiles} onCreate={createSteamProfile} />
+          ? <DiscoverPage
+              api={api} profiles={profiles} creationError={profileCreationError}
+              onCreate={createSteamProfile}
+            />
           : <div className="page-loading" aria-label="Loading Steam discovery" />;
       case "displays":
         return ready.status && ready.displays && status

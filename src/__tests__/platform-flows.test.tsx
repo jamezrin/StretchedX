@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -69,13 +69,21 @@ const settings: AppSettings = {
 };
 
 class GamescopeApi implements GameResXApi {
+  status = structuredClone(gamescopeStatus);
   handlers: AppEventHandlers | null = null;
   saveCalls: GameProfile[] = [];
   launchCalls = 0;
   steamLaunchCalls: number[] = [];
+  steamGames: SteamGame[] = [{
+    appId: 730,
+    name: "Counter-Strike 2",
+    installDir: "/steam/cs2",
+    manifestPath: "/steam/appmanifest_730.acf",
+  }];
+  launchResult: Promise<string> | null = null;
 
   async getStatus() {
-    return structuredClone(gamescopeStatus);
+    return structuredClone(this.status);
   }
   async listProfiles() {
     return [structuredClone(gamescopeProfile)];
@@ -101,10 +109,11 @@ class GamescopeApi implements GameResXApi {
   async keepTest() {}
   async revertTest() {}
   async discoverSteam(): Promise<SteamGame[]> {
-    return [];
+    return structuredClone(this.steamGames);
   }
   async gamescopeLaunchOptions() {
     this.launchCalls += 1;
+    if (this.launchResult) return this.launchResult;
     return "gamescope -w 1920 -h 1440 -W 2560 -H 1440 -r 240 -S stretch -f -- %command%";
   }
   async launchSteamGame(appId: number) {
@@ -154,5 +163,71 @@ describe("platform-specific flows", () => {
     await user.click(screen.getByRole("button", { name: "Open in Steam" }));
     expect(api.steamLaunchCalls).toEqual([252490]);
     expect(await screen.findByText("Opening Rust in Steam.")).toBeInTheDocument();
+  });
+
+  it("invalidates generated launch options as soon as a Gamescope argument changes", async () => {
+    const user = userEvent.setup();
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+    await user.click(screen.getByRole("button", { name: "Generate launch options" }));
+    expect(await screen.findByRole("button", { name: "Open in Steam" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: "Fit" }));
+
+    expect(screen.queryByRole("button", { name: "Copy launch options" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open in Steam" })).not.toBeInTheDocument();
+  });
+
+  it("ignores an older launch-option response that resolves after the draft changes", async () => {
+    let resolveLaunch: (options: string) => void = () => undefined;
+    const api = new GamescopeApi();
+    api.launchResult = new Promise((resolve) => {
+      resolveLaunch = resolve;
+    });
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    await user.click(screen.getByRole("button", { name: "Generate launch options" }));
+    await user.click(screen.getByRole("radio", { name: "Fit" }));
+    await act(async () => {
+      resolveLaunch("stale gamescope options");
+      await api.launchResult;
+    });
+
+    expect(screen.queryByText("stale gamescope options")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open in Steam" })).not.toBeInTheDocument();
+  });
+
+  it("creates a Gamescope profile with the first supported scaler", async () => {
+    const api = new GamescopeApi();
+    api.status.capabilities.scalingNative = false;
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await screen.findByRole("heading", { name: "Rust" });
+    await user.click(screen.getByRole("button", { name: "Discover" }));
+    await user.click(await screen.findByRole("button", { name: "Scan Steam" }));
+    await user.click(await screen.findByRole("button", { name: "Create profile" }));
+
+    expect(api.saveCalls.at(-1)?.displaySettings.scalingMode).toBe("stretch");
+  });
+
+  it("disables Steam profile creation with a full error when no scaler is supported", async () => {
+    const api = new GamescopeApi();
+    api.status.capabilities.scalingNative = false;
+    api.status.capabilities.scalingStretch = false;
+    api.status.capabilities.scalingFit = false;
+    api.status.capabilities.scalingFill = false;
+    api.status.capabilities.scalingInteger = false;
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await screen.findByRole("heading", { name: "Rust" });
+    await user.click(screen.getByRole("button", { name: "Discover" }));
+    await user.click(await screen.findByRole("button", { name: "Scan Steam" }));
+
+    expect(await screen.findByText("No supported scaling mode is available.")).toBeInTheDocument();
+    expect(screen.getByText("unsupported_scaling_mode")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create profile" })).toBeDisabled();
+    expect(api.saveCalls).toEqual([]);
   });
 });

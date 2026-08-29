@@ -34,10 +34,11 @@ import {
 type DiscoverPageProps = {
   api: GameResXApi;
   profiles: GameProfile[];
+  creationError: AppError | null;
   onCreate: (game: SteamGame) => Promise<void>;
 };
 
-export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
+export function DiscoverPage({ api, profiles, creationError, onCreate }: DiscoverPageProps) {
   const [games, setGames] = useState<SteamGame[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -82,6 +83,13 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
           <AlertDescription><AppErrorDetails error={error} /></AlertDescription>
         </Alert>
       ) : null}
+      {creationError ? (
+        <Alert id="profile-creation-unavailable" variant="destructive">
+          <Compass aria-hidden="true" />
+          <AlertTitle>Profile creation unavailable</AlertTitle>
+          <AlertDescription><AppErrorDetails error={creationError} /></AlertDescription>
+        </Alert>
+      ) : null}
 
       {hasScanned && games.length === 0 ? (
         <Empty>
@@ -120,8 +128,9 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
                 <CardFooter>
                   <Button
                     variant={configured ? "secondary" : "default"}
-                    disabled={configured || creating !== null}
-                    aria-describedby={configured || creating !== null ? `steam-action-help-${game.appId}` : undefined}
+                    disabled={configured || creating !== null || creationError !== null}
+                    aria-describedby={creationError ? "profile-creation-unavailable"
+                      : configured || creating !== null ? `steam-action-help-${game.appId}` : undefined}
                     onClick={() => {
                       setCreating(game.appId);
                       setError(null);

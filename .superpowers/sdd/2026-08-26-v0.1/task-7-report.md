@@ -220,3 +220,50 @@ Final screenshots were inspected at original resolution and kept outside the rep
 
 - `/tmp/task-7-final-1586x992.png`
 - `/tmp/task-7-final-900x600.png`
+
+---
+
+## Review round 2 — launch freshness and scaler-safe creation (2026-08-29)
+
+Both Important findings are resolved.
+
+- Generated Gamescope output is stored with a stable fingerprint covering the profile ID, backend descriptor, full backend capabilities, and every display setting used by launch generation (game/output resolution, refresh, scaling, and fullscreen). Copy and Steam-open actions render only while that fingerprint matches the current draft. Profile switches remount the editor; backend/capability/settings changes invalidate the generation token and clear the stored result.
+- Each generation captures its fingerprint and monotonically increasing token. A response or error from a request invalidated by a later draft/backend change is ignored, so an older promise cannot repopulate stale launch controls.
+- Steam profile creation now selects the first supported scaler in deterministic product order: `native`, `stretch`, `fit`, `fill`, then `integer`. When none is supported, the Discover page shows the full `unsupported_scaling_mode` `AppError`, disables every Create profile action, and retains the same defensive rejection inside `createSteamProfile`.
+
+### TDD evidence
+
+Initial focused RED command:
+
+```text
+pnpm exec vitest run src/__tests__/platform-flows.test.tsx
+FAIL — 4/6 failed
+```
+
+The four failures independently proved: generated copy/open controls survived a scaler edit; a deferred old response rendered after the edit; Gamescope creation saved `native` despite `scalingNative: false`; and no error/disabled state existed when every scaler capability was false.
+
+Focused GREEN command:
+
+```text
+pnpm exec vitest run src/__tests__/platform-flows.test.tsx
+PASS — 1 file / 6 tests
+```
+
+Fresh final frontend gate:
+
+```text
+pnpm typecheck && pnpm lint && pnpm test --run && pnpm build   PASS
+typecheck                                                   PASS
+lint                                                        PASS
+Vitest                                                      PASS — 3 files / 26 tests
+Vite build                                                  PASS — 464.63 kB JS / 141.72 kB gzip; 94.33 kB CSS / 16.47 kB gzip
+```
+
+Rust was not changed in round 2. Five tracked JSON files and `git diff --check` passed.
+
+Playwright 1.62 with system Chromium reran the mocked production Tauri API flow at 1586 × 992 and 900 × 600. Both runs generated/copy-verified/opened the stretch command, switched Scaling to Fit, verified Copy/Open disappeared immediately, regenerated the command with exact `-S fit`, and reported zero console warnings/errors, zero page errors, zero framework overlays, and no root/body horizontal overflow.
+
+| Viewport | Root / body width | Stale actions invalidated | Fit regeneration | Runtime errors |
+| --- | --- | --- | --- | ---: |
+| 1586 × 992 | `1586 / 1586` | PASS | PASS | 0 |
+| 900 × 600 | `900 / 900` | PASS | PASS | 0 |

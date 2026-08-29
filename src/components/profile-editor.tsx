@@ -1,5 +1,5 @@
 import { Check, Clipboard, ExternalLink, Gamepad2, Play, Save, Trash2, Zap } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { AppErrorDetails } from "@/components/app-error-details";
@@ -42,6 +42,11 @@ type ProfileEditorProps = {
   onTest: (profileId: string) => Promise<void>;
   onGamescopeLaunchOptions: (settings: EditableDisplaySettings) => Promise<string>;
   onLaunchSteamGame: (appId: number) => Promise<void>;
+};
+
+type GeneratedLaunchOptions = {
+  fingerprint: string;
+  options: string;
 };
 
 const scalingOptions: Array<{ value: ScalingMode; label: string }> = [
@@ -92,13 +97,24 @@ export function ProfileEditor({
 }: ProfileEditorProps) {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [launchOptions, setLaunchOptions] = useState<string | null>(null);
+  const [generatedLaunchOptions, setGeneratedLaunchOptions] = useState<GeneratedLaunchOptions | null>(null);
   const [customRequested, setCustomRequested] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<AppError | null>(null);
   const launchOnly = status.backend.kind === "gamescope" && status.capabilities.launchWrapping;
   const steamAppId = draft.game.steamAppId;
+  const launchFingerprint = JSON.stringify({
+    profileId: profile.id,
+    backend: status.backend,
+    capabilities: status.capabilities,
+    settings: draft.displaySettings,
+  });
+  const launchGeneration = useRef(0);
+  const previousLaunchFingerprint = useRef(launchFingerprint);
+  const launchOptions = generatedLaunchOptions?.fingerprint === launchFingerprint
+    ? generatedLaunchOptions.options
+    : null;
   const display = displays.find((item) => item.id === draft.targetDisplayId);
   const nativeResolution = display?.currentMode.resolution ?? draft.displaySettings.outputResolution;
   const validation = validateDraft(status, draft, displays);
@@ -124,6 +140,13 @@ export function ProfileEditor({
         .map((mode) => mode.refreshRateMillihertz)
     : [draft.displaySettings.refreshRateMillihertz].filter((rate): rate is number => rate !== null))]
     .sort((left, right) => left - right);
+
+  useEffect(() => {
+    if (previousLaunchFingerprint.current === launchFingerprint) return;
+    previousLaunchFingerprint.current = launchFingerprint;
+    launchGeneration.current += 1;
+    setGeneratedLaunchOptions(null);
+  }, [launchFingerprint]);
 
   const updateDraft = (update: (current: GameProfile) => GameProfile) => onDraftChange(update(draft));
   const updateSettings = (update: (current: EditableDisplaySettings) => EditableDisplaySettings) => {
@@ -386,9 +409,19 @@ export function ProfileEditor({
             variant="outline" disabled={pendingAction !== null}
             aria-describedby={pendingAction !== null ? "profile-action-pending-help" : undefined}
             onClick={() => {
+              const generation = ++launchGeneration.current;
+              const fingerprint = launchFingerprint;
               setPendingAction("launch-options"); setActionError(null);
-              void onGamescopeLaunchOptions(draft.displaySettings).then(setLaunchOptions)
-                .catch((error) => setActionError(normalizeAppError(error)))
+              void onGamescopeLaunchOptions(draft.displaySettings).then((options) => {
+                if (launchGeneration.current === generation) {
+                  setGeneratedLaunchOptions({ fingerprint, options });
+                }
+              })
+                .catch((error) => {
+                  if (launchGeneration.current === generation) {
+                    setActionError(normalizeAppError(error));
+                  }
+                })
                 .finally(() => setPendingAction(null));
             }}
           >
