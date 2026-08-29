@@ -2,6 +2,7 @@ import { Check, Compass, Plus, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AppErrorDetails } from "@/components/app-error-details";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +25,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import {
   normalizeAppError,
+  type AppError,
   type GameProfile,
   type GameResXApi,
   type SteamGame,
@@ -40,7 +42,7 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
   const [hasScanned, setHasScanned] = useState(false);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<AppError | null>(null);
 
   const scan = async () => {
     setLoading(true);
@@ -49,7 +51,7 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
       setGames(await api.discoverSteam());
       setHasScanned(true);
     } catch (scanError) {
-      setError(normalizeAppError(scanError).message);
+      setError(normalizeAppError(scanError));
     } finally {
       setLoading(false);
     }
@@ -62,7 +64,7 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
           <h1 id="discover-heading">Discover Steam games</h1>
           <p>Scan local Steam libraries and create a display profile.</p>
         </div>
-        <Button onClick={() => void scan()} disabled={loading}>
+        <Button onClick={() => void scan()} disabled={loading} aria-describedby={loading ? "steam-scan-pending-help" : undefined}>
           {loading ? (
             <Spinner data-icon="inline-start" />
           ) : (
@@ -70,13 +72,14 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
           )}
           Scan Steam
         </Button>
+        <p id="steam-scan-pending-help" className="sr-only">Wait while Steam libraries are being scanned.</p>
       </header>
 
       {error ? (
         <Alert variant="destructive">
           <Compass aria-hidden="true" />
           <AlertTitle>Steam discovery failed</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription><AppErrorDetails error={error} /></AlertDescription>
         </Alert>
       ) : null}
 
@@ -112,14 +115,19 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
                 </CardHeader>
                 <CardContent>
                   <p className="path-text">{game.installDir}</p>
+                  <p className="path-text">{game.manifestPath}</p>
                 </CardContent>
                 <CardFooter>
                   <Button
                     variant={configured ? "secondary" : "default"}
                     disabled={configured || creating !== null}
+                    aria-describedby={configured || creating !== null ? `steam-action-help-${game.appId}` : undefined}
                     onClick={() => {
                       setCreating(game.appId);
-                      void onCreate(game).finally(() => setCreating(null));
+                      setError(null);
+                      void onCreate(game)
+                        .catch((createError) => setError(normalizeAppError(createError)))
+                        .finally(() => setCreating(null));
                     }}
                   >
                     {configured ? (
@@ -131,6 +139,11 @@ export function DiscoverPage({ api, profiles, onCreate }: DiscoverPageProps) {
                     )}
                     {configured ? "Already configured" : "Create profile"}
                   </Button>
+                  {configured || creating !== null ? (
+                    <p id={`steam-action-help-${game.appId}`} className="sr-only">
+                      {configured ? "This Steam installation already has a profile." : "Wait while another profile is being created."}
+                    </p>
+                  ) : null}
                 </CardFooter>
               </Card>
             );

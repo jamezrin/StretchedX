@@ -98,3 +98,125 @@ Additional integrity check: `git diff --check` passed.
 - Confirmed no unnecessary effect derives profile math or preset state.
 - Confirmed default-concept QA remained unchanged by the final conditional capability and empty-state additions.
 - No unresolved blocking issue remains.
+
+---
+
+## Review round 1 — native boundary and Gamescope correction (2026-08-27)
+
+This section supersedes the original report anywhere the first-pass preview modeled Gamescope with a physical display. The production-realistic Gamescope state has no display enumeration, no physical Apply/Test/Restore/Monitor surface, no background automation, and no target display. It generates the exact backend launch string, supports clipboard copy, and displays the explicit `steam://rungameid/<appId>` URI plus Steam Properties instructions.
+
+### RED evidence
+
+1. `pnpm exec vitest run src/__tests__/platform-flows.test.tsx` could not find the Rust profile heading after `listDisplays` rejected with `unsupported_display_enumeration`; the initial all-or-nothing `Promise.all` had left the page skeleton active.
+2. The same focused suite next failed because `Generate launch options` did not exist after successful Gamescope loading.
+3. `cargo test domain::profile::tests::launch_wrapping_profile_does_not_require_a_physical_display_target --lib` failed with `invalid_target_display`, proving the schema-v1 domain invariant was still incorrectly unconditional.
+4. The first Radix mode-selection interaction run failed with missing `hasPointerCapture` in JSDOM. The test environment gained the standard pointer-capture and `scrollIntoView` no-op APIs; this was test-environment parity, not a production workaround.
+
+### GREEN implementation and evidence
+
+- Status, profiles, displays, and settings now settle independently. Typed unsupported display enumeration becomes `[]` plus a persistent display-independent explanation without discarding successful resources.
+- Schema v1 keeps `targetDisplayId`, but Rust validation now requires a non-empty value only when `physicalSwitching` is true. Focused domain suite: 9/9 passing. Full Rust suite: 85/85 passing across unit and integration tests.
+- Gamescope profiles are launch-only (`targetDisplayId: ""`, both automation rules false, `enabled: false`). The editor omits Monitor and physical Apply/Test actions and explains its disabled automation controls. Displays and global recovery actions are capability-gated.
+- The exact `gamescope_launch_options` response is rendered and copied. Browser QA verified command and clipboard equality: `gamescope -w 1920 -h 1440 -W 2560 -H 1440 -r 144 -S stretch -f -- %command%`.
+- Direct Steam launch is now implemented as the typed `launch_steam_game(appId)` API/command. Rust accepts a positive `u32`, constructs `steam://rungameid/<appId>` internally, and calls the official Tauri opener plugin. The frontend cannot submit a URI; direct opener URL/path commands are denied in the window capability and automatic link interception is disabled. `Open in Steam` appears only after launch options are generated and only when the profile has a Steam app ID.
+- Profile drafts and settings drafts live above page unmounts and update from loaded data only while pristine. Dirty native Apply/Test persists the draft first; a failed save prevents the physical action and retains the complete `AppError` envelope.
+- Resolution choices come from the selected display's real `availableModes` pairs. Refresh choices filter by output resolution, include System default/null, and monitor changes reconcile invalid resolution/refresh values.
+- `AutomationEventPayload` is the exact applied/restored/apply_failed/critical tagged union. Applied/restored refresh status and displays behind a stale-response generation guard; failure/critical errors remain visible.
+- Create/delete/countdown/settings actions are awaited and caught. Failed deletion and countdown actions keep their dialogs open. Steam discovery creates native profiles disabled until an executable is confirmed, or Gamescope launch-only profiles with no empty executable matcher.
+- `AppError` code and platform details are preserved. Field errors use `FieldError`, `data-invalid`, `aria-invalid`, and `aria-describedby` for executable, target display, and watcher interval validation.
+- Progress now forwards `value` to the Radix root, exposes `aria-valuetext`, and the remaining seconds use `role="timer" aria-live="polite"`.
+- Event registrations settle independently; any partial registration failure cleans up every successful listener and is surfaced by App without discarding loaded pages.
+
+Final frontend gates:
+
+```text
+pnpm typecheck                    PASS
+pnpm lint                         PASS
+pnpm exec vitest run              PASS — 3 files / 22 tests
+pnpm build                        PASS — 462.67 kB JS / 141.09 kB gzip; 94.24 kB CSS / 16.46 kB gzip
+git diff --check                  PASS
+```
+
+Rust gates:
+
+```text
+cargo test domain::profile::tests --lib   PASS — 9 tests
+cargo test                              PASS — 85 tests
+```
+
+### shadcn review commands and official docs
+
+The review pass reran `pnpm dlx shadcn@latest info`, searched `@shadcn` for `clipboard copy field error tooltip progress`, and fetched the CLI-returned official documentation for Button, Field, Alert Dialog, Select, Tooltip, Progress, and Alert before composing changes. Sources: `https://ui.shadcn.com/docs/components/radix/button`, `/field`, `/alert-dialog`, `/select`, `/tooltip`, `/progress`, and `/alert`. The registry search returned no dedicated clipboard-copy field, so the composition uses source-owned Button, Field, Alert, and code-native `<code>` content rather than inventing a component lookalike.
+
+### Browser QA and fidelity ledger
+
+The Browser plugin was unavailable, so the frontend-testing skill's documented fallback used Playwright 1.62 with system Chromium. Fresh runs at all required viewports reported zero console errors and zero page errors:
+
+| Viewport | Root horizontal overflow | Main viewport / scroll height | Result |
+| --- | ---: | ---: | --- |
+| 1586 × 992 | none (`1586 / 1586`) | `990 / 1140` | PASS; intentional vertical editor scroll |
+| 1440 × 900 | none (`1440 / 1440`) | `898 / 1157` | PASS; intentional vertical editor scroll |
+| 900 × 600 | none (`900 / 900`) | `598 / 1112` | PASS; compact 216 px rail, no clipping |
+
+Captured evidence (ignored QA artifacts, not product assets):
+
+- `.superpowers/sdd/2026-08-26-v0.1/artifacts/task-7-round1-1586x992.png`
+- `.superpowers/sdd/2026-08-26-v0.1/artifacts/task-7-round1-1440x900.png`
+- `.superpowers/sdd/2026-08-26-v0.1/artifacts/task-7-round1-900x600.png`
+- `.superpowers/sdd/2026-08-26-v0.1/artifacts/task-7-round1-gamescope-launch-1586x992.png`
+
+All four captures were inspected at original detail against the accepted concept. The dark-neutral palette, 372/216 px rail behavior, open editor sections, blue selection geometry, derived facts, and responsive scrolling remain faithful. The visible divergence is intentional and required: Gamescope replaces the concept's invalid physical monitor/actions with the launch-options panel and display-independent explanation. Gradients now reference named semantic tokens rather than inline hex colors; navigation exposes `aria-current`, and the backend help icon is a real shadcn Tooltip trigger.
+
+### Direct Steam launch closure (2026-08-29)
+
+The ledgered direct-launch gap is closed in Task 7. The official `tauri-plugin-opener` 2.5.4 is initialized with automatic JavaScript link opening disabled. The main-window capability explicitly denies direct opener URL and path commands. The only product launch surface is the registered `launch_steam_game(app_id: u32)` command, which rejects zero, cannot deserialize arbitrary URI strings as its numeric argument, constructs `steam://rungameid/<appId>` inside Rust, and maps opener failures to the stable `steam_launch_failed` `AppError` envelope.
+
+The typed `GameResXApi.launchSteamGame(appId)` wrapper invokes that command. After Gamescope options are generated for a Steam-backed profile, `Open in Steam` sends only the profile's numeric app ID; success and failure use the existing pending/toast/error behavior. The web-preview implementation remains a no-op, while rendered QA exercised the production Tauri API branch with a browser-injected invoke mock.
+
+Official sources inspected before implementation:
+
+- `https://v2.tauri.app/plugin/opener/` — manual Rust initialization, `OpenerExt::open_url`, capabilities, and scoped/default permissions (updated 2025-12-10).
+- `https://docs.rs/tauri-plugin-opener/2.5.4/tauri_plugin_opener/struct.Opener.html` — current Rust `open_url` signature.
+
+RED/GREEN evidence:
+
+1. `cargo test commands::tests::steam_launch_url_accepts_only_a_positive_numeric_app_id --lib` first failed with unresolved `steam_launch_url`; it now passes and verifies the exact `steam://rungameid/252490` output plus zero rejection as `invalid_steam_app_id`.
+2. `pnpm exec vitest run src/__tests__/platform-flows.test.tsx` first failed because no accessible `Open in Steam` button existed; it now passes 2/2 and verifies the UI calls the API with `252490` after generation.
+
+Fresh final frontend gate:
+
+```text
+pnpm typecheck && pnpm lint && pnpm test --run && pnpm build   PASS
+typecheck                                                   PASS
+lint                                                        PASS
+Vitest                                                      PASS — 3 files / 22 tests
+Vite build                                                  PASS — 463.46 kB JS / 141.26 kB gzip; 94.33 kB CSS / 16.47 kB gzip
+```
+
+Fresh final Rust gate:
+
+```text
+cargo fmt --all -- --check                                  PASS
+cargo clippy --all-targets --all-features -- -D warnings    PASS
+cargo test --all-targets --all-features                     PASS — 86 tests
+cargo check --all-targets --all-features                    PASS
+```
+
+Fresh integrity gate:
+
+```text
+jq -e over every tracked JSON file                          PASS — 5 files
+git diff --check                                            PASS
+```
+
+Fresh Playwright 1.62 / system Chromium QA used the frontend-testing fallback because the Browser plugin was unavailable. The production Tauri wrapper was selected by an injected `__TAURI_INTERNALS__` invoke mock. At both viewports the page title was `GameResX`, meaningful Gamescope content rendered, no Vite overlay existed, the exact launch string matched clipboard contents, `Open in Steam` invoked `launch_steam_game` with `[252490]`, and the root/body widths matched with zero horizontal overflow.
+
+| Viewport | Root / body width | Console warnings/errors | Page errors | Generate / copy / open |
+| --- | --- | ---: | ---: | --- |
+| 1586 × 992 | `1586 / 1586` | 0 / 0 | 0 | PASS |
+| 900 × 600 | `900 / 900` | 0 / 0 | 0 | PASS |
+
+Final screenshots were inspected at original resolution and kept outside the repository:
+
+- `/tmp/task-7-final-1586x992.png`
+- `/tmp/task-7-final-900x600.png`

@@ -3,5 +3,10 @@
   "identifier": "default",
   "description": "Default capability set for the GameResX desktop window.",
   "windows": ["main"],
-  "permissions": ["core:default", "autostart:default"]
+  "permissions": [
+    "core:default",
+    "autostart:default",
+    "opener:deny-open-path",
+    "opener:deny-open-url"
+  ]
 }

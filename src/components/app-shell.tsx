@@ -11,6 +11,7 @@ type AppShellProps = {
   onPageChange: (page: AppPage) => void;
   onProfileChange: (profileId: string) => void;
   onRestore: () => Promise<void>;
+  canRestore: boolean;
   children: ReactNode;
 };
 
@@ -21,6 +22,7 @@ export function AppShell({
   onPageChange,
   onProfileChange,
   onRestore,
+  canRestore,
   children,
 }: AppShellProps) {
   return (
@@ -32,6 +34,7 @@ export function AppShell({
         onPageChange={onPageChange}
         onProfileChange={onProfileChange}
         onRestore={onRestore}
+        canRestore={canRestore}
       />
       <SidebarInset className="app-main">{children}</SidebarInset>
     </SidebarProvider>

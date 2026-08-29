@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 
 import { Separator } from "@/components/ui/separator";
+import { Button } from "@/components/ui/button";
 import {
   Sidebar,
   SidebarContent,
@@ -30,6 +31,7 @@ type GameSidebarProps = {
   onPageChange: (page: AppPage) => void;
   onProfileChange: (profileId: string) => void;
   onRestore: () => Promise<void>;
+  canRestore: boolean;
 };
 
 const navigation = [
@@ -48,18 +50,20 @@ export function GameSidebar({
   onPageChange,
   onProfileChange,
   onRestore,
+  canRestore,
 }: GameSidebarProps) {
   return (
     <Sidebar collapsible="none" className="app-sidebar">
       <SidebarHeader>
-        <button
+        <Button
           className="brand"
           type="button"
+          variant="ghost"
           onClick={() => onPageChange("games")}
           aria-label="GameResX home"
         >
           GameRes<span>X</span>
-        </button>
+        </Button>
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
@@ -70,6 +74,7 @@ export function GameSidebar({
                   <SidebarMenuButton
                     type="button"
                     isActive={page === destination}
+                    aria-current={page === destination ? "page" : undefined}
                     onClick={() => onPageChange(destination)}
                   >
                     <Icon aria-hidden="true" />
@@ -90,6 +95,7 @@ export function GameSidebar({
                   <SidebarMenuButton
                     type="button"
                     isActive={page === "games" && selectedProfileId === profile.id}
+                    aria-current={page === "games" && selectedProfileId === profile.id ? "page" : undefined}
                     onClick={() => {
                       onProfileChange(profile.id);
                       onPageChange("games");
@@ -112,13 +118,18 @@ export function GameSidebar({
       </SidebarContent>
       <SidebarFooter>
         <Separator />
-        <button className="recovery-control" type="button" onClick={() => void onRestore()}>
+        <Button
+          className="recovery-control" type="button" variant="ghost"
+          disabled={!canRestore} aria-describedby={!canRestore ? "recovery-unavailable" : undefined}
+          onClick={() => void onRestore().catch(() => undefined)}
+        >
           <ShieldCheck aria-hidden="true" />
           <span>
             <strong>Recovery &amp; safety</strong>
             <small>Default 10s · <span>Reset now</span></small>
           </span>
-        </button>
+        </Button>
+        {!canRestore ? <p id="recovery-unavailable" className="sr-only">Physical desktop restoration is unavailable on this backend.</p> : null}
       </SidebarFooter>
     </Sidebar>
   );

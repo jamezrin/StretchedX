@@ -109,7 +109,11 @@ export type TestCountdownPayload = {
   secondsRemaining: number;
 };
 
-export type AutomationEventPayload = Record<string, unknown>;
+export type AutomationEventPayload =
+  | { type: "applied"; profileId: string; processIds: number[] }
+  | { type: "restored"; profileId: string }
+  | { type: "apply_failed"; profileId: string; error: AppError }
+  | { type: "critical"; profileId: string | null; error: AppError };
 
 export type AppEventHandlers = {
   onStatus: (status: AppStatus) => void;
@@ -132,8 +136,26 @@ export interface GameResXApi {
   revertTest(): Promise<void>;
   discoverSteam(): Promise<SteamGame[]>;
   gamescopeLaunchOptions(settings: EditableDisplaySettings): Promise<string>;
+  launchSteamGame(appId: number): Promise<void>;
   saveSettings(settings: AppSettings): Promise<void>;
   listen(handlers: AppEventHandlers): Promise<UnlistenFn>;
+}
+
+export async function settleEventListeners(
+  registrations: Array<Promise<UnlistenFn>>,
+): Promise<UnlistenFn> {
+  const results = await Promise.allSettled(registrations);
+  const unlisteners = results.flatMap((registration) =>
+    registration.status === "fulfilled" ? [registration.value] : [],
+  );
+  const failed = results.find(
+    (registration): registration is PromiseRejectedResult => registration.status === "rejected",
+  );
+  if (failed) {
+    unlisteners.forEach((unlistenEvent) => unlistenEvent());
+    throw normalizeAppError(failed.reason);
+  }
+  return () => unlisteners.forEach((unlistenEvent) => unlistenEvent());
 }
 
 class TauriGameResXApi implements GameResXApi {
@@ -155,11 +177,13 @@ class TauriGameResXApi implements GameResXApi {
   discoverSteam = () => invoke<SteamGame[]>("discover_steam");
   gamescopeLaunchOptions = (settings: EditableDisplaySettings) =>
     invoke<string>("gamescope_launch_options", { settings });
+  launchSteamGame = (appId: number) =>
+    invoke<void>("launch_steam_game", { appId });
   saveSettings = (settings: AppSettings) =>
     invoke<void>("save_settings", { settings });
 
   async listen(handlers: AppEventHandlers): Promise<UnlistenFn> {
-    const unlisteners = await Promise.all([
+    return settleEventListeners([
       listen<AppStatus>("app-status", ({ payload }) => handlers.onStatus(payload)),
       listen<AutomationEventPayload>("automation-event", ({ payload }) =>
         handlers.onAutomation(payload),
@@ -171,7 +195,6 @@ class TauriGameResXApi implements GameResXApi {
         handlers.onCritical(payload),
       ),
     ]);
-    return () => unlisteners.forEach((unlistenEvent) => unlistenEvent());
   }
 }
 
@@ -185,32 +208,8 @@ const previewCapabilities: BackendCapabilities = {
   scalingInteger: true,
   scalingNative: true,
   physicalSwitching: false,
-  snapshotRestoration: true,
+  snapshotRestoration: false,
   launchWrapping: true,
-};
-
-const previewDisplay: Display = {
-  id: "preview-display",
-  name: "Gigabyte FO27Q2",
-  currentMode: {
-    resolution: { width: 2560, height: 1440 },
-    refreshRateMillihertz: 240_000,
-  },
-  availableModes: [
-    {
-      resolution: { width: 2560, height: 1440 },
-      refreshRateMillihertz: 240_000,
-    },
-    {
-      resolution: { width: 1920, height: 1080 },
-      refreshRateMillihertz: 240_000,
-    },
-    {
-      resolution: { width: 1920, height: 1440 },
-      refreshRateMillihertz: 144_000,
-    },
-  ],
-  primary: true,
 };
 
 const previewGames = [
@@ -224,27 +223,27 @@ const createPreviewProfile = (
   index: number,
 ): GameProfile => ({
   schemaVersion: 1,
-  id: `preview-profile-${index}`,
+  id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
   game: {
-    id: `preview-game-${index}`,
+    id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
     name: game.name,
     steamAppId: game.appId,
-    executableMatchers: [{ executableName: game.executable }],
+    executableMatchers: [],
     artwork: null,
   },
-  targetDisplayId: previewDisplay.id,
+  targetDisplayId: "",
   displaySettings: {
     gameResolution: { width: 1920, height: 1440 },
     outputResolution: { width: 2560, height: 1440 },
-    refreshRateMillihertz: 240_000,
+    refreshRateMillihertz: 144_000,
     scalingMode: "stretch",
     fullscreen: true,
   },
   automationRules: {
-    applyOnProcessStart: true,
-    restoreOnFinalProcessExit: true,
+    applyOnProcessStart: false,
+    restoreOnFinalProcessExit: false,
   },
-  enabled: true,
+  enabled: false,
 });
 
 class WebPreviewGameResXApi implements GameResXApi {
@@ -271,8 +270,13 @@ class WebPreviewGameResXApi implements GameResXApi {
   async listProfiles() {
     return structuredClone(this.profiles);
   }
-  async listDisplays() {
-    return [structuredClone(previewDisplay)];
+  async listDisplays(): Promise<Display[]> {
+    throw {
+      category: "unsupported",
+      code: "unsupported_display_enumeration",
+      message: "Gamescope launch wrapping does not enumerate physical displays.",
+      platformCode: null,
+    } satisfies AppError;
   }
   async getSettings() {
     return structuredClone(this.settings);
@@ -331,13 +335,25 @@ class WebPreviewGameResXApi implements GameResXApi {
         installDir: "/preview/steam/Apex Legends",
         manifestPath: "/preview/steam/appmanifest_1172470.acf",
       },
+      {
+        appId: 1145360,
+        name: "Hades",
+        installDir: "/preview/steam/Hades",
+        manifestPath: "/preview/steam/appmanifest_1145360.acf",
+      },
     ];
   }
   async gamescopeLaunchOptions(settings: EditableDisplaySettings) {
     const game = settings.gameResolution;
     const output = settings.outputResolution;
-    return `gamescope -w ${game.width} -h ${game.height} -W ${output.width} -H ${output.height} -S ${settings.scalingMode} -f -- %command%`;
+    const refresh = settings.refreshRateMillihertz === null
+      ? ""
+      : ` -r ${(settings.refreshRateMillihertz / 1000).toFixed(3).replace(/\.?0+$/, "")}`;
+    const scaler = settings.scalingMode === "native" ? "auto" : settings.scalingMode;
+    const fullscreen = settings.fullscreen ? " -f" : "";
+    return `gamescope -w ${game.width} -h ${game.height} -W ${output.width} -H ${output.height}${refresh} -S ${scaler}${fullscreen} -- %command%`;
   }
+  async launchSteamGame() {}
   async saveSettings(settings: AppSettings) {
     this.settings = structuredClone(settings);
   }

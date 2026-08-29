@@ -1,5 +1,6 @@
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::{
@@ -86,6 +87,28 @@ pub async fn gamescope_launch_options(
     service.gamescope_launch_options(&settings).await
 }
 
+fn steam_launch_url(app_id: u32) -> Result<String, AppError> {
+    if app_id == 0 {
+        return Err(AppError::validation(
+            "invalid_steam_app_id",
+            "A positive numeric Steam app ID is required.",
+        ));
+    }
+    Ok(format!("steam://rungameid/{app_id}"))
+}
+
+#[tauri::command]
+pub fn launch_steam_game(app: AppHandle, app_id: u32) -> Result<(), AppError> {
+    let url = steam_launch_url(app_id)?;
+    app.opener().open_url(url, None::<&str>).map_err(|error| {
+        AppError::backend(
+            "steam_launch_failed",
+            format!("Could not open the game in Steam: {error}"),
+            None,
+        )
+    })
+}
+
 #[tauri::command]
 pub async fn get_settings(service: State<'_, AppService>) -> Result<AppSettings, AppError> {
     Ok(service.get_settings().await)
@@ -127,4 +150,21 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), AppError> {
             None,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::steam_launch_url;
+
+    #[test]
+    fn steam_launch_url_accepts_only_a_positive_numeric_app_id() {
+        assert_eq!(
+            steam_launch_url(252_490).unwrap(),
+            "steam://rungameid/252490"
+        );
+        assert_eq!(
+            steam_launch_url(0).unwrap_err().code(),
+            "invalid_steam_app_id"
+        );
+    }
 }

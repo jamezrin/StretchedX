@@ -68,6 +68,12 @@ The app uses a subtle radial blue-black wash rather than a decorative glow. Bord
 
 Changing a preset writes the named fields. Editing a preset-owned field derives `Custom` during render rather than through an effect.
 
+## Backend-dependent profile invariant
+
+Schema v1 retains the serialized `targetDisplayId` field on every profile. Its requirement is capability-dependent: a non-empty target is required only when the active backend advertises `physicalSwitching`. Gamescope launch-wrapping profiles persist an empty target, disabled automation rules, and `enabled: false`; their display settings become generated Steam launch options rather than a physical monitor mutation. The Gamescope editor therefore omits Monitor, Apply, Test, and Restore actions and gives disabled automation controls a visible explanation.
+
+Gamescope launch copy is constrained to `Generate launch options`, `Copy launch options`, the exact backend-returned command, `steam://rungameid/<appId>`, and instructions to paste the command into Steam Properties. Once options exist, `Open in Steam` calls the typed `launch_steam_game(appId)` Tauri command. Rust accepts only a positive `u32`, constructs the URI internally, and invokes the official opener plugin; the webview receives no arbitrary URL-opening API. Automatic opener link interception and direct frontend opener path/URL commands remain disabled.
+
 ## Derived facts
 
 - Aspect ratio is the reduced integer ratio of game width to game height.
@@ -92,6 +98,7 @@ The native Games viewport may use only the following product/navigation/editor s
 - `Automation`, `Apply when game starts`, `Restore when game exits`
 - `Derived`, `Aspect ratio`, `Horizontal stretch`, `Game pixels`, `Rendered pixels`
 - `Test profile`, `Apply profile`, `Save changes`, `Delete profile`
+- Gamescope only: `Display-independent launch`, `Launch with Gamescope`, `Generate launch options`, `Copy launch options`, `Open in Steam`, `Steam game URI`, `System default`, `Unsaved changes`
 
 Required downstream workflow copy, constrained to its page/state:
 

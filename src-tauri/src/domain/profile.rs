@@ -78,7 +78,9 @@ impl GameProfile {
         validate_schema_version(self.schema_version)?;
         self.display_settings.validate(capabilities)?;
 
-        if self.target_display_id.trim().is_empty() {
+        // Schema v1 keeps the field for native backends, but launch wrappers such as
+        // Gamescope configure a game process and intentionally have no physical target.
+        if capabilities.physical_switching && self.target_display_id.trim().is_empty() {
             return Err(AppError::validation(
                 "invalid_target_display",
                 "A target display must be selected.",
@@ -248,6 +250,32 @@ mod tests {
             fixtures::stretch_profile()
                 .validate(&BackendCapabilities::all())
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn launch_wrapping_profile_does_not_require_a_physical_display_target() {
+        let mut profile = fixtures::stretch_profile();
+        profile.target_display_id.clear();
+        let mut capabilities = BackendCapabilities::all();
+        capabilities.physical_switching = false;
+        capabilities.snapshot_restoration = false;
+        capabilities.launch_wrapping = true;
+
+        assert!(profile.validate(&capabilities).is_ok());
+    }
+
+    #[test]
+    fn physical_switching_profile_requires_a_display_target() {
+        let mut profile = fixtures::stretch_profile();
+        profile.target_display_id.clear();
+
+        assert_eq!(
+            profile
+                .validate(&BackendCapabilities::all())
+                .unwrap_err()
+                .code(),
+            "invalid_target_display"
         );
     }
 

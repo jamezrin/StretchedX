@@ -49,10 +49,11 @@ export function DisplaysPage({ status, displays, onRestore }: DisplaysPageProps)
           <h1 id="displays-heading">Display capabilities</h1>
           <p>{status.backend.name}</p>
         </div>
-        <Button variant="outline" onClick={() => void onRestore()}>
-          <RotateCcw data-icon="inline-start" />
-          Restore desktop
-        </Button>
+        {status.capabilities.physicalSwitching && status.capabilities.snapshotRestoration ? (
+          <Button variant="outline" onClick={() => void onRestore().catch(() => undefined)}>
+            <RotateCcw data-icon="inline-start" /> Restore desktop
+          </Button>
+        ) : null}
       </header>
 
       <div className="capability-grid" aria-label="Backend capabilities">
@@ -75,9 +76,11 @@ export function DisplaysPage({ status, displays, onRestore }: DisplaysPageProps)
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><Monitor /></EmptyMedia>
-            <EmptyTitle>No displays found</EmptyTitle>
+            <EmptyTitle>{status.capabilities.physicalSwitching ? "No displays found" : "Physical displays are not used"}</EmptyTitle>
             <EmptyDescription>
-              Connect a display, then reopen GameResX to inspect its modes.
+              {status.capabilities.physicalSwitching
+                ? "Connect a display, then reopen GameResX to inspect its modes."
+                : `${status.backend.name} applies settings around the game launch and does not enumerate or restore physical monitors.`}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -95,6 +98,13 @@ export function DisplaysPage({ status, displays, onRestore }: DisplaysPageProps)
                   <div><dt>Current mode</dt><dd>{formatMode(display)}</dd></div>
                   <div><dt>Available modes</dt><dd>{display.availableModes.length}</dd></div>
                 </dl>
+                <ul className="mode-list" aria-label={`${display.name} available modes`}>
+                  {display.availableModes.map((mode) => (
+                    <li key={`${mode.resolution.width}x${mode.resolution.height}-${mode.refreshRateMillihertz}`}>
+                      {mode.resolution.width} × {mode.resolution.height} · {mode.refreshRateMillihertz / 1000} Hz
+                    </li>
+                  ))}
+                </ul>
               </CardContent>
               {display.primary ? (
                 <CardFooter><Badge variant="secondary">Primary</Badge></CardFooter>

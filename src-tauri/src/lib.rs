@@ -35,6 +35,11 @@ impl EventSink for TauriEventSink {
 
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -80,6 +85,7 @@ pub fn run() {
             commands::revert_test,
             commands::discover_steam,
             commands::gamescope_launch_options,
+            commands::launch_steam_game,
             commands::get_settings,
             commands::save_settings,
         ])
