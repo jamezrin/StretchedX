@@ -5,7 +5,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppError;
+use crate::{
+    domain::{SCHEMA_VERSION, validate_schema_version},
+    error::AppError,
+};
 
 pub const MIN_WATCHER_POLL_INTERVAL_MS: u64 = 100;
 pub const MAX_WATCHER_POLL_INTERVAL_MS: u64 = 60_000;
@@ -13,6 +16,8 @@ pub const MAX_WATCHER_POLL_INTERVAL_MS: u64 = 60_000;
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     #[serde(default)]
     pub start_with_os: bool,
     #[serde(default = "default_close_to_tray")]
@@ -23,6 +28,7 @@ pub struct AppSettings {
 
 impl AppSettings {
     pub fn validate(&self) -> Result<(), AppError> {
+        validate_schema_version(self.schema_version)?;
         if !(MIN_WATCHER_POLL_INTERVAL_MS..=MAX_WATCHER_POLL_INTERVAL_MS)
             .contains(&self.watcher_poll_interval_ms)
         {
@@ -40,11 +46,16 @@ impl AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            schema_version: SCHEMA_VERSION,
             start_with_os: false,
             close_to_tray: true,
             watcher_poll_interval_ms: default_watcher_poll_interval_ms(),
         }
     }
+}
+
+const fn default_schema_version() -> u32 {
+    SCHEMA_VERSION
 }
 
 const fn default_close_to_tray() -> bool {
@@ -111,4 +122,18 @@ fn settings_io_error(code: &str, path: &Path, error: io::Error) -> AppError {
         code,
         format!("Could not access {}: {error}", path.display()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppSettings;
+    use crate::domain::SCHEMA_VERSION;
+
+    #[test]
+    fn settings_document_is_schema_versioned_and_camel_case() {
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+
+        assert_eq!(json["schemaVersion"], SCHEMA_VERSION);
+        assert_eq!(json["watcherPollIntervalMs"], 500);
+    }
 }

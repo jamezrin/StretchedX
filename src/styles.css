@@ -126,6 +126,17 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+  :where(
+    button:not(:disabled),
+    a[href],
+    input:not(:disabled),
+    select:not(:disabled),
+    textarea:not(:disabled),
+    [tabindex]:not([tabindex="-1"])
+  ):focus-visible {
+    outline: 3px solid var(--ring) !important;
+    outline-offset: 2px;
+  }
   ::selection {
     background: color-mix(in srgb, var(--primary) 42%, transparent);
   }
@@ -512,7 +523,7 @@
 }
 .derived-facts dl {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   margin: 0;
 }
 .derived-facts dl > div {
@@ -641,6 +652,18 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
+}
+.steam-library-list,
+.steam-library {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.steam-library > h2 {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 15px;
+  font-weight: 560;
 }
 .card-list [data-slot="card"] {
   border: 1px solid var(--border);

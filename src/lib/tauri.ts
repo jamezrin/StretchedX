@@ -99,6 +99,7 @@ export type SteamGame = {
 };
 
 export type AppSettings = {
+  schemaVersion: 1;
   startWithOs: boolean;
   closeToTray: boolean;
   watcherPollIntervalMs: number;
@@ -249,6 +250,7 @@ const createPreviewProfile = (
 class WebPreviewGameResXApi implements GameResXApi {
   private profiles = previewGames.map(createPreviewProfile);
   private settings: AppSettings = {
+    schemaVersion: 1,
     startWithOs: false,
     closeToTray: true,
     watcherPollIntervalMs: 500,

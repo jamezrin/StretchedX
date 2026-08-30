@@ -9,6 +9,7 @@ export default tseslint.config(
     ignores: [
       "dist",
       "node_modules",
+      ".superpowers/sdd",
       "src-tauri/target",
       "src/components/ui",
       "src/hooks",

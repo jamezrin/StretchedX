@@ -5,6 +5,7 @@ pub mod commands;
 pub mod domain;
 pub mod error;
 pub mod integrations;
+pub mod observability;
 pub mod process;
 pub mod settings;
 pub mod storage;
@@ -20,6 +21,21 @@ struct TauriEventSink(tauri::AppHandle);
 
 impl EventSink for TauriEventSink {
     fn emit(&self, event: AppEvent) {
+        match &event {
+            AppEvent::Automation(payload) => {
+                tracing::info!(event = ?payload.event, "automation state changed");
+            }
+            AppEvent::Critical(error) => {
+                tracing::error!(
+                    category = ?error.category,
+                    code = error.code(),
+                    platform_code = error.platform_code,
+                    message = %error.message,
+                    "critical application error"
+                );
+            }
+            AppEvent::Status(_) | AppEvent::TestCountdown(_) => {}
+        }
         let result = match event {
             AppEvent::Status(payload) => {
                 tray::update(&self.0, &payload);
@@ -29,7 +45,9 @@ impl EventSink for TauriEventSink {
             AppEvent::TestCountdown(payload) => self.0.emit("test-countdown", payload),
             AppEvent::Critical(payload) => self.0.emit("critical-error", payload),
         };
-        let _ = result;
+        if let Err(error) = result {
+            tracing::warn!(%error, "could not emit a Tauri event");
+        }
     }
 }
 
@@ -46,6 +64,12 @@ pub fn run() {
         ))
         .setup(|app| {
             let data_directory = app.path().app_config_dir()?;
+            let log_guard = observability::initialize(&data_directory)?;
+            tracing::info!(
+                app_config_directory = %data_directory.display(),
+                "starting GameResX"
+            );
+            app.manage(log_guard);
             let service = tauri::async_runtime::block_on(AppService::from_platform(
                 AppPaths::in_directory(data_directory),
                 Arc::new(TauriEventSink(app.handle().clone())),

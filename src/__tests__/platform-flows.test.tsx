@@ -63,6 +63,7 @@ const gamescopeProfile: GameProfile = {
 };
 
 const settings: AppSettings = {
+  schemaVersion: 1,
   startWithOs: false,
   closeToTray: true,
   watcherPollIntervalMs: 500,

@@ -126,7 +126,7 @@ export function GameSidebar({
           <ShieldCheck aria-hidden="true" />
           <span>
             <strong>Recovery &amp; safety</strong>
-            <small>Default 10s · <span>Reset now</span></small>
+            <small>Default 15s · <span>Reset now</span></small>
           </span>
         </Button>
         {!canRestore ? <p id="recovery-unavailable" className="sr-only">Physical desktop restoration is unavailable on this backend.</p> : null}

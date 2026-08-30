@@ -88,6 +88,7 @@ const display: Display = {
 };
 
 const settings: AppSettings = {
+  schemaVersion: 1,
   startWithOs: false,
   closeToTray: true,
   watcherPollIntervalMs: 500,
@@ -199,6 +200,29 @@ async function renderLoaded(api = new MemoryApi()) {
 }
 
 describe("GameResX app", () => {
+  it("labels recovery safety with the actual fifteen-second test timeout", async () => {
+    render(<App api={new MemoryApi()} />);
+
+    await screen.findByRole("heading", { name: "Rust" });
+
+    expect(screen.getByText(/Default 15s/)).toBeInTheDocument();
+  });
+
+  it("discloses native Windows stretch behavior and shows every required derived fact", async () => {
+    await renderLoaded();
+
+    expect(
+      screen.getByText(/uses your existing GPU or monitor scaling configuration/i),
+    ).toBeInTheDocument();
+    const derived = screen.getByRole("region", { name: "Derived" });
+    expect(within(derived).getByText("Rendered megapixels")).toBeInTheDocument();
+    expect(within(derived).getByText("2.76 Mpx")).toBeInTheDocument();
+    expect(within(derived).getByText("Native megapixels")).toBeInTheDocument();
+    expect(within(derived).getByText("3.69 Mpx")).toBeInTheDocument();
+    expect(within(derived).getByText("Pixel reduction")).toBeInTheDocument();
+    expect(within(derived).getByText("−25%")).toBeInTheDocument();
+  });
+
   it("edits a profile with presets and saves the visible draft", async () => {
     const { user } = await renderLoaded();
 
@@ -251,6 +275,21 @@ describe("GameResX app", () => {
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(api.saveCalls.at(-1)?.enabled).toBe(false);
     expect(api.saveCalls.at(-1)?.game.executableMatchers).toEqual([]);
+  });
+
+  it("groups discovered games by Steam library", async () => {
+    const api = new MemoryApi();
+    api.steamGames = [
+      { appId: 730, name: "Counter-Strike 2", installDir: "/steam-a/common/Counter-Strike 2", manifestPath: "/steam-a/steamapps/appmanifest_730.acf" },
+      { appId: 1145360, name: "Hades", installDir: "/steam-b/common/Hades", manifestPath: "/steam-b/steamapps/appmanifest_1145360.acf" },
+    ];
+    const { user } = await renderLoaded(api);
+
+    await user.click(screen.getByRole("button", { name: "Discover" }));
+    await user.click(screen.getByRole("button", { name: "Scan Steam" }));
+
+    expect(await screen.findByRole("heading", { name: "Steam library · /steam-a" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Steam library · /steam-b" })).toBeInTheDocument();
   });
 
   it("shows a useful empty state when no displays are connected", async () => {

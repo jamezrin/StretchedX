@@ -722,6 +722,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
     assert!(!service.get_settings().await.start_with_os);
 
     let settings = AppSettings {
+        schema_version: SCHEMA_VERSION,
         start_with_os: true,
         close_to_tray: false,
         watcher_poll_interval_ms: 750,

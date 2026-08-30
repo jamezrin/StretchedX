@@ -333,6 +333,11 @@ export function ProfileEditor({
           {scalingOptions.some((option) => !scalingCapability(status, option.value)) ? (
             <FieldDescription id="scaling-capability-help">Unavailable scaling modes are not supported by {status.backend.name}.</FieldDescription>
           ) : null}
+          {status.capabilities.physicalSwitching && draft.displaySettings.scalingMode === "stretch" ? (
+            <FieldDescription id="windows-stretch-help">
+              Stretch uses your existing GPU or monitor scaling configuration; GameResX does not control vendor scaling policy.
+            </FieldDescription>
+          ) : null}
         </Field>
 
         <Field orientation="horizontal" data-disabled={!status.capabilities.refreshRate}>
@@ -397,8 +402,9 @@ export function ProfileEditor({
         <dl>
           <div><dt>Aspect ratio</dt><dd>{facts.aspectRatio}</dd></div>
           <div><dt>Horizontal stretch</dt><dd>{facts.horizontalStretch.toFixed(3)}×</dd></div>
-          <div><dt>Game pixels</dt><dd>{facts.gameMegapixels.toFixed(2)} Mpx</dd></div>
-          <div><dt>Rendered pixels</dt><dd>{signedPercent(facts.renderedPixelDeltaPercent)}</dd></div>
+          <div><dt>Rendered megapixels</dt><dd>{facts.gameMegapixels.toFixed(2)} Mpx</dd></div>
+          <div><dt>Native megapixels</dt><dd>{facts.outputMegapixels.toFixed(2)} Mpx</dd></div>
+          <div><dt>Pixel reduction</dt><dd>{signedPercent(facts.renderedPixelDeltaPercent)}</dd></div>
         </dl>
       </section>
 

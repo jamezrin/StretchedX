@@ -3,10 +3,13 @@
 ## Status and scope
 
 This checklist is required before calling the Windows backend hardware-validated. The owned native
-Rust source has been compile-checked in a build-script-free harness against the Windows GNU Rust
-target and its platform-neutral topology conversion is covered by automated tests. The full Tauri
-Windows target remains unverified on this Linux host because the MinGW `windres` resource compiler
-is unavailable. The backend has **not** been exercised on Windows display hardware.
+Rust source has been compile-checked and linted in a build-script-free harness against the Windows
+GNU Rust target and its platform-neutral topology conversion is covered by automated tests. The
+full Tauri Windows target remains unverified on this Linux host because the MinGW `windres`
+resource compiler is unavailable. `.github/workflows/ci.yml` checks the actual application on a
+Windows MSVC runner, but a configured or passing CI job does not constitute hardware validation.
+The backend has **not** been exercised on Windows display hardware. See the
+[v0.1 verification boundary](v0.1-verification.md#windows-verification-boundary).
 
 GameResX v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel
 vendor APIs. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
@@ -45,8 +48,8 @@ implementation shortcut.
 
 - Windows 10 or 11 with a WDDM display driver and an interactive console session (not Remote
   Desktop).
-- A debug or release build produced with the Windows MSVC toolchain. CI should run
-  `cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc`.
+- A debug or release build produced with the Windows MSVC toolchain. The GitHub Actions Windows job
+  runs fmt, Clippy, tests, and check natively on `windows-latest`.
 - Two physical displays in Extend mode. Record each display's friendly name, resolution, refresh,
   rotation, scale, desktop coordinates, and which display is primary.
 - At least one enumerated non-current resolution and refresh rate on the target display.

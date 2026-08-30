@@ -25,6 +25,7 @@ type AppProps = { api?: GameResXApi };
 type ResourceReady = { status: boolean; profiles: boolean; displays: boolean; settings: boolean };
 
 const defaultSettings: AppSettings = {
+  schemaVersion: 1,
   startWithOs: false,
   closeToTray: true,
   watcherPollIntervalMs: 500,

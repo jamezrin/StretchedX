@@ -38,12 +38,28 @@ type DiscoverPageProps = {
   onCreate: (game: SteamGame) => Promise<void>;
 };
 
+const steamLibrary = (game: SteamGame) => {
+  const fromManifest = game.manifestPath.replace(
+    /[/\\]steamapps[/\\]appmanifest_[^/\\]+\.acf$/i,
+    "",
+  );
+  if (fromManifest !== game.manifestPath) return fromManifest;
+  const separator = Math.max(game.installDir.lastIndexOf("/"), game.installDir.lastIndexOf("\\"));
+  return separator >= 0 ? game.installDir.slice(0, separator) : game.installDir;
+};
+
 export function DiscoverPage({ api, profiles, creationError, onCreate }: DiscoverPageProps) {
   const [games, setGames] = useState<SteamGame[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState<number | null>(null);
   const [error, setError] = useState<AppError | null>(null);
+  const groupedLibraries = new Map<string, SteamGame[]>();
+  for (const game of games) {
+    const library = steamLibrary(game);
+    groupedLibraries.set(library, [...(groupedLibraries.get(library) ?? []), game]);
+  }
+  const libraries = [...groupedLibraries.entries()];
 
   const scan = async () => {
     setLoading(true);
@@ -105,58 +121,65 @@ export function DiscoverPage({ api, profiles, creationError, onCreate }: Discove
           </EmptyContent>
         </Empty>
       ) : (
-        <div className="card-list">
-          {games.map((game) => {
-            const configured = profiles.some(
-              (profile) => profile.game.steamAppId === game.appId,
-            );
-            return (
-              <Card key={game.appId} size="sm">
-                <CardHeader>
-                  <CardTitle>{game.name}</CardTitle>
-                  <CardDescription>Steam App {game.appId}</CardDescription>
-                  <CardAction>
-                    <Badge variant={configured ? "secondary" : "outline"}>
-                      {configured ? "Already configured" : "Installed"}
-                    </Badge>
-                  </CardAction>
-                </CardHeader>
-                <CardContent>
-                  <p className="path-text">{game.installDir}</p>
-                  <p className="path-text">{game.manifestPath}</p>
-                </CardContent>
-                <CardFooter>
-                  <Button
-                    variant={configured ? "secondary" : "default"}
-                    disabled={configured || creating !== null || creationError !== null}
-                    aria-describedby={creationError ? "profile-creation-unavailable"
-                      : configured || creating !== null ? `steam-action-help-${game.appId}` : undefined}
-                    onClick={() => {
-                      setCreating(game.appId);
-                      setError(null);
-                      void onCreate(game)
-                        .catch((createError) => setError(normalizeAppError(createError)))
-                        .finally(() => setCreating(null));
-                    }}
-                  >
-                    {configured ? (
-                      <Check data-icon="inline-start" />
-                    ) : creating === game.appId ? (
-                      <Spinner data-icon="inline-start" />
-                    ) : (
-                      <Plus data-icon="inline-start" />
-                    )}
-                    {configured ? "Already configured" : "Create profile"}
-                  </Button>
-                  {configured || creating !== null ? (
-                    <p id={`steam-action-help-${game.appId}`} className="sr-only">
-                      {configured ? "This Steam installation already has a profile." : "Wait while another profile is being created."}
-                    </p>
-                  ) : null}
-                </CardFooter>
-              </Card>
-            );
-          })}
+        <div className="steam-library-list">
+          {libraries.map(([library, libraryGames]) => (
+            <section className="steam-library" key={library}>
+              <h2>{`Steam library · ${library}`}</h2>
+              <div className="card-list">
+                {libraryGames.map((game) => {
+                  const configured = profiles.some(
+                    (profile) => profile.game.steamAppId === game.appId,
+                  );
+                  return (
+                    <Card key={game.appId} size="sm">
+                      <CardHeader>
+                        <CardTitle>{game.name}</CardTitle>
+                        <CardDescription>Steam App {game.appId}</CardDescription>
+                        <CardAction>
+                          <Badge variant={configured ? "secondary" : "outline"}>
+                            {configured ? "Already configured" : "Installed"}
+                          </Badge>
+                        </CardAction>
+                      </CardHeader>
+                      <CardContent>
+                        <p className="path-text">{game.installDir}</p>
+                        <p className="path-text">{game.manifestPath}</p>
+                      </CardContent>
+                      <CardFooter>
+                        <Button
+                          variant={configured ? "secondary" : "default"}
+                          disabled={configured || creating !== null || creationError !== null}
+                          aria-describedby={creationError ? "profile-creation-unavailable"
+                            : configured || creating !== null ? `steam-action-help-${game.appId}` : undefined}
+                          onClick={() => {
+                            setCreating(game.appId);
+                            setError(null);
+                            void onCreate(game)
+                              .catch((createError) => setError(normalizeAppError(createError)))
+                              .finally(() => setCreating(null));
+                          }}
+                        >
+                          {configured ? (
+                            <Check data-icon="inline-start" />
+                          ) : creating === game.appId ? (
+                            <Spinner data-icon="inline-start" />
+                          ) : (
+                            <Plus data-icon="inline-start" />
+                          )}
+                          {configured ? "Already configured" : "Create profile"}
+                        </Button>
+                        {configured || creating !== null ? (
+                          <p id={`steam-action-help-${game.appId}`} className="sr-only">
+                            {configured ? "This Steam installation already has a profile." : "Wait while another profile is being created."}
+                          </p>
+                        ) : null}
+                      </CardFooter>
+                    </Card>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
     </section>
