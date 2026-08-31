@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest"
+    "test": "vitest",
+    "qa:e2e": "pnpm build && node tests/e2e/final-qa.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

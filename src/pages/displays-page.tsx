@@ -1,5 +1,8 @@
-import { Check, Monitor, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, Check, Info, Monitor, RotateCcw, X } from "lucide-react";
+import { useState } from "react";
 
+import { AppErrorDetails } from "@/components/app-error-details";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,12 +20,19 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import type { AppStatus, Display } from "@/lib/tauri";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  normalizeAppError, type AppError, type AppStatus, type Display, type GameProfile,
+} from "@/lib/tauri";
 
 type DisplaysPageProps = {
   status: AppStatus;
   displays: Display[];
+  profiles: GameProfile[];
   onRestore: () => Promise<void>;
+  onTest: (profileId: string) => Promise<void>;
 };
 
 const capabilityLabels: Array<
@@ -41,7 +51,32 @@ const formatMode = (display: Display) => {
   return `${resolution.width} × ${resolution.height} · ${refreshRateMillihertz / 1000} Hz`;
 };
 
-export function DisplaysPage({ status, displays, onRestore }: DisplaysPageProps) {
+export function DisplaysPage({
+  status, displays, profiles, onRestore, onTest,
+}: DisplaysPageProps) {
+  const [requestedProfileId, setRequestedProfileId] = useState<string | null>(null);
+  const [testPending, setTestPending] = useState(false);
+  const [testError, setTestError] = useState<AppError | null>(null);
+  const selectedProfileId = profiles.some((profile) => profile.id === requestedProfileId)
+    ? requestedProfileId
+    : profiles[0]?.id ?? null;
+  const physicalSwitching = status.capabilities.physicalSwitching;
+  const safeRestoration = status.capabilities.snapshotRestoration;
+  const canTest = physicalSwitching && safeRestoration && selectedProfileId !== null;
+
+  const testSelectedProfile = async () => {
+    if (!canTest || testPending || selectedProfileId === null) return;
+    setTestPending(true);
+    setTestError(null);
+    try {
+      await onTest(selectedProfileId);
+    } catch (error) {
+      setTestError(normalizeAppError(error));
+    } finally {
+      setTestPending(false);
+    }
+  };
+
   return (
     <section className="standard-page" aria-labelledby="displays-heading">
       <header className="page-header">
@@ -70,6 +105,83 @@ export function DisplaysPage({ status, displays, onRestore }: DisplaysPageProps)
           );
         })}
       </div>
+
+      {!physicalSwitching ? (
+        <Alert>
+          <Info aria-hidden="true" />
+          <AlertTitle>Launch-only profile testing</AlertTitle>
+          <AlertDescription>
+            Physical profile testing is unavailable on {status.backend.name}. Generate and run
+            launch options from Games instead; Gamescope wraps the game and never changes the
+            physical desktop mode.
+          </AlertDescription>
+        </Alert>
+      ) : (
+        <Card className="display-test-card">
+          <CardHeader>
+            <CardTitle>Safe profile test</CardTitle>
+            <CardDescription>
+              Preview a saved profile before relying on automatic switching.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <p id="display-test-help" className="display-test-help">
+              The selected profile applies immediately and auto-reverts after 15 seconds unless
+              you choose Keep. GameResX captures the current desktop state first.
+            </p>
+            {!safeRestoration ? (
+              <p className="capability-help">
+                {status.backend.name} cannot safely test physical profiles because snapshot
+                restoration is unavailable.
+              </p>
+            ) : profiles.length === 0 ? (
+              <p className="capability-help">Create a profile before testing a display mode.</p>
+            ) : null}
+            <div className="display-test-controls">
+              {profiles.length > 0 ? (
+                <div>
+                  <label htmlFor="display-test-profile">Profile</label>
+                  <Select
+                    value={selectedProfileId ?? undefined}
+                    onValueChange={setRequestedProfileId}
+                    disabled={!safeRestoration || testPending}
+                  >
+                    <SelectTrigger
+                      id="display-test-profile"
+                      aria-label="Profile"
+                      aria-describedby="display-test-help"
+                    >
+                      <SelectValue placeholder="Select a profile" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {profiles.map((profile) => (
+                        <SelectItem key={profile.id} value={profile.id}>
+                          {profile.game.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              <Button
+                onClick={() => void testSelectedProfile()}
+                disabled={!canTest || testPending}
+                aria-describedby="display-test-help"
+                aria-busy={testPending}
+              >
+                {testPending ? "Testing profile…" : "Test profile"}
+              </Button>
+            </div>
+            {testError ? (
+              <Alert variant="destructive">
+                <AlertTriangle aria-hidden="true" />
+                <AlertTitle>Profile test failed</AlertTitle>
+                <AlertDescription><AppErrorDetails error={testError} /></AlertDescription>
+              </Alert>
+            ) : null}
+          </CardContent>
+        </Card>
+      )}
 
       <h2>Connected displays</h2>
       {displays.length === 0 ? (

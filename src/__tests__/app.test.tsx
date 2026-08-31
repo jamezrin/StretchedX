@@ -111,11 +111,14 @@ class MemoryApi implements GameResXApi {
   calls: string[] = [];
   saveCalls: GameProfile[] = [];
   applyCalls: string[] = [];
+  testCalls: string[] = [];
   getStatusCalls = 0;
   listDisplayCalls = 0;
   saveError: unknown = null;
   deleteError: unknown = null;
   revertError: unknown = null;
+  testError: unknown = null;
+  testResult: Promise<void> | null = null;
   listenError: unknown = null;
 
   async getStatus() {
@@ -150,6 +153,9 @@ class MemoryApi implements GameResXApi {
   }
   async restoreDesktop() {}
   async testProfile(profileId: string) {
+    this.testCalls.push(profileId);
+    if (this.testResult) await this.testResult;
+    if (this.testError) throw this.testError;
     this.status = {
       ...this.status,
       activeProfileIds: [profileId],
@@ -339,6 +345,78 @@ describe("GameResX app", () => {
         screen.queryByRole("dialog", { name: "Testing display profile" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("selects and safely tests a profile from Displays with an explicit timeout", async () => {
+    let finishTest: () => void = () => undefined;
+    const api = new MemoryApi();
+    api.profiles.push({
+      ...structuredClone(profile),
+      id: "33333333-3333-4333-8333-333333333333",
+      game: { ...structuredClone(profile.game), name: "Hades" },
+    });
+    api.testResult = new Promise<void>((resolve) => {
+      finishTest = resolve;
+    });
+    const { user } = await renderLoaded(api);
+
+    await user.click(screen.getByRole("button", { name: "Displays" }));
+    expect(await screen.findByText(/auto-reverts after 15 seconds/i)).toBeInTheDocument();
+    const profileSelect = screen.getByRole("combobox", { name: "Profile" });
+    expect(profileSelect).toHaveAttribute("aria-describedby", "display-test-help");
+    await user.click(profileSelect);
+    await user.click(screen.getByRole("option", { name: "Hades" }));
+    await user.click(screen.getByRole("button", { name: "Test profile" }));
+
+    expect(api.testCalls).toEqual(["33333333-3333-4333-8333-333333333333"]);
+    expect(screen.getByRole("button", { name: "Testing profile…" })).toBeDisabled();
+    finishTest();
+    expect(
+      await screen.findByRole("dialog", { name: "Testing display profile" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps a typed Displays test failure visible and actionable", async () => {
+    const api = new MemoryApi();
+    api.testError = {
+      category: "backend", code: "mode_rejected",
+      message: "The driver rejected this display mode.", platformCode: 87,
+    };
+    const { user } = await renderLoaded(api);
+
+    await user.click(screen.getByRole("button", { name: "Displays" }));
+    await user.click(await screen.findByRole("button", { name: "Test profile" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The driver rejected this display mode.");
+    expect(alert).toHaveTextContent("mode_rejected · platform 87");
+    expect(screen.getByRole("button", { name: "Test profile" })).toBeEnabled();
+  });
+
+  it("gates Displays testing when there is no profile", async () => {
+    const api = new MemoryApi();
+    api.profiles = [];
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await screen.findByText("No profiles yet");
+
+    await user.click(screen.getByRole("button", { name: "Displays" }));
+
+    expect(await screen.findByText(/Create a profile before testing/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test profile" })).toBeDisabled();
+    expect(screen.queryByRole("combobox", { name: "Profile" })).not.toBeInTheDocument();
+  });
+
+  it("gates Displays testing when snapshot restoration is unavailable", async () => {
+    const api = new MemoryApi();
+    api.status.capabilities.snapshotRestoration = false;
+    const { user } = await renderLoaded(api);
+
+    await user.click(screen.getByRole("button", { name: "Displays" }));
+
+    expect(await screen.findByText(/cannot safely test physical profiles/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test profile" })).toBeDisabled();
+    expect(api.testCalls).toEqual([]);
   });
 
   it("persists a dirty profile before Apply so the backend uses visible values", async () => {

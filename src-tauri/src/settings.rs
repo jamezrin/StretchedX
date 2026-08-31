@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{SCHEMA_VERSION, validate_schema_version},
     error::AppError,
+    storage::{atomic_write, preserve_invalid},
 };
 
 pub const MIN_WATCHER_POLL_INTERVAL_MS: u64 = 100;
@@ -83,13 +84,19 @@ impl SettingsStore {
             }
             Err(error) => return Err(settings_io_error("read_settings_failed", &self.path, error)),
         };
-        let settings = serde_json::from_slice::<AppSettings>(&contents).map_err(|error| {
-            AppError::storage(
-                "invalid_settings_document",
-                format!("Could not parse {}: {error}", self.path.display()),
-            )
-        })?;
-        settings.validate()?;
+        let settings = match serde_json::from_slice::<AppSettings>(&contents) {
+            Ok(settings) => settings,
+            Err(error) => {
+                return Err(invalid_settings_document(
+                    &self.path,
+                    &contents,
+                    error.to_string(),
+                ));
+            }
+        };
+        settings
+            .validate()
+            .map_err(|error| invalid_settings_document(&self.path, &contents, error.to_string()))?;
         Ok(settings)
     }
 
@@ -101,19 +108,26 @@ impl SettingsStore {
                 format!("Could not serialize settings: {error}"),
             )
         })?;
-        let parent = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)
-            .map_err(|error| settings_io_error("write_settings_failed", parent, error))?;
-
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, &contents)
-            .map_err(|error| settings_io_error("write_settings_failed", &temporary, error))?;
-        fs::rename(&temporary, &self.path)
+        atomic_write(&self.path, &contents)
             .map_err(|error| settings_io_error("write_settings_failed", &self.path, error))
+    }
+}
+
+fn invalid_settings_document(path: &Path, contents: &[u8], detail: String) -> AppError {
+    match preserve_invalid(path, contents) {
+        Ok(copy_path) => AppError::storage(
+            "invalid_settings_document",
+            format!(
+                "The settings document is invalid and was preserved at {}: {detail}",
+                copy_path.display()
+            ),
+        ),
+        Err(copy_error) => AppError::storage(
+            "invalid_settings_document_preservation_failed",
+            format!(
+                "The settings document is invalid ({detail}) and could not be preserved: {copy_error}"
+            ),
+        ),
     }
 }
 

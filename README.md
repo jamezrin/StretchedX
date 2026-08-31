@@ -67,13 +67,16 @@ pnpm typecheck
 pnpm lint
 pnpm test --run
 pnpm build
+pnpm qa:e2e
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 ```
 
-The GitHub Actions workflow repeats these gates on Linux and on the actual Windows MSVC host.
+The GitHub Actions workflow repeats the non-browser gates on Linux and on the actual Windows MSVC
+host. `pnpm qa:e2e` builds the UI, starts the repository's production preview, runs the tracked
+Playwright state/interaction harness, and refreshes [the browser QA artifacts](docs/testing/artifacts/README.md).
 
 ## Linux: Gamescope and Steam
 
@@ -98,7 +101,7 @@ Native Windows hardware testing has not been run for v0.1 on this Linux developm
 
 - Closing the window hides it when **Close to tray** is enabled. The tray provides **Show GameResX**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
 - **Start with OS** is opt-in and uses the official Tauri autostart plugin. A startup launch opens minimized.
-- A physical **Test profile** run starts a 15-second countdown. **Keep** retains the active state; **Revert** or timeout restores the saved snapshot.
+- On a physical-switching backend, open **Displays**, select a saved profile under **Safe profile test**, and choose **Test profile**. The mode applies with a 15-second countdown; **Keep** retains it, while **Revert** or timeout restores the captured snapshot. The action is disabled when no profile or safe-restoration capability is available.
 - A physical apply always persists `recovery.json` first. It is cleared only after successful restoration. A restore failure leaves the journal in place, pauses automation, and raises a persistent critical banner.
 - At startup, a pending journal is handled before automation. **Restore Desktop** is available from the tray/sidebar, and graceful Quit attempts restoration before exiting.
 - Gamescope profiles are launch-only, so Apply, Test, physical automation, and desktop restoration are unavailable on Linux by design.
@@ -123,7 +126,7 @@ Domain and orchestration code is platform-neutral. Each adapter reports capabili
 
 - No cloud service, account, analytics, or telemetry is used.
 - Profiles, settings, the recovery journal, and daily rotating logs stay in Tauri's per-user application configuration directory.
-- Persisted JSON is schema-versioned. Writes use a flushed sibling temporary file followed by atomic rename; malformed input is preserved as a timestamped `.invalid` copy.
+- Persisted JSON is schema-versioned. Writes use a flushed sibling temporary file followed by atomic replacement (`MoveFileExW` with replace/write-through on Windows, rename plus directory sync on Unix); malformed input is preserved as a timestamped `.invalid` copy.
 - Commands return typed error envelopes. Home-directory prefixes are redacted when errors are serialized for the UI; logs remain local for diagnosis.
 - The frontend cannot open arbitrary URLs. The Rust command accepts a positive Steam App ID, constructs `steam://rungameid/<id>`, and delegates only that URI to Tauri's opener plugin.
 - Steam's shared `localconfig.vdf` is never modified.
@@ -142,6 +145,7 @@ Domain and orchestration code is platform-neutral. Each adapter reports capabili
 - [v0.1 design specification](docs/superpowers/specs/2026-08-26-v0.1-design.md)
 - [v0.1 implementation plan](docs/superpowers/plans/2026-08-26-v0.1.md)
 - [v0.1 verification and acceptance matrix](docs/testing/v0.1-verification.md)
+- [Tracked browser QA artifacts and reproduction command](docs/testing/artifacts/README.md)
 - [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md)
 - [Linux Gamescope workflow](docs/testing/linux-gamescope.md)
 - [UI direction](docs/design/ui-direction.md)

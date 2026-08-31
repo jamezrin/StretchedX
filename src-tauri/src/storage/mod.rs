@@ -11,7 +11,7 @@ use std::{
 pub use profile_store::{AppConfigV1, ProfileStore};
 pub use recovery::RecoveryJournal;
 
-fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
     let parent = parent_directory(path);
     fs::create_dir_all(parent)?;
 
@@ -25,7 +25,7 @@ fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
         temporary_file.write_all(contents)?;
         temporary_file.sync_all()?;
         drop(temporary_file);
-        fs::rename(&temporary_path, path)?;
+        replace_file(&temporary_path, path)?;
         sync_parent_directory(parent)?;
         Ok(())
     })();
@@ -37,7 +37,45 @@ fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
     result
 }
 
-fn preserve_invalid(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
+#[cfg(not(windows))]
+fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::rename(source, destination)
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        },
+        core::PCWSTR,
+    };
+
+    let source = source
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let destination = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+
+    // SAFETY: both pointers reference NUL-terminated UTF-16 buffers that remain alive for the
+    // duration of the call. The paths are siblings, so replacement cannot cross volumes.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source.as_ptr()),
+            PCWSTR(destination.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(io::Error::other)
+}
+
+pub(crate) fn preserve_invalid(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
     let copy_path = sibling_path(path, "invalid");
     atomic_write(&copy_path, contents)?;
     Ok(copy_path)
@@ -71,7 +109,8 @@ pub(crate) fn sync_parent_directory(parent: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
     // std does not offer portable directory handles on non-Unix targets, so directory-entry
-    // durability is unavailable here. The flushed file and same-directory rename remain atomic.
+    // durability is unavailable here. The flushed file and same-directory replacement remain
+    // atomic; Windows additionally requests write-through from MoveFileExW.
     Ok(())
 }
 

@@ -140,6 +140,19 @@ describe("platform-specific flows", () => {
     ).toBeInTheDocument();
   });
 
+  it("explains on Displays why Gamescope cannot physically test a profile", async () => {
+    const user = userEvent.setup();
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    await user.click(screen.getByRole("button", { name: "Displays" }));
+
+    expect(
+      await screen.findByText(/Physical profile testing is unavailable on Gamescope/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Test profile" })).not.toBeInTheDocument();
+  });
+
   it("generates and copies exact Gamescope launch options with Steam instructions", async () => {
     const api = new GamescopeApi();
     const writeText = vi.fn().mockResolvedValue(undefined);

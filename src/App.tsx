@@ -266,8 +266,11 @@ export function App({ api = getGameResXApi() }: AppProps) {
             />
           : <div className="page-loading" aria-label="Loading Steam discovery" />;
       case "displays":
-        return ready.status && ready.displays && status
-          ? <DisplaysPage status={status} displays={displays} onRestore={restoreDesktop} />
+        return ready.status && ready.profiles && ready.displays && status
+          ? <DisplaysPage
+              status={status} displays={displays} profiles={profiles}
+              onRestore={restoreDesktop} onTest={testProfile}
+            />
           : <div className="page-loading" aria-label="Loading displays" />;
       case "settings":
         return ready.settings

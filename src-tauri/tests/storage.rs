@@ -6,6 +6,7 @@ use gameresx_lib::{
         AutomationRules, DisplaySettings, DisplaySnapshot, ExecutableMatcher, Game, GameProfile,
         Resolution, SCHEMA_VERSION, ScalingMode,
     },
+    settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
 use serde_json::{json, to_vec, to_vec_pretty};
@@ -133,6 +134,83 @@ fn save_writes_camel_case_schema_versioned_json() {
     assert_eq!(document["profiles"][0]["schemaVersion"], 1);
     assert_eq!(document["profiles"][0]["targetDisplayId"], "display-1");
     assert!(document.get("schema_version").is_none());
+}
+
+#[test]
+fn settings_save_round_trips_atomically_and_replaces_the_destination() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let store = SettingsStore::new(&path);
+    let replacement = AppSettings {
+        start_with_os: true,
+        close_to_tray: false,
+        watcher_poll_interval_ms: 750,
+        ..AppSettings::default()
+    };
+    fs::write(&path, b"old settings").unwrap();
+
+    store.save(&replacement).unwrap();
+
+    assert_eq!(store.load().unwrap(), replacement);
+    assert!(
+        !directory
+            .path()
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+    );
+}
+
+#[test]
+fn invalid_settings_json_is_preserved_and_reported() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let invalid_document = b"{ definitely not valid JSON";
+    fs::write(&path, invalid_document).unwrap();
+
+    let error = SettingsStore::new(&path).load().unwrap_err();
+
+    assert_eq!(error.code(), "invalid_settings_document");
+    assert!(
+        invalid_copy(directory.path(), "settings.json")
+            .is_some_and(|copy| fs::read(copy).unwrap() == invalid_document)
+    );
+}
+
+#[test]
+fn invalid_settings_schema_is_preserved_and_reported() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let mut document = serde_json::to_value(AppSettings::default()).unwrap();
+    document["schemaVersion"] = 2.into();
+    let invalid_document = to_vec_pretty(&document).unwrap();
+    fs::write(&path, &invalid_document).unwrap();
+
+    let error = SettingsStore::new(&path).load().unwrap_err();
+
+    assert_eq!(error.code(), "invalid_settings_document");
+    assert!(
+        invalid_copy(directory.path(), "settings.json")
+            .is_some_and(|copy| fs::read(copy).unwrap() == invalid_document)
+    );
+}
+
+#[test]
+fn invalid_settings_are_rejected_before_replacing_the_document() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let original = b"existing settings document";
+    fs::write(&path, original).unwrap();
+    let invalid = AppSettings {
+        schema_version: 2,
+        ..AppSettings::default()
+    };
+
+    let error = SettingsStore::new(&path).save(&invalid).unwrap_err();
+
+    assert_eq!(error.code(), "unsupported_schema_version");
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]

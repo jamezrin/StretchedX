@@ -528,7 +528,7 @@
 }
 .derived-facts dl > div {
   min-width: 0;
-  padding: 4px 28px;
+  padding: 4px 16px;
   border-left: 1px solid var(--border);
 }
 .derived-facts dl > div:first-child {
@@ -536,11 +536,10 @@
   border-left: 0;
 }
 .derived-facts dt {
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 15px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .derived-facts dd {
   margin: 8px 0 0;
@@ -707,6 +706,38 @@
   width: 17px;
   height: 17px;
   color: var(--primary);
+}
+.display-test-card [data-slot="card-content"] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.display-test-help,
+.capability-help {
+  margin: 0;
+  color: var(--muted-foreground);
+}
+.capability-help {
+  color: var(--destructive);
+}
+.display-test-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.display-test-controls > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 7px;
+}
+.display-test-controls label {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 560;
+}
+.display-test-controls [data-slot="select-trigger"] {
+  width: 100%;
 }
 .detail-list {
   display: flex;
@@ -945,9 +976,13 @@
     grid-column: 1;
   }
   .profile-actions > div,
+  .display-test-controls,
   .card-list {
     display: grid;
     grid-template-columns: 1fr;
+  }
+  .display-test-controls {
+    align-items: stretch;
   }
   .capability-grid {
     grid-template-columns: 1fr;
