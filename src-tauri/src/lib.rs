@@ -53,6 +53,7 @@ impl EventSink for TauriEventSink {
 
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)
@@ -77,7 +78,9 @@ pub fn run() {
             let start_with_os =
                 tauri::async_runtime::block_on(service.get_settings()).start_with_os;
             if start_with_os {
-                commands::set_autostart(app.handle(), true)?;
+                if let Err(error) = commands::set_autostart(app.handle(), true) {
+                    tracing::warn!(%error, "could not repair start-with-OS integration");
+                }
             }
             app.manage(service.clone());
             tray::setup(app)?;

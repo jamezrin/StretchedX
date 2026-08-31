@@ -38,8 +38,10 @@ fn command_status_and_countdown_contracts_are_camel_case() {
         backend: BackendDescriptor::test("Fake"),
         capabilities: BackendCapabilities::none(),
         automation_paused: true,
+        can_resume_automation: false,
         active_profile_ids: BTreeSet::from([profile_id]),
         recovery: RecoveryState::None,
+        startup_errors: Vec::new(),
         test_seconds_remaining: Some(15),
         shutting_down: false,
     };

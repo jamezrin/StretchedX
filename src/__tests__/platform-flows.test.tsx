@@ -2,6 +2,13 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+const { writeClipboardText } = vi.hoisted(() => ({
+  writeClipboardText: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: writeClipboardText,
+}));
+
 import { App } from "@/App";
 import type {
   AppEventHandlers,
@@ -31,8 +38,10 @@ const gamescopeStatus: AppStatus = {
     launchWrapping: true,
   },
   automationPaused: false,
+  canResumeAutomation: true,
   activeProfileIds: [],
   recovery: { state: "none" },
+  startupErrors: [],
   testSecondsRemaining: null,
   shuttingDown: false,
 };
@@ -155,12 +164,8 @@ describe("platform-specific flows", () => {
 
   it("generates and copies exact Gamescope launch options with Steam instructions", async () => {
     const api = new GamescopeApi();
-    const writeText = vi.fn().mockResolvedValue(undefined);
     const user = userEvent.setup();
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
+    writeClipboardText.mockClear();
     render(<App api={api} />);
     await screen.findByRole("heading", { name: "Rust" });
 
@@ -171,7 +176,7 @@ describe("platform-specific flows", () => {
     expect(await screen.findByText(launchOptions)).toBeInTheDocument();
     expect(screen.getByText("steam://rungameid/252490")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy launch options" }));
-    expect(writeText).toHaveBeenCalledWith(launchOptions);
+    expect(writeClipboardText).toHaveBeenCalledWith(launchOptions);
     expect(await screen.findByText("Launch options copied.")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Open in Steam" }));

@@ -76,6 +76,9 @@ pub fn update(app: &AppHandle, status: &AppStatus) {
         "Pause Automation"
     };
     let _ = menu.pause.set_text(pause_text);
+    let _ = menu
+        .pause
+        .set_enabled(!status.automation_paused || status.can_resume_automation);
 }
 
 fn show_window(app: &AppHandle) {
@@ -89,7 +92,7 @@ fn show_window(app: &AppHandle) {
 fn restore_desktop(app: AppHandle) {
     let service = app.state::<AppService>().inner().clone();
     tauri::async_runtime::spawn(async move {
-        service.set_automation_paused(true).await;
+        let _ = service.set_automation_paused(true).await;
         let _ = service.restore_desktop().await;
     });
 }
@@ -98,7 +101,7 @@ fn toggle_pause(app: AppHandle) {
     let service = app.state::<AppService>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let paused = service.get_status().await.automation_paused;
-        service.set_automation_paused(!paused).await;
+        let _ = service.set_automation_paused(!paused).await;
     });
 }
 

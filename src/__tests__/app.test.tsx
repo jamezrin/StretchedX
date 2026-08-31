@@ -32,8 +32,10 @@ const status: AppStatus = {
   backend: { kind: "windows_native", name: "Windows native" },
   capabilities,
   automationPaused: false,
+  canResumeAutomation: true,
   activeProfileIds: [],
   recovery: { state: "none" },
+  startupErrors: [],
   testSecondsRemaining: null,
   shuttingDown: false,
 };

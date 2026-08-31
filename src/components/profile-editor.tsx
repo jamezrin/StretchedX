@@ -1,6 +1,7 @@
 import { Check, Clipboard, ExternalLink, Gamepad2, Play, Save, Trash2, Zap } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 import { AppErrorDetails } from "@/components/app-error-details";
 import {
@@ -440,11 +441,7 @@ export function ProfileEditor({
               <Button
                 variant="outline"
                 onClick={() => {
-                  if (!navigator.clipboard) {
-                    setActionError({ category: "internal", code: "clipboard_unavailable", message: "Clipboard access is unavailable. Select and copy the launch options manually.", platformCode: null });
-                    return;
-                  }
-                  void navigator.clipboard.writeText(launchOptions).then(() => toast.success("Launch options copied."))
+                  void writeText(launchOptions).then(() => toast.success("Launch options copied."))
                     .catch((error) => setActionError(normalizeAppError(error)));
                 }}
               ><Clipboard data-icon="inline-start" /> Copy launch options</Button>

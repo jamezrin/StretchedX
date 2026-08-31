@@ -1,7 +1,7 @@
 {
   "command": "pnpm qa:e2e",
   "url": "http://127.0.0.1:1420",
-  "generatedAt": "2026-08-31T16:25:53.335Z",
+  "generatedAt": "2026-08-31T21:34:59.275Z",
   "preview": "self-hosted Vite preview",
   "acceptanceMatrixRows": 90,
   "acceptanceMatrixIds": [

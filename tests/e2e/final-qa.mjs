@@ -97,15 +97,6 @@ function installTauriMock(fixture) {
   window.__qaInvocations = [];
   window.__qaClipboard = null;
 
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: {
-      writeText: async (value) => {
-        window.__qaClipboard = value;
-      },
-    },
-  });
-
   const waitForLoadingFixture = async () => {
     if (fixture.state === "loading") {
       await new Promise((resolve) => setTimeout(resolve, 10000));
@@ -124,6 +115,10 @@ function installTauriMock(fixture) {
       callbacks.delete(id);
     },
     async invoke(command, args = {}) {
+      if (command === "plugin:clipboard-manager|write_text") {
+        window.__qaClipboard = args.text;
+        return null;
+      }
       window.__qaInvocations.push({ command, args });
       switch (command) {
         case "plugin:event|listen":

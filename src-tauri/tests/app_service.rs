@@ -44,6 +44,10 @@ impl FakeBackend {
     fn fail_restore(&self) {
         self.fail_restore.store(true, Ordering::Release);
     }
+
+    fn allow_restore(&self) {
+        self.fail_restore.store(false, Ordering::Release);
+    }
 }
 
 #[async_trait]
@@ -132,6 +136,38 @@ struct BlockingApplyBackend {
     calls: Arc<Mutex<Vec<String>>>,
     physical_apply_completed: Arc<Notify>,
     allow_apply_return: Arc<Notify>,
+}
+
+#[derive(Clone, Default)]
+struct FailOnceRestoreBackend {
+    attempts: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl DisplayBackend for FailOnceRestoreBackend {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        Ok(BackendCapabilities::all())
+    }
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        Ok(Vec::new())
+    }
+    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+        Ok(snapshot("Retry baseline"))
+    }
+    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
+        Ok(())
+    }
+    async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        if self.attempts.fetch_add(1, Ordering::AcqRel) == 0 {
+            Err(AppError::backend(
+                "restore_once",
+                "First restore fails.",
+                None,
+            ))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[async_trait]
@@ -320,6 +356,123 @@ async fn startup_recovery_is_surfaced_and_pauses_automation() {
     );
 }
 
+#[tokio::test]
+async fn startup_preserves_pending_recovery_when_profiles_and_settings_are_invalid() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    RecoveryJournal::new(paths.recovery_path())
+        .write(&snapshot("Recover me first"))
+        .unwrap();
+    fs::write(paths.profiles_path(), b"{").unwrap();
+    fs::write(paths.settings_path(), b"{").unwrap();
+    let events = Arc::new(RecordingEvents::default());
+
+    let service = AppService::new(
+        paths,
+        Arc::new(FakeBackend::default()),
+        BackendDescriptor::test("Fake display backend"),
+        events.clone(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(service.get_settings().await, AppSettings::default());
+    assert!(service.list_profiles().await.unwrap().is_empty());
+    assert_eq!(
+        service.get_status().await.recovery,
+        RecoveryState::Pending {
+            summary: "Recover me first".into()
+        }
+    );
+    let persistent_codes = service
+        .get_status()
+        .await
+        .startup_errors
+        .into_iter()
+        .map(|error| error.code().to_owned())
+        .collect::<Vec<_>>();
+    assert!(persistent_codes.contains(&"invalid_profile_document".to_owned()));
+    assert!(persistent_codes.contains(&"invalid_settings_document".to_owned()));
+    let critical_codes = events
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            AppEvent::Critical(error) => Some(error.code().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(critical_codes.contains(&"invalid_profile_document".to_owned()));
+    assert!(critical_codes.contains(&"invalid_settings_document".to_owned()));
+}
+
+#[tokio::test]
+async fn resume_is_refused_for_pending_recovery_and_manual_active_changes() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    RecoveryJournal::new(paths.recovery_path())
+        .write(&snapshot("Pending"))
+        .unwrap();
+    let pending = AppService::new(
+        paths,
+        Arc::new(FakeBackend::default()),
+        BackendDescriptor::test("Fake"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pending
+            .set_automation_paused(false)
+            .await
+            .unwrap_err()
+            .code(),
+        "recovery_required"
+    );
+    assert!(pending.get_status().await.automation_paused);
+
+    let active_temp = TempDir::new().unwrap();
+    let active = service(&active_temp, FakeBackend::default(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    active.save_profile(profile(id, "game.exe")).await.unwrap();
+    active.apply_profile(id).await.unwrap();
+    assert_eq!(
+        active
+            .set_automation_paused(false)
+            .await
+            .unwrap_err()
+            .code(),
+        "recovery_required"
+    );
+    assert!(active.get_status().await.automation_paused);
+}
+
+#[tokio::test]
+async fn profile_mutation_is_rejected_during_an_active_lifecycle_then_rebuilds_after_restore() {
+    let temp = TempDir::new().unwrap();
+    let active = service(&temp, FakeBackend::default(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    let saved = profile(id, "game.exe");
+    active.save_profile(saved.clone()).await.unwrap();
+    active.apply_profile(id).await.unwrap();
+    let mut renamed = saved.clone();
+    renamed.game.name = "Changed under engine".into();
+    assert_eq!(
+        active
+            .save_profile(renamed.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        "display_change_active"
+    );
+    assert_eq!(
+        active.delete_profile(id).await.unwrap_err().code(),
+        "display_change_active"
+    );
+    active.restore_desktop().await.unwrap();
+    active.save_profile(renamed.clone()).await.unwrap();
+    assert_eq!(active.list_profiles().await.unwrap(), vec![renamed]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn safe_test_timeout_reverts_after_exactly_fifteen_seconds() {
     let temp = TempDir::new().unwrap();
@@ -468,6 +621,29 @@ async fn shutdown_admission_rejects_a_concurrent_display_apply() {
 
     backend.allow_restore.notify_waiters();
     shutdown.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn failed_shutdown_is_retryable_and_the_second_attempt_restores() {
+    let temp = TempDir::new().unwrap();
+    let backend = FailOnceRestoreBackend::default();
+    let service = AppService::new(
+        AppPaths::in_directory(temp.path()),
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Retry backend"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.apply_profile(id).await.unwrap();
+
+    assert_eq!(service.shutdown().await.unwrap_err().code(), "restore_once");
+    assert!(!service.get_status().await.shutting_down);
+    service.shutdown().await.unwrap();
+    assert!(service.shutdown_complete());
+    assert_eq!(backend.attempts.load(Ordering::Acquire), 2);
 }
 
 #[tokio::test]
@@ -711,6 +887,65 @@ async fn process_watcher_drives_the_automation_engine_and_stops_cleanly() {
     ));
 
     service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_is_refused_after_the_engine_enters_its_internal_critical_pause() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    let id = Uuid::new_v4();
+    ProfileStore::new(paths.profiles_path())
+        .save(&AppConfigV1::new(vec![profile(id, "game.exe")]))
+        .unwrap();
+    let backend = FakeBackend::default();
+    let service = AppService::new(
+        paths,
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Fake display backend"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    service
+        .start_automation(Arc::new(SequenceSource {
+            snapshots: Mutex::new(VecDeque::from([
+                ProcessSnapshot::new(vec![ProcessInfo::new(42, "game.exe")]),
+                ProcessSnapshot::new(vec![ProcessInfo::new(42, "game.exe")]),
+                ProcessSnapshot::empty(),
+                ProcessSnapshot::empty(),
+            ])),
+        }))
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_now().await;
+    }
+    assert!(
+        backend
+            .calls()
+            .iter()
+            .any(|call| call == &format!("apply:{id}"))
+    );
+    backend.fail_restore();
+    for _ in 0..2 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_now().await;
+    }
+
+    assert!(service.get_status().await.automation_paused);
+    assert!(!service.get_status().await.can_resume_automation);
+    assert_eq!(
+        service
+            .set_automation_paused(false)
+            .await
+            .unwrap_err()
+            .code(),
+        "recovery_required"
+    );
+    backend.allow_restore();
+    service.restore_desktop().await.unwrap();
 }
 
 #[tokio::test]

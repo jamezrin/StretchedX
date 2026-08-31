@@ -21,7 +21,7 @@ export function StatusBanner({
 }: StatusBannerProps) {
   const recovery = status?.recovery;
   const recoveryError = recovery?.state === "failed" ? recovery.error : null;
-  const error = criticalError ?? recoveryError;
+  const error = criticalError ?? recoveryError ?? status?.startupErrors?.[0] ?? null;
   const recoveryNeedsAttention =
     recovery?.state === "pending" || recovery?.state === "active";
 

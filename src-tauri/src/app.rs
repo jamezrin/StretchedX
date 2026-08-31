@@ -25,7 +25,7 @@ use crate::{
     integrations::steam::{SteamDiscovery, SteamGame},
     process::{ProcessSource, ProcessWatcher},
     settings::{AppSettings, SettingsStore},
-    storage::{ProfileStore, RecoveryJournal},
+    storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
 
 pub const TEST_DURATION: Duration = Duration::from_secs(15);
@@ -85,11 +85,13 @@ impl BackendDescriptor {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 #[derive(Clone)]
 struct UnavailableBackend {
     error: AppError,
 }
 
+#[cfg(not(target_os = "windows"))]
 #[async_trait]
 impl DisplayBackend for UnavailableBackend {
     async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
@@ -128,8 +130,10 @@ pub struct AppStatus {
     pub backend: BackendDescriptor,
     pub capabilities: BackendCapabilities,
     pub automation_paused: bool,
+    pub can_resume_automation: bool,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
+    pub startup_errors: Vec<AppError>,
     pub test_seconds_remaining: Option<u8>,
     pub shutting_down: bool,
 }
@@ -228,6 +232,7 @@ struct RuntimeStatus {
     automation_paused: bool,
     active_profile_ids: BTreeSet<Uuid>,
     recovery: RecoveryState,
+    startup_errors: Vec<AppError>,
     test_seconds_remaining: Option<u8>,
 }
 
@@ -259,6 +264,12 @@ struct TestSession {
     cancelled: watch::Receiver<bool>,
 }
 
+struct ShutdownState {
+    next_generation: u64,
+    running_generation: Option<u64>,
+    results: std::collections::BTreeMap<u64, Result<(), AppError>>,
+}
+
 struct AppServiceInner {
     paths: AppPaths,
     backend: SharedBackend,
@@ -276,7 +287,8 @@ struct AppServiceInner {
     close_to_tray: AtomicBool,
     shutting_down: AtomicBool,
     shutdown_complete: AtomicBool,
-    shutdown_result: StdMutex<Option<Result<(), AppError>>>,
+    shutdown_source: Mutex<Option<Arc<dyn ProcessSource>>>,
+    shutdown_state: StdMutex<ShutdownState>,
     shutdown_notify: Notify,
 }
 
@@ -362,10 +374,9 @@ impl AppService {
         events: Arc<dyn EventSink>,
     ) -> Result<Self, AppError> {
         let capabilities = backend.capabilities().await?;
-        let profiles = ProfileStore::new(paths.profiles_path()).load()?.profiles;
-        let settings = SettingsStore::new(paths.settings_path()).load()?;
-        let close_to_tray = settings.close_to_tray;
-        let (recovery_state, automation_paused, startup_error) =
+        // Recovery is safety-critical and must remain available even when an
+        // unrelated configuration document is malformed.
+        let (recovery_state, automation_paused, recovery_error) =
             match RecoveryJournal::new(paths.recovery_path()).load() {
                 Ok(Some(snapshot)) => (
                     RecoveryState::Pending {
@@ -383,6 +394,32 @@ impl AppService {
                     Some(error),
                 ),
             };
+        let mut startup_errors = recovery_error.into_iter().collect::<Vec<_>>();
+        let profiles = match ProfileStore::new(paths.profiles_path()).load() {
+            Ok(config) => config.profiles,
+            Err(error) => {
+                startup_errors.push(error);
+                if let Err(reset_error) =
+                    ProfileStore::new(paths.profiles_path()).save(&AppConfigV1::default())
+                {
+                    startup_errors.push(reset_error);
+                }
+                Vec::new()
+            }
+        };
+        let settings = match SettingsStore::new(paths.settings_path()).load() {
+            Ok(settings) => settings,
+            Err(error) => {
+                startup_errors.push(error);
+                let defaults = AppSettings::default();
+                if let Err(reset_error) = SettingsStore::new(paths.settings_path()).save(&defaults)
+                {
+                    startup_errors.push(reset_error);
+                }
+                defaults
+            }
+        };
+        let close_to_tray = settings.close_to_tray;
         let shared_backend = SharedBackend(backend);
         let engine = AutomationEngine::new(
             shared_backend.clone(),
@@ -403,6 +440,7 @@ impl AppService {
                     automation_paused,
                     active_profile_ids: BTreeSet::new(),
                     recovery: recovery_state,
+                    startup_errors: startup_errors.clone(),
                     test_seconds_remaining: None,
                 }),
                 active_change: Mutex::new(None),
@@ -412,11 +450,16 @@ impl AppService {
                 close_to_tray: AtomicBool::new(close_to_tray),
                 shutting_down: AtomicBool::new(false),
                 shutdown_complete: AtomicBool::new(false),
-                shutdown_result: StdMutex::new(None),
+                shutdown_source: Mutex::new(None),
+                shutdown_state: StdMutex::new(ShutdownState {
+                    next_generation: 1,
+                    running_generation: None,
+                    results: std::collections::BTreeMap::new(),
+                }),
                 shutdown_notify: Notify::new(),
             }),
         };
-        if let Some(error) = startup_error {
+        for error in startup_errors {
             service.inner.events.emit(AppEvent::Critical(error));
         }
         service.emit_status().await;
@@ -425,12 +468,29 @@ impl AppService {
 
     pub async fn get_status(&self) -> AppStatus {
         let status = self.inner.status.read().await;
+        let engine_healthy = self
+            .inner
+            .engine
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|engine| !engine.is_paused());
+        let journal_clear = RecoveryJournal::new(self.inner.paths.recovery_path())
+            .load()
+            .is_ok_and(|snapshot| snapshot.is_none());
+        let can_resume_automation = matches!(status.recovery, RecoveryState::None)
+            && status.active_profile_ids.is_empty()
+            && journal_clear
+            && engine_healthy
+            && !self.inner.shutting_down.load(Ordering::Acquire);
         AppStatus {
             backend: self.inner.descriptor.clone(),
             capabilities: self.inner.capabilities.clone(),
             automation_paused: status.automation_paused,
+            can_resume_automation,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
+            startup_errors: status.startup_errors.clone(),
             test_seconds_remaining: status.test_seconds_remaining,
             shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
         }
@@ -447,6 +507,7 @@ impl AppService {
         profile.validate(&self.inner.capabilities)?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
+        self.ensure_display_idle().await?;
         let _gate = self.inner.profile_gate.lock().await;
         let store = ProfileStore::new(self.inner.paths.profiles_path());
         let mut config = store.load()?;
@@ -468,19 +529,7 @@ impl AppService {
         self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
-        if self
-            .inner
-            .status
-            .read()
-            .await
-            .active_profile_ids
-            .contains(&profile_id)
-        {
-            return Err(AppError::validation(
-                "profile_is_active",
-                "Restore the desktop before deleting an active profile.",
-            ));
-        }
+        self.ensure_display_idle().await?;
         let _gate = self.inner.profile_gate.lock().await;
         let store = ProfileStore::new(self.inner.paths.profiles_path());
         let mut config = store.load()?;
@@ -507,8 +556,6 @@ impl AppService {
 
     async fn apply_change(&self, profile_id: Uuid, is_test: bool) -> Result<(), AppError> {
         self.ensure_running()?;
-        let profile = self.profile(profile_id).await?;
-        profile.validate(&self.inner.capabilities)?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
         if self.inner.active_change.lock().await.is_some()
@@ -521,6 +568,10 @@ impl AppService {
                 "Restore the active display change before applying another profile.",
             ));
         }
+        // Resolve the profile only after display admission so a concurrent
+        // save/delete cannot leave this operation using a stale clone.
+        let profile = self.profile(profile_id).await?;
+        profile.validate(&self.inner.capabilities)?;
 
         let was_paused = self.inner.status.read().await.automation_paused;
         self.set_paused_without_event(true).await;
@@ -882,16 +933,38 @@ impl AppService {
             status.automation_paused = change.was_paused;
         }
         self.emit_status().await;
+        self.reset_engine().await?;
         Ok(())
     }
 
-    pub async fn set_automation_paused(&self, paused: bool) {
+    pub async fn set_automation_paused(&self, paused: bool) -> Result<(), AppError> {
         let _display_gate = self.inner.display_gate.lock().await;
-        if self.ensure_running().is_err() {
-            return;
+        self.ensure_running()?;
+        if !paused {
+            let status = self.inner.status.read().await;
+            let recovery_clear = matches!(status.recovery, RecoveryState::None);
+            drop(status);
+            let no_active_change = self.inner.active_change.lock().await.is_none();
+            let no_journal = RecoveryJournal::new(self.inner.paths.recovery_path())
+                .load()?
+                .is_none();
+            let engine_healthy = self
+                .inner
+                .engine
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|engine| !engine.is_paused());
+            if !(recovery_clear && no_active_change && no_journal && engine_healthy) {
+                return Err(AppError::validation(
+                    "recovery_required",
+                    "Restore the desktop or resolve the automation error before resuming.",
+                ));
+            }
         }
         self.set_paused_without_event(paused).await;
         self.emit_status().await;
+        Ok(())
     }
 
     async fn set_paused_without_event(&self, paused: bool) {
@@ -1090,27 +1163,50 @@ impl AppService {
     }
 
     pub async fn shutdown(&self) -> Result<(), AppError> {
-        if self
-            .inner
-            .shutting_down
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return self.wait_for_shutdown().await;
+        if self.shutdown_complete() {
+            return Ok(());
+        }
+        let (generation, owns_attempt) = {
+            let mut state = self.inner.shutdown_state.lock().unwrap();
+            if let Some(generation) = state.running_generation {
+                (generation, false)
+            } else {
+                let generation = state.next_generation;
+                state.next_generation += 1;
+                state.running_generation = Some(generation);
+                self.inner.shutting_down.store(true, Ordering::Release);
+                (generation, true)
+            }
+        };
+        if !owns_attempt {
+            return self.wait_for_shutdown(generation).await;
         }
         self.emit_status().await;
         let result = self.perform_shutdown().await;
         if result.is_ok() {
             self.inner.shutdown_complete.store(true, Ordering::Release);
         }
-        *self.inner.shutdown_result.lock().unwrap() = Some(result.clone());
+        if result.is_err() {
+            // The failed attempt has completed. Admit a later explicit retry
+            // while leaving automation paused and the recovery journal intact.
+            self.inner.shutting_down.store(false, Ordering::Release);
+            if let Some(source) = self.inner.shutdown_source.lock().await.take() {
+                let _ = self.start_automation(source).await;
+            }
+        }
+        {
+            let mut state = self.inner.shutdown_state.lock().unwrap();
+            state.results.insert(generation, result.clone());
+            state.running_generation = None;
+        }
         self.inner.shutdown_notify.notify_waiters();
         result
     }
 
     async fn perform_shutdown(&self) -> Result<(), AppError> {
         self.set_paused_without_event(true).await;
-        let _ = self.stop_automation().await;
+        let stopped_source = self.stop_automation().await;
+        *self.inner.shutdown_source.lock().await = stopped_source;
         let test_cancel = self
             .inner
             .active_change
@@ -1128,12 +1224,20 @@ impl AppService {
         self.restore_desktop_internal(true).await
     }
 
-    async fn wait_for_shutdown(&self) -> Result<(), AppError> {
+    async fn wait_for_shutdown(&self, generation: u64) -> Result<(), AppError> {
         loop {
             let notified = self.inner.shutdown_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if let Some(result) = self.inner.shutdown_result.lock().unwrap().clone() {
+            if let Some(result) = self
+                .inner
+                .shutdown_state
+                .lock()
+                .unwrap()
+                .results
+                .get(&generation)
+                .cloned()
+            {
                 return result;
             }
             notified.await;
@@ -1191,6 +1295,22 @@ impl AppService {
             self.reset_engine().await?;
         }
         Ok(())
+    }
+
+    async fn ensure_display_idle(&self) -> Result<(), AppError> {
+        let status = self.inner.status.read().await;
+        let status_idle =
+            status.active_profile_ids.is_empty() && matches!(status.recovery, RecoveryState::None);
+        drop(status);
+        let idle = status_idle && self.inner.active_change.lock().await.is_none();
+        if idle {
+            Ok(())
+        } else {
+            Err(AppError::validation(
+                "display_change_active",
+                "Restore the active display change before editing profiles.",
+            ))
+        }
     }
 
     async fn emit_status(&self) {

@@ -49,8 +49,10 @@ export type AppStatus = {
   };
   capabilities: BackendCapabilities;
   automationPaused: boolean;
+  canResumeAutomation: boolean;
   activeProfileIds: string[];
   recovery: RecoveryState;
+  startupErrors: AppError[];
   testSecondsRemaining: number | null;
   shuttingDown: boolean;
 };
@@ -259,8 +261,10 @@ class WebPreviewGameResXApi implements GameResXApi {
     backend: { kind: "gamescope", name: "Gamescope" },
     capabilities: previewCapabilities,
     automationPaused: false,
+    canResumeAutomation: true,
     activeProfileIds: [],
     recovery: { state: "none" },
+    startupErrors: [],
     testSecondsRemaining: null,
     shuttingDown: false,
   };
