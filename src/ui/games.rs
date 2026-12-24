@@ -1,15 +1,16 @@
 //! The list of games.
 
-use gpui::{Context, IntoElement as _, Rgba, Role, Window, div, prelude::*, px, rgb};
-use uuid::Uuid;
+use gpui::{
+    Context, Div, IntoElement as _, Rgba, Role, SharedString, Window, div, prelude::*, px, rgb,
+};
 
 use super::{
     controls::{Press, button, link, row, scroll_area, tile},
     shell::{Page, Shell},
     theme::{self, EDGE, INK, RAIL, RAISE, SOFT, STRONG},
-    title_bar::RAIL_WIDTH,
+    title_bar::{RAIL_WIDTH, corner},
 };
-use crate::words::{Tone, game_detail};
+use crate::words::game_detail;
 
 const HOVER: u32 = 0x2a2d2e;
 /// Dark enough for a white letter.
@@ -18,10 +19,34 @@ const TILES: [u32; 10] = [
     0x5561c9,
 ];
 
-/// A game keeps its colour whatever happens to the other games.
-pub fn tile_colour(id: Uuid) -> Rgba {
-    let sum: usize = id.as_bytes().iter().map(|byte| usize::from(*byte)).sum();
+/// The first letter of a game's name on a tile, which stands for a picture. The colour comes from
+/// the name too, so a game looks the same wherever it is listed.
+pub fn picture_of(name: &str) -> Div {
+    tile(name, tile_colour(name))
+}
+
+fn tile_colour(name: &str) -> Rgba {
+    let sum: usize = name.bytes().map(usize::from).sum();
     rgb(TILES[sum % TILES.len()])
+}
+
+/// A name with something about it below.
+pub fn two_lines(
+    name: impl Into<SharedString>,
+    about: impl Into<SharedString>,
+    colour: Rgba,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().font_weight(STRONG).child(name.into()))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(colour)
+                .child(about.into()),
+        )
 }
 
 impl Shell {
@@ -44,11 +69,14 @@ impl Shell {
         let details: Vec<_> = details.collect();
         let rows = details.into_iter().enumerate();
         let rows = rows.map(|(index, (id, name, detail))| {
-            let about = detail.as_ref().map(|detail| detail.text.clone());
+            let (about, colour) = detail.map_or_else(
+                || (String::new(), rgb(SOFT)),
+                |detail| (detail.text, theme::tone(detail.tone)),
+            );
             row(("game", index), name.clone())
                 .role(Role::Tab)
                 .aria_selected(open == Some(id))
-                .aria_description(about.unwrap_or_default())
+                .aria_description(about.clone())
                 .gap(px(9.))
                 .px(px(8.))
                 .py(px(7.))
@@ -59,23 +87,8 @@ impl Shell {
                         row.hover(|style| style.bg(rgb(HOVER)))
                     }
                 })
-                .child(tile(&name, tile_colour(id)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().font_weight(STRONG).child(name))
-                        .children(detail.map(|detail| {
-                            div()
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(match detail.tone {
-                                    Tone::Quiet => rgb(SOFT),
-                                    tone => theme::tone(tone),
-                                })
-                                .child(detail.text)
-                        })),
-                )
+                .child(picture_of(&name))
+                .child(two_lines(name, about, colour))
                 .press(
                     true,
                     cx.listener(move |shell, _, window, cx| {
@@ -99,6 +112,7 @@ impl Shell {
             .pt(px(6.))
             .pb(px(12.))
             .bg(rgb(RAIL))
+            .rounded_bl(corner(window))
             .child(games)
             .child(
                 button("add-game", "Add game")
@@ -113,7 +127,10 @@ impl Shell {
                     .text_color(rgb(SOFT))
                     .hover(|style| style.text_color(rgb(INK)))
                     .child("Add game")
-                    .press(self.model.read(cx).ready(), |_, _, _| {}),
+                    .press(
+                        self.model.read(cx).ready(),
+                        cx.listener(|shell, _, window, cx| shell.open_add_game(window, cx)),
+                    ),
             )
             .child(div().flex_1().min_h(px(12.)))
             .child(
@@ -133,17 +150,14 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use gpui::rgb;
-    use uuid::Uuid;
 
     use super::{TILES, tile_colour};
 
     #[test]
-    fn a_games_colour_comes_from_its_own_number_alone() {
-        let colour = |id: u128| tile_colour(Uuid::from_u128(id));
-
-        assert_eq!(colour(3), rgb(0x2f5d73));
-        assert_eq!(colour(3 << 64), rgb(0x2f5d73));
-        assert_eq!(colour(14), rgb(0x6b5f49));
+    fn a_games_colour_comes_from_its_name() {
+        // 82 + 117 + 115 + 116 = 430
+        assert_eq!(tile_colour("Rust"), rgb(0xb5452c));
+        assert_eq!(tile_colour("Rusu"), rgb(0x8f5f10));
     }
 
     #[test]

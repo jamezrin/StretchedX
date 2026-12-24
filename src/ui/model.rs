@@ -3,7 +3,7 @@
 //! This outlives the window, which is destroyed whenever it is closed. Edits show at once and are
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
-use std::{collections::BTreeSet, future::Future, rc::Rc};
+use std::{collections::BTreeSet, future::Future, rc::Rc, sync::Arc};
 
 use futures::{
     FutureExt as _,
@@ -71,6 +71,8 @@ pub struct System {
     /// Lets someone pick a program's file, starting in the folder of this Steam game. `None` where
     /// the app cannot watch for programs.
     pub choose_program: Option<ChooseProgram>,
+    /// Looks for games to add. This takes a moment.
+    pub find_games: Arc<dyn Fn() -> FoundGames + Send + Sync>,
 }
 
 impl Default for System {
@@ -83,6 +85,7 @@ impl Default for System {
                 ))
             },
             choose_program: None,
+            find_games: Arc::new(FoundGames::default),
         }
     }
 }
@@ -120,7 +123,6 @@ pub struct Model {
     selected: Option<Uuid>,
     problem: Option<Problem>,
     problems: Vec<AppError>,
-    found: Option<FoundGames>,
     busy: bool,
 }
 
@@ -152,7 +154,6 @@ impl Model {
             selected: None,
             problem: None,
             problems: Vec::new(),
-            found: None,
             busy: false,
         };
         model.load(cx);
@@ -259,10 +260,6 @@ impl Model {
     }
 
     /// `None` while still looking.
-    pub fn found(&self) -> Option<&FoundGames> {
-        self.found.as_ref()
-    }
-
     pub fn send(&self, command: Command) {
         let _ = self.commands.unbounded_send(command);
     }
@@ -628,18 +625,15 @@ impl Model {
         })
     }
 
-    pub fn find_games(&mut self, cx: &mut Context<Self>) {
-        self.found = None;
-        let service = self.service.clone();
-        let work = ask(&self.runtime, async move { service.find_games().await });
-        self.then(cx, work, |model, found, _| {
-            model.found = Some(found.unwrap_or_else(|error| FoundGames {
-                running: Vec::new(),
-                steam: Vec::new(),
-                errors: vec![error],
-            }));
-        });
-        cx.notify();
+    pub fn find_games(&self) -> impl Future<Output = FoundGames> + use<> {
+        let find = self.system.find_games.clone();
+        let looking = self.runtime.spawn_blocking(move || find());
+        looking.map(|found| {
+            found.unwrap_or_else(|error| FoundGames {
+                errors: vec![stopped(&error)],
+                ..FoundGames::default()
+            })
+        })
     }
 
     /// Looks which monitors there are, one look at a time, so that an old answer cannot replace a
@@ -767,13 +761,15 @@ where
     T: Send + 'static,
     Work: Future<Output = Result<T, AppError>> + Send + 'static,
 {
-    runtime.spawn(work).map(|ended| {
-        ended.unwrap_or_else(|error| {
-            Err(AppError::backend(
-                "task_failed",
-                format!("Stretched X stopped working on this: {error}"),
-                None,
-            ))
-        })
-    })
+    runtime
+        .spawn(work)
+        .map(|ended| ended.unwrap_or_else(|error| Err(stopped(&error))))
+}
+
+fn stopped(error: &tokio::task::JoinError) -> AppError {
+    AppError::backend(
+        "task_failed",
+        format!("Stretched X stopped working on this: {error}"),
+        None,
+    )
 }

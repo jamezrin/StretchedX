@@ -7,13 +7,15 @@ use gpui::{
 use uuid::Uuid;
 
 use super::{
+    add_game::{AddGame, AddGameEvent},
     controls::{
         Dismiss, LIST, NextControl, NextItem, Press, PreviousControl, PreviousItem, backdrop,
-        button, cross, heading, menu_list, strip,
+        button, heading, menu_list, move_focus,
     },
+    dialogs::{problem, veil},
     model::{Command, Model},
     text_field,
-    theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
+    theme::{self, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
 use crate::words::{RestoreAction, restore_action};
@@ -42,6 +44,19 @@ pub enum Page {
     Settings,
 }
 
+/// What has to be answered or closed before anything else.
+enum Dialog {
+    Add(Entity<AddGame>),
+}
+
+impl Dialog {
+    fn focus(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Add(add) => add.read(cx).focus().clone(),
+        }
+    }
+}
+
 pub struct Shell {
     pub(super) model: Entity<Model>,
     page: Page,
@@ -55,8 +70,9 @@ pub struct Shell {
     focus: FocusHandle,
     /// The open list.
     list: FocusHandle,
-    /// What opened the list, which gets the focus back.
+    /// What opened the list or the dialog, which gets the focus back.
     opener: Option<FocusHandle>,
+    dialog: Option<Dialog>,
     /// The title bar is pressed, so the window goes with the pointer.
     pub(super) moving: bool,
 }
@@ -83,8 +99,11 @@ impl Shell {
         })
         .detach();
         // Without a focus, shortcuts would go nowhere.
-        cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
-            .detach();
+        cx.on_focus_lost(window, |shell, window, cx| {
+            let dialog = shell.dialog.as_ref().map(|dialog| dialog.focus(cx));
+            window.focus(dialog.as_ref().unwrap_or(&shell.focus), cx);
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut shell = Self {
@@ -98,6 +117,7 @@ impl Shell {
             focus,
             list: cx.focus_handle(),
             opener: None,
+            dialog: None,
             moving: false,
         };
         shell.follow_choice(cx);
@@ -126,6 +146,7 @@ impl Shell {
 
     pub(super) fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
+        self.close_dialog(window, cx);
         self.page = page;
         cx.notify();
     }
@@ -139,9 +160,7 @@ impl Shell {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.menu_open) {
-            if let Some(opener) = self.opener.take() {
-                window.focus(&opener, cx);
-            }
+            self.give_focus_back(window, cx);
             cx.notify();
         }
     }
@@ -193,41 +212,47 @@ impl Shell {
             ))
     }
 
-    /// What went wrong last. It lies over the page, so that nothing moves.
-    fn problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let text = self.model.read(cx).problem()?.to_owned();
-        Some(
-            strip("problem", rgb(BAD))
-                .role(Role::Alert)
-                .aria_label(text.clone())
-                .occlude()
-                .absolute()
-                .left(RAIL_WIDTH + px(20.))
-                .right(px(20.))
-                .bottom(px(72.))
-                .flex()
-                .items_start()
-                .gap(px(10.))
-                .shadow_lg()
-                .child(div().flex_1().min_w_0().child(text))
-                .child(
-                    button("dismiss-problem", "Dismiss")
-                        .size(px(18.))
-                        .flex_none()
-                        .justify_center()
-                        .rounded(px(3.))
-                        .hover(|style| style.bg(rgb(LINE)))
-                        .child(cross(SOFT))
-                        .press(
-                            true,
-                            cx.listener(|shell, _, _, cx| {
-                                shell
-                                    .model
-                                    .update(cx, |model, cx| model.dismiss_problem(cx));
-                            }),
-                        ),
-                ),
-        )
+    pub(super) fn open_add_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Whoever goes on has seen the last problem.
+        self.model.update(cx, Model::dismiss_problem);
+        self.opener = window.focused(cx);
+        let model = self.model.clone();
+        let add = cx.new(|cx| AddGame::new(model, window, cx));
+        cx.subscribe_in(&add, window, |shell, _, event, window, cx| {
+            match event {
+                AddGameEvent::Closed => return shell.close_dialog(window, cx),
+                AddGameEvent::Chosen(id) => {
+                    let id = *id;
+                    shell.model.update(cx, |model, cx| model.select(id, cx));
+                }
+                AddGameEvent::Added => {}
+            }
+            shell.open(Page::Game, window, cx);
+        })
+        .detach();
+        self.dialog = Some(Dialog::Add(add));
+        cx.notify();
+    }
+
+    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.take().is_some() {
+            self.give_focus_back(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn give_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(opener) = self.opener.take() {
+            window.focus(&opener, cx);
+        }
+    }
+
+    fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut App) {
+        match &self.dialog {
+            Some(dialog) => move_focus(&dialog.focus(cx), forward, window, cx),
+            None if forward => window.focus_next(cx),
+            None => window.focus_prev(cx),
+        }
     }
 }
 
@@ -242,6 +267,15 @@ impl Render for Shell {
                 .into_any_element(),
         };
         let games = self.game_list(window, cx).into_any_element();
+        let dialog = self.dialog.as_ref().map(|dialog| match dialog {
+            Dialog::Add(add) => veil(add.clone(), window),
+        });
+        // A dialog shows it itself.
+        let problem = if dialog.is_none() {
+            problem(&self.model, cx)
+        } else {
+            None
+        };
         let app = div()
             .relative()
             .size_full()
@@ -260,9 +294,19 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
                 shell.open(Page::Settings, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &Dismiss, window, cx| shell.close_menu(window, cx)))
-            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|shell, _: &Dismiss, window, cx| {
+                if shell.menu_open {
+                    shell.close_menu(window, cx);
+                } else {
+                    shell.close_dialog(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &NextControl, window, cx| {
+                shell.move_focus(true, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &PreviousControl, window, cx| {
+                shell.move_focus(false, window, cx);
+            }))
             .child(self.watch_drag(cx))
             .child(self.title_bar(window, cx))
             .child(
@@ -273,7 +317,13 @@ impl Render for Shell {
                     .child(games)
                     .child(div().flex_1().min_w_0().h_full().child(page)),
             )
-            .children(self.problem(cx))
+            .children(problem.map(|problem| {
+                problem
+                    .left(RAIL_WIDTH + px(20.))
+                    .right(px(20.))
+                    .bottom(px(72.))
+            }))
+            .children(dialog)
             .when(self.menu_open, |app| {
                 let shell = cx.entity();
                 app.child(backdrop(move |window, cx| {

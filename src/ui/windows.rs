@@ -3,7 +3,7 @@
 //! GPUI cannot hide a window, so closing one destroys it and gives back what the graphics need. The
 //! [`Model`] and the service behind it go on.
 
-use std::{rc::Rc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use futures::{
     StreamExt as _,
@@ -22,7 +22,7 @@ use super::{
     title_bar,
 };
 use crate::{
-    app::{AppEvent, AppService},
+    app::{AppEvent, AppService, FoundGames},
     error::AppError,
     notice,
     system::single_instance::Listener,
@@ -56,6 +56,7 @@ pub struct Start {
     pub runtime: tokio::runtime::Handle,
     pub sender: mpsc::UnboundedSender<Command>,
     pub commands: mpsc::UnboundedReceiver<Command>,
+    pub system: System,
     pub listener: Listener,
     /// Whether to begin without a window.
     pub minimised: bool,
@@ -78,6 +79,7 @@ pub fn run(start: Start) {
                 runtime,
                 sender,
                 commands,
+                system,
                 listener,
                 minimised,
                 token,
@@ -93,7 +95,7 @@ pub fn run(start: Start) {
             listener.listen(move |token| {
                 let _ = starts.unbounded_send(Command::Show(token));
             });
-            let model = cx.new(|cx| Model::new(service.clone(), runtime, sender, system(), cx));
+            let model = cx.new(|cx| Model::new(service.clone(), runtime, sender, system, cx));
             let mut windows = Windows::new(model, service, add_tray);
             windows.frees_graphics = true;
             cx.spawn(async move |cx| windows.run(commands, cx).await)
@@ -101,8 +103,9 @@ pub fn run(start: Start) {
         });
 }
 
+/// What this computer can do for the app.
 #[cfg(windows)]
-fn system() -> System {
+pub fn system() -> System {
     use futures::FutureExt as _;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
@@ -116,12 +119,17 @@ fn system() -> System {
             };
             crate::programs::choose(owner, steam_app_id).boxed()
         })),
+        find_games: Arc::new(FoundGames::look),
     }
 }
 
+/// What this computer can do for the app.
 #[cfg(not(windows))]
-fn system() -> System {
-    System::default()
+pub fn system() -> System {
+    System {
+        find_games: Arc::new(FoundGames::look),
+        ..System::default()
+    }
 }
 
 #[cfg(windows)]

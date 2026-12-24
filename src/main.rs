@@ -64,6 +64,7 @@ fn start() -> Result<(), String> {
         runtime: runtime.handle().clone(),
         sender,
         commands,
+        system: windows::system(),
         listener,
         token,
     });

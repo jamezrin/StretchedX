@@ -10,7 +10,7 @@ use super::{
     controls::{Lines, Press, button, chevron, drawing, primary},
     model::Command,
     shell::Shell,
-    theme::{self, INK, LINE, PANEL, RAIL, RAISE, SOFT, STRONG},
+    theme::{self, INK, LINE, RAIL, RAISE, SOFT, STRONG},
 };
 use crate::words::{RestoreAction, Tone, restore_action, status_line};
 
@@ -137,6 +137,7 @@ impl Shell {
                     .items_center()
                     .px(px(8.))
                     .bg(rgb(RAIL))
+                    .rounded_tl(corner(window))
                     .child(name),
             )
             .child(
@@ -146,7 +147,6 @@ impl Shell {
                     .h_full()
                     .flex()
                     .items_center()
-                    .bg(rgb(PANEL))
                     .child(
                         div()
                             .flex_1()
@@ -267,14 +267,24 @@ fn finish_window_button(
         })
 }
 
+/// How round the corners are that we draw ourselves. What has a colour and reaches one needs the
+/// same, because nothing cuts it off.
+pub fn corner(window: &Window) -> Pixels {
+    match window.window_decorations() {
+        Decorations::Client { tiling } if LINUX && !tiling.is_tiled() && !window.is_maximized() => {
+            px(9.)
+        }
+        _ => px(0.),
+    }
+}
+
 /// On Linux the edges to resize by, the shadow and the round corners are ours too.
 pub fn framed(app: Div, window: &mut Window) -> Div {
-    let tiling = match window.window_decorations() {
-        Decorations::Client { tiling } if LINUX => tiling,
-        _ => return div().size_full().child(app),
-    };
-    let free = !tiling.is_tiled() && !window.is_maximized();
-    window.set_client_inset(if free { SHADOW } else { px(0.) });
+    let corner = corner(window);
+    let free = corner > px(0.);
+    if matches!(window.window_decorations(), Decorations::Client { .. }) && LINUX {
+        window.set_client_inset(if free { SHADOW } else { px(0.) });
+    }
     if !free {
         return div().size_full().child(app);
     }
@@ -336,12 +346,12 @@ pub fn framed(app: Div, window: &mut Window) -> Div {
         .child(
             div()
                 .size_full()
-                .rounded(px(10.))
+                .rounded(corner + px(1.))
                 .border_1()
                 .border_color(rgb(LINE))
                 .shadow(vec![
                     BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.5)).blur_radius(px(8.)),
                 ])
-                .child(app.rounded(px(9.))),
+                .child(app.rounded(corner)),
         )
 }

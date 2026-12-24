@@ -183,7 +183,7 @@ impl EventSink for NoopEventSink {
 }
 
 /// The games that can be added, and what went wrong while looking for them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FoundGames {
     pub running: Vec<Program>,
     pub steam: Vec<SteamGame>,
@@ -191,6 +191,11 @@ pub struct FoundGames {
 }
 
 impl FoundGames {
+    /// Looks for programs that are running now, and for games installed with Steam.
+    pub fn look() -> Self {
+        Self::from_sources(SteamDiscovery::scan_standard(), programs::running)
+    }
+
     /// Keeps whatever was found when one of the sources fails.
     pub fn from_sources(
         steam: Result<Vec<SteamGame>, AppError>,
@@ -1178,21 +1183,6 @@ impl AppService {
 
     pub fn close_to_tray(&self) -> bool {
         self.runs_in_background() && self.inner.close_to_tray.load(Ordering::Acquire)
-    }
-
-    /// Looks for games to add: programs that are running now, and games installed with Steam.
-    pub async fn find_games(&self) -> Result<FoundGames, AppError> {
-        tokio::task::spawn_blocking(|| {
-            FoundGames::from_sources(SteamDiscovery::scan_standard(), programs::running)
-        })
-        .await
-        .map_err(|error| {
-            AppError::backend(
-                "find_games_task_failed",
-                format!("Looking for games failed: {error}"),
-                None,
-            )
-        })
     }
 
     pub async fn gamescope_launch_options(

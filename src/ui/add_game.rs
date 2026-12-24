@@ -1,0 +1,719 @@
+//! Adding a game: choosing it from what was found, then checking it.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Image,
+    ImageFormat, Render, RenderImage, Role, ScrollHandle, SharedString, Subscription, Task, Window,
+    div, img, point, prelude::*, px, rgb, text,
+};
+use uuid::Uuid;
+
+use super::{
+    controls::{
+        LIST, NextItem, Press, PreviousItem, move_focus, outlined, primary, row, scroll_area,
+        segment, strip, switch,
+    },
+    dialogs::{foot, frame, problem, title},
+    games::{picture_of, two_lines},
+    model::Model,
+    programs::programs_field,
+    text_field::{TextField, TextFieldEvent},
+    theme::{self, SOFT},
+};
+use crate::{
+    app::{AppStatus, FoundGames},
+    integrations::steam::SteamGame,
+    programs::{Program, same_program},
+    rules::{
+        choices::default_display,
+        new_game::{NewGame, added_profile, new_game_problem, new_game_shapes},
+        shapes::{AspectShape, Shape},
+    },
+    words::{Tone, explain},
+};
+
+/// Always the same, so that nothing moves from one step to the next, or while someone searches.
+const HEIGHT: gpui::Pixels = px(500.);
+
+pub enum AddGameEvent {
+    Closed,
+    /// The game is there already.
+    Chosen(Uuid),
+    Added,
+}
+
+pub struct AddGame {
+    model: Entity<Model>,
+    focus: FocusHandle,
+    search: Entity<TextField>,
+    list: ScrollHandle,
+    form: ScrollHandle,
+    found: Option<FoundGames>,
+    /// The pictures of the running programs, in the same order.
+    icons: Vec<Option<Arc<RenderImage>>>,
+    /// A new look takes the place of an unfinished one, whose answer then no longer counts.
+    looking: Task<()>,
+    draft: Option<Draft>,
+    _events: Subscription,
+}
+
+/// The game as it would be added.
+struct Draft {
+    name: Entity<TextField>,
+    steam_app_id: Option<u32>,
+    programs: Vec<String>,
+    shape: Shape,
+    switch_on_start: bool,
+    restore_on_exit: bool,
+    adding: bool,
+    _events: Subscription,
+}
+
+impl EventEmitter<AddGameEvent> for AddGame {}
+
+impl AddGame {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        // Coming back from a game, or from starting one, is when the list is most likely out of
+        // date.
+        cx.observe_window_activation(window, |add, window, cx| {
+            if window.is_window_active() {
+                add.look(window, cx);
+            }
+        })
+        .detach();
+        cx.on_release(|add, cx| {
+            for icon in add.icons.drain(..).flatten() {
+                cx.drop_image(icon, None);
+            }
+        })
+        .detach();
+        let label = if watches(&model, cx) {
+            "Search running programs and Steam games"
+        } else {
+            "Search Steam games"
+        };
+        let search = cx.new(|cx| TextField::new(label, label, cx));
+        let events = cx.subscribe(&search, |add, _, event, cx| {
+            if *event == TextFieldEvent::Changed {
+                add.list.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+        });
+        window.focus(&search.focus_handle(cx), cx);
+        let mut add = Self {
+            model,
+            focus: cx.focus_handle(),
+            search,
+            list: ScrollHandle::new(),
+            form: ScrollHandle::new(),
+            found: None,
+            icons: Vec::new(),
+            looking: Task::ready(()),
+            draft: None,
+            _events: events,
+        };
+        add.look(window, cx);
+        add
+    }
+
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Looks for games. What was found before stays until there is an answer.
+    fn look(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let looking = self.model.read(cx).find_games();
+        self.looking = cx.spawn_in(window, async move |this, cx| {
+            let found = looking.await;
+            // Nobody waits for the answer once the dialog is closed.
+            let _ = this.update_in(cx, |add, window, cx| add.show(found, window, cx));
+        });
+    }
+
+    fn show(&mut self, found: FoundGames, window: &mut Window, cx: &mut Context<Self>) {
+        for icon in self.icons.drain(..).flatten() {
+            cx.drop_image(icon, Some(window));
+        }
+        self.icons = found.running.iter().map(|game| icon(game, cx)).collect();
+        if let Some(draft) = &mut self.draft
+            && draft.steam_app_id.is_some()
+            && draft.programs.is_empty()
+        {
+            let running = found.running.iter();
+            draft.programs = running
+                .filter(|program| program.steam_app_id == draft.steam_app_id)
+                .map(|program| program.executable_name.clone())
+                .collect();
+        }
+        self.found = Some(found);
+        cx.notify();
+    }
+
+    fn choose_program(&mut self, program: Program, window: &mut Window, cx: &mut Context<Self>) {
+        let Program {
+            name,
+            executable_name,
+            steam_app_id,
+            ..
+        } = program;
+        let games = self.model.read(cx).profiles();
+        match added_profile(games, steam_app_id, Some(&executable_name)) {
+            Some(id) => cx.emit(AddGameEvent::Chosen(id)),
+            None => self.check(name, steam_app_id, vec![executable_name], window, cx),
+        }
+    }
+
+    fn choose_steam_game(&mut self, game: SteamGame, window: &mut Window, cx: &mut Context<Self>) {
+        let games = self.model.read(cx).profiles();
+        match added_profile(games, Some(game.app_id), None) {
+            Some(id) => cx.emit(AddGameEvent::Chosen(id)),
+            None => self.check(game.name, Some(game.app_id), Vec::new(), window, cx),
+        }
+    }
+
+    fn check(
+        &mut self,
+        name: String,
+        steam_app_id: Option<u32>,
+        programs: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shapes = self.shapes(cx);
+        let usual = Shape::Aspect(AspectShape::R4x3);
+        let field = cx.new(|cx| {
+            let mut field = TextField::new("Name", "Enter a name for this game", cx);
+            field.set_text(name, cx);
+            field
+        });
+        let events = cx.subscribe(&field, |add, _, event, cx| match event {
+            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Submitted => add.add(cx),
+            TextFieldEvent::Left => {}
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        // Whoever goes on has seen the last problem.
+        self.model.update(cx, Model::dismiss_problem);
+        self.form.set_offset(point(px(0.), px(0.)));
+        self.draft = Some(Draft {
+            name: field,
+            steam_app_id,
+            programs,
+            shape: if shapes.contains(&usual) {
+                usual
+            } else {
+                Shape::Native
+            },
+            switch_on_start: true,
+            restore_on_exit: true,
+            adding: false,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft = None;
+        self.model.update(cx, Model::dismiss_problem);
+        window.focus(&self.search.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn browse(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choose) = self.model.read(cx).choose_program() else {
+            return;
+        };
+        let chosen = choose(window, None);
+        let model = self.model.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            // The dialog may be closed by now, and then nobody waits for the answer.
+            let _ = this.update_in(cx, |add, window, cx| match chosen {
+                Ok(Some(program)) => add.choose_program(program, window, cx),
+                Ok(None) => {}
+                Err(error) => model.update(cx, |model, cx| model.complain(error, cx)),
+            });
+        })
+        .detach();
+    }
+
+    fn shapes(&self, cx: &App) -> Vec<Shape> {
+        let model = self.model.read(cx);
+        let mut shapes = vec![Shape::Native];
+        if let Some(status) = model.status() {
+            let more = new_game_shapes(status, model.displays());
+            shapes.extend(more.into_iter().map(Shape::Aspect));
+        }
+        shapes
+    }
+
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Draft)) {
+        if let Some(draft) = &mut self.draft {
+            change(draft);
+            cx.notify();
+        }
+    }
+
+    /// The game to add, unless something is missing.
+    fn complete(&self, draft: &Draft, status: &AppStatus, cx: &App) -> Option<NewGame> {
+        let name = draft.name.read(cx).text().trim().to_owned();
+        let watches = status.capabilities.physical_switching;
+        let missing = name.is_empty()
+            || watches && draft.programs.is_empty()
+            || new_game_problem(status, self.model.read(cx).displays()).is_some();
+        (!missing).then(|| NewGame {
+            name,
+            steam_app_id: draft.steam_app_id,
+            programs: draft.programs.clone(),
+            shape: draft.shape,
+            switch_on_start: draft.switch_on_start,
+            restore_on_exit: draft.restore_on_exit,
+        })
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let (Some(draft), Some(status)) = (&self.draft, self.model.read(cx).status()) else {
+            return;
+        };
+        if draft.adding {
+            return;
+        }
+        let Some(game) = self.complete(draft, status, cx) else {
+            return;
+        };
+        self.edit(cx, |draft| draft.adding = true);
+        let adding = self.model.update(cx, |model, cx| model.add(game, cx));
+        let model = self.model.clone();
+        cx.spawn(async move |this, cx| {
+            let added = adding.await;
+            if let Err(error) = &added {
+                model.update(cx, |model, cx| model.complain(error.clone(), cx));
+            }
+            // Someone may have closed the dialog meanwhile.
+            let _ = this.update(cx, |add, cx| {
+                add.edit(cx, |draft| draft.adding = false);
+                if added.is_ok() {
+                    cx.emit(AddGameEvent::Added);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pick(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let watches = watches(&self.model, cx);
+        let mut parts: Vec<AnyElement> = Vec::new();
+        if let Some(found) = &self.found {
+            let errors = found.errors.iter().enumerate();
+            parts.extend(errors.map(|(index, error)| {
+                note(("not-found", index), Tone::Bad, explain(error)).into_any_element()
+            }));
+            let [running, steam] = [self.running(found, cx), self.steam(found, cx)];
+            if running.is_empty() && steam.is_empty() {
+                parts.push(message(if watches {
+                    "Nothing matches. Start the game, or browse for its .exe file."
+                } else {
+                    "Nothing matches. Check that the game is installed with Steam."
+                }));
+            }
+            for (id, title, games) in [
+                ("running-now", "Running now", running),
+                ("steam", "Steam", steam),
+            ] {
+                if !games.is_empty() {
+                    parts.push(list_title(id, title));
+                    parts.extend(games);
+                }
+            }
+        } else {
+            parts.push(message("Looking for games…"));
+        }
+        let games = scroll_area("found", &self.list, parts, window, cx, |list| {
+            list.size_full().px(px(8.)).pb(px(8.))
+        });
+        let [forward, back] = [self.focus.clone(), self.focus.clone()];
+        frame("Add game", &self.focus)
+            .h(HEIGHT)
+            .key_context(LIST)
+            .on_action(move |_: &NextItem, window, cx| move_focus(&forward, true, window, cx))
+            .on_action(move |_: &PreviousItem, window, cx| move_focus(&back, false, window, cx))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(11.))
+                    .px(px(18.))
+                    .pt(px(16.))
+                    .pb(px(12.))
+                    .child(title("Add game"))
+                    .child(self.search.clone()),
+            )
+            .child(games.flex_1())
+            .child(
+                foot()
+                    .child(div().children(watches.then(|| text!("Game not listed?"))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(outlined("cancel", "Cancel").px(px(13.)).py(px(8.)).press(
+                                true,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(AddGameEvent::Closed);
+                                }),
+                            ))
+                            .children(self.model.read(cx).choose_program().map(|_| {
+                                outlined("browse-for-game", "Browse for its .exe")
+                                    .px(px(13.))
+                                    .py(px(8.))
+                                    .press(
+                                        true,
+                                        cx.listener(|add, _, window, cx| {
+                                            add.browse(window, cx);
+                                        }),
+                                    )
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn running(&self, found: &FoundGames, cx: &Context<Self>) -> Vec<AnyElement> {
+        let search = self.search.read(cx).text();
+        let games = self.model.read(cx).profiles();
+        let matching = found.running.iter().zip(&self.icons).enumerate();
+        let matching = matching.filter(|(_, (program, _))| {
+            matches(search, &[&program.name, &program.executable_name])
+        });
+        matching
+            .map(|(index, (program, icon))| {
+                let file = &program.executable_name;
+                let before = found.running[..index].iter();
+                let same = before
+                    .filter(|other| other.executable_name == *file)
+                    .count();
+                let id = match same {
+                    0 => format!("found-{file}"),
+                    same => format!("found-{file}-{same}"),
+                };
+                let picture = icon.as_ref().map_or_else(
+                    || picture_of(&program.name).into_any_element(),
+                    |icon| {
+                        let icon = img(icon.clone()).size(px(28.)).flex_none();
+                        icon.into_any_element()
+                    },
+                );
+                let added = added_profile(games, program.steam_app_id, Some(file)).is_some();
+                let program = program.clone();
+                game_row(id, picture, &program.name, file, added)
+                    .press(
+                        true,
+                        cx.listener(move |add, _, window, cx| {
+                            add.choose_program(program.clone(), window, cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn steam(&self, found: &FoundGames, cx: &Context<Self>) -> Vec<AnyElement> {
+        let search = self.search.read(cx).text();
+        let games = self.model.read(cx).profiles();
+        let runs = |game: &SteamGame| {
+            let mut running = found.running.iter();
+            running.any(|program| program.steam_app_id == Some(game.app_id))
+        };
+        let matching = found.steam.iter();
+        let matching = matching.filter(|game| matches(search, &[&game.name]) && !runs(game));
+        matching
+            .map(|game| {
+                let added = added_profile(games, Some(game.app_id), None).is_some();
+                let picture = picture_of(&game.name).into_any_element();
+                let id = format!("steam-{}", game.app_id);
+                let game = game.clone();
+                game_row(id, picture, &game.name, "Installed with Steam", added)
+                    .press(
+                        true,
+                        cx.listener(move |add, _, window, cx| {
+                            add.choose_steam_game(game.clone(), window, cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn check_form(
+        &self,
+        draft: &Draft,
+        status: &AppStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let watches = status.capabilities.physical_switching;
+        let usable = !draft.adding;
+        let problem = new_game_problem(status, self.model.read(cx).displays());
+        let mut parts: Vec<AnyElement> = Vec::new();
+        parts
+            .extend(problem.map(|problem| {
+                note("cannot-add", Tone::Bad, explain(&problem)).into_any_element()
+            }));
+        parts.push(field("Name", draft.name.clone()).into_any_element());
+        if watches {
+            parts.push(self.programs(draft, cx).into_any_element());
+        }
+        parts.push(self.shape(draft, window, cx).into_any_element());
+        if watches {
+            parts.push(switches(draft, cx).into_any_element());
+        }
+        if self.changes_at_once(draft, status) {
+            let name = draft.name.read(cx).text().trim();
+            let name = if name.is_empty() { "This game" } else { name };
+            let warning =
+                format!("{name} is running, so your screen changes as soon as you add it.");
+            parts.push(note("changes-now", Tone::Live, warning).into_any_element());
+        }
+        let form = scroll_area("form", &self.form, parts, window, cx, |form| {
+            form.size_full().gap(px(15.)).px(px(18.)).pb(px(16.))
+        });
+        let complete = usable && self.complete(draft, status, cx).is_some();
+        frame("Check and add", &self.focus)
+            .h(HEIGHT)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(18.))
+                    .pt(px(16.))
+                    .pb(px(12.))
+                    .child(title("Check and add")),
+            )
+            .child(form.flex_1())
+            .child(
+                foot()
+                    .child(
+                        outlined("back-to-list", "Back")
+                            .px(px(13.))
+                            .py(px(8.))
+                            .press(
+                                usable,
+                                cx.listener(|add, _, window, cx| add.back(window, cx)),
+                            ),
+                    )
+                    .child(
+                        primary("add-checked-game", "Add game")
+                            .px(px(14.))
+                            .py(px(9.))
+                            .press(complete, cx.listener(|add, _, _, cx| add.add(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn programs(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hint = if draft.steam_app_id.is_some() {
+            "Choose its .exe, or start the game and come back here."
+        } else {
+            "Choose the program that starts when you play this game."
+        };
+        let add = cx.weak_entity();
+        // Another game starts afresh, with nothing typed.
+        let key = format!("new-programs-{}", draft.name.entity_id());
+        let programs = programs_field(
+            key,
+            self.model.clone(),
+            draft.programs.clone(),
+            draft.steam_app_id,
+            !draft.adding,
+            move |programs, _, cx| {
+                // The dialog may be closed by now.
+                let _ = add.update(cx, |add, cx| {
+                    add.edit(cx, |draft| draft.programs = programs);
+                });
+            },
+        );
+        let hint_line = div().mt(px(4.)).text_size(px(12.)).text_color(rgb(SOFT));
+        field("Switch when this program starts", programs).child(if draft.programs.is_empty() {
+            hint_line.child(text!(hint))
+        } else {
+            // It keeps its place, so that nothing below it moves.
+            hint_line.invisible().child(hint)
+        })
+    }
+
+    fn shape(
+        &self,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let display = default_display(self.model.read(cx).displays());
+        let name = display.map_or_else(
+            || "Shape".into(),
+            |display| format!("Shape on {}", display.name),
+        );
+        let usable = !draft.adding;
+        let shapes = self.shapes(cx).into_iter().map(|shape| {
+            let chosen = shape == draft.shape;
+            segment("new-shape", shape.label(), chosen, usable, window).press(
+                usable,
+                cx.listener(move |add, _, _, cx| add.edit(cx, |draft| draft.shape = shape)),
+            )
+        });
+        field(name, div().flex().flex_wrap().gap(px(4.)).children(shapes))
+    }
+
+    fn changes_at_once(&self, draft: &Draft, status: &AppStatus) -> bool {
+        let running = self.found.iter().flat_map(|found| &found.running);
+        let mut running = running.map(|program| program.executable_name.as_str());
+        status.capabilities.physical_switching
+            && !status.automation_paused
+            && draft.switch_on_start
+            && running.any(|running| {
+                let mut programs = draft.programs.iter();
+                programs.any(|program| same_program(program, running))
+            })
+    }
+}
+
+impl Render for AddGame {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.model.read(cx).status().cloned();
+        let dialog = match (&self.draft, status) {
+            (Some(draft), Some(status)) => self.check_form(draft, &status, window, cx),
+            _ => self.pick(window, cx),
+        };
+        let problem = problem(&self.model, cx);
+        div()
+            .relative()
+            .max_h_full()
+            .child(dialog)
+            .children(problem.map(|problem| problem.left(px(12.)).right(px(12.)).bottom(px(68.))))
+    }
+}
+
+fn watches(model: &Entity<Model>, cx: &App) -> bool {
+    let status = model.read(cx).status();
+    status.is_some_and(|status| status.capabilities.physical_switching)
+}
+
+fn matches(search: &str, texts: &[&str]) -> bool {
+    let search = search.trim().to_lowercase();
+    texts.join(" ").to_lowercase().contains(&search)
+}
+
+fn icon(program: &Program, cx: &App) -> Option<Arc<RenderImage>> {
+    let file = program.icon.as_ref()?;
+    let image = Image::from_bytes(ImageFormat::Png, file.to_vec());
+    image.to_image_data(cx.svg_renderer()).ok()
+}
+
+fn switches(draft: &Draft, cx: &mut Context<AddGame>) -> impl IntoElement + use<> {
+    let usable = !draft.adding;
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(10.))
+        .child(
+            switch(
+                "new-switch-on-start",
+                "Switch when the game starts",
+                draft.switch_on_start,
+            )
+            .press(
+                usable,
+                cx.listener(|add, _, _, cx| {
+                    add.edit(cx, |draft| draft.switch_on_start = !draft.switch_on_start);
+                }),
+            ),
+        )
+        .child(
+            switch(
+                "new-restore-on-close",
+                "Put my desktop back when it closes",
+                draft.restore_on_exit,
+            )
+            .press(
+                usable,
+                cx.listener(|add, _, _, cx| {
+                    add.edit(cx, |draft| draft.restore_on_exit = !draft.restore_on_exit);
+                }),
+            ),
+        )
+}
+
+/// Something to fill in, with its name above.
+fn field(name: impl Into<SharedString>, content: impl IntoElement) -> gpui::Stateful<gpui::Div> {
+    let name = name.into();
+    div()
+        .id(name.clone())
+        .role(Role::Group)
+        .aria_label(name.clone())
+        .flex()
+        .flex_col()
+        .child(div().mb(px(6.)).text_color(rgb(SOFT)).child(name))
+        .child(content)
+}
+
+fn note(id: impl Into<gpui::ElementId>, tone: Tone, text: String) -> gpui::Stateful<gpui::Div> {
+    strip(id, theme::tone(tone))
+        .role(Role::Note)
+        .aria_label(text.clone())
+        .child(text)
+}
+
+fn message(text: &'static str) -> AnyElement {
+    div()
+        .px(px(10.))
+        .py(px(8.))
+        .text_color(rgb(SOFT))
+        .child(text!(text))
+        .into_any_element()
+}
+
+fn list_title(id: &'static str, title: &'static str) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_label(title)
+        .mt(px(8.))
+        .mb(px(3.))
+        .mx(px(10.))
+        .text_size(px(12.))
+        .text_color(rgb(SOFT))
+        .child(title)
+        .into_any_element()
+}
+
+fn game_row(
+    id: String,
+    picture: AnyElement,
+    name: &str,
+    detail: &str,
+    added: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let about = if added {
+        format!("{detail}, added")
+    } else {
+        detail.to_owned()
+    };
+    row(SharedString::from(id), name.to_owned())
+        .aria_description(about)
+        .gap(px(11.))
+        .px(px(10.))
+        .py(px(7.))
+        .hover(|style| style.bg(rgb(theme::RAISE)))
+        .child(picture)
+        .child(two_lines(name.to_owned(), detail.to_owned(), rgb(SOFT)))
+        .children(added.then(|| {
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(rgb(SOFT))
+                .child("Added")
+        }))
+}

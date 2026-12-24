@@ -158,7 +158,8 @@ impl Shell {
             return div().into_any_element();
         };
         let Some(game) = model.selected() else {
-            return no_games(status.launch_only()).into_any_element();
+            let invitation = no_games(status.launch_only(), cx);
+            return invitation.into_any_element();
         };
         let page = self.page_of(model, game, status);
         let notice = page_notice(game, status, model.displays(), model.running());
@@ -690,7 +691,7 @@ fn shown_picture(
         .into_any_element()
 }
 
-fn no_games(launch_only: bool) -> impl IntoElement {
+fn no_games(launch_only: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let invitation = if launch_only {
         "Add a Steam game to choose its shape and get the launch options for it."
     } else {
@@ -720,7 +721,10 @@ fn no_games(launch_only: bool) -> impl IntoElement {
                     primary("add-first-game", "Add game")
                         .px(px(14.))
                         .py(px(9.))
-                        .press(true, |_, _, _| {}),
+                        .press(
+                            true,
+                            cx.listener(|shell, _, window, cx| shell.open_add_game(window, cx)),
+                        ),
                 ),
         )
 }
