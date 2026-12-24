@@ -1299,10 +1299,6 @@ impl AppService {
         self.inner.shutdown_complete.load(Ordering::Acquire)
     }
 
-    pub fn note_runtime_exit(&self) {
-        self.inner.shutting_down.store(true, Ordering::Release);
-    }
-
     fn ensure_running(&self) -> Result<(), AppError> {
         if self.inner.shutting_down.load(Ordering::Acquire) {
             Err(AppError::validation(

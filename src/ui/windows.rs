@@ -1,0 +1,400 @@
+//! Opening, hiding and quitting, and reaching someone while there is no window.
+//!
+//! GPUI cannot hide a window, so closing one destroys it and gives back what the graphics need. The
+//! [`Model`] and the service behind it go on.
+
+use std::{rc::Rc, time::Duration};
+
+use futures::{
+    StreamExt as _,
+    channel::mpsc,
+    future::{Either, select},
+};
+use gpui::{
+    App, AppContext as _, AsyncApp, Bounds, Entity, GraphicalEnvironment, Pixels, QuitMode, Size,
+    Subscription, SystemNotification, Task, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, WindowingRequest, px, size,
+};
+
+use super::{
+    model::{Command, Model},
+    shell::{self, Page, Shell},
+    title_bar,
+};
+use crate::{
+    app::{AppEvent, AppService},
+    error::AppError,
+    notice,
+    system::single_instance::Listener,
+    words::{restore_action, status_line},
+};
+
+const APP_ID: &str = "com.jamezrin.stretchedx";
+const NAME: &str = "Stretched X";
+/// At sign-in, Windows starts programs before its taskbar is ready for icons.
+const TRY_TRAY_AGAIN: Duration = Duration::from_secs(2);
+const SIZE: (f32, f32) = (984., 660.);
+const SMALLEST: (f32, f32) = (760., 520.);
+
+/// The icon next to the clock.
+pub trait StatusIcon {
+    fn update(&self, status: &str, can_restore: bool);
+}
+
+#[cfg(windows)]
+impl StatusIcon for crate::system::tray::Tray {
+    fn update(&self, status: &str, can_restore: bool) {
+        Self::update(self, status, can_restore);
+    }
+}
+
+pub type AddTray = Box<dyn FnMut() -> Result<Box<dyn StatusIcon>, AppError>>;
+
+/// What the program has ready before there is an interface.
+pub struct Start {
+    pub service: AppService,
+    pub runtime: tokio::runtime::Handle,
+    pub sender: mpsc::UnboundedSender<Command>,
+    pub commands: mpsc::UnboundedReceiver<Command>,
+    pub listener: Listener,
+    /// Whether to begin without a window.
+    pub minimised: bool,
+    /// Lets the first window come to the front on Wayland.
+    pub token: Option<String>,
+}
+
+/// Runs the interface until someone quits.
+pub fn run(start: Start) {
+    #[cfg(target_os = "linux")]
+    let application = gpui_platform::linux(gpui::WindowingModes::all());
+    #[cfg(not(target_os = "linux"))]
+    let application = gpui_platform::application();
+    application
+        .with_quit_mode(QuitMode::Explicit)
+        .with_windowing(WindowingRequest::Headless)
+        .run(move |cx: &mut App| {
+            let Start {
+                service,
+                runtime,
+                sender,
+                commands,
+                listener,
+                minimised,
+                token,
+            } = start;
+            let add_tray = service
+                .runs_in_background()
+                .then(|| system_tray(&sender))
+                .flatten();
+            if !minimised {
+                let _ = sender.unbounded_send(Command::Show(token));
+            }
+            let starts = sender.clone();
+            listener.listen(move |token| {
+                let _ = starts.unbounded_send(Command::Show(token));
+            });
+            let model =
+                cx.new(|cx| Model::new(service.clone(), runtime, sender, set_autostart, cx));
+            let mut windows = Windows::new(model, service, add_tray);
+            windows.frees_graphics = true;
+            cx.spawn(async move |cx| windows.run(commands, cx).await)
+                .detach();
+        });
+}
+
+#[cfg(windows)]
+fn set_autostart(enabled: bool) -> Result<(), AppError> {
+    crate::system::autostart::set(enabled)
+}
+
+#[cfg(not(windows))]
+fn set_autostart(_: bool) -> Result<(), AppError> {
+    Err(AppError::unsupported(
+        "autostart_unsupported",
+        "Stretched X only starts by itself with Windows.",
+    ))
+}
+
+#[cfg(windows)]
+fn system_tray(commands: &mpsc::UnboundedSender<Command>) -> Option<AddTray> {
+    use crate::system::tray::{Tray, TrayAction};
+
+    let commands = commands.clone();
+    Some(Box::new(move || {
+        let commands = commands.clone();
+        let tray = Tray::new(move |action| {
+            let _ = commands.unbounded_send(match action {
+                TrayAction::Show => Command::Show(None),
+                TrayAction::Restore => Command::Restore,
+                TrayAction::Quit => Command::Quit,
+            });
+        })?;
+        Ok(Box::new(tray))
+    }))
+}
+
+#[cfg(not(windows))]
+fn system_tray(_: &mpsc::UnboundedSender<Command>) -> Option<AddTray> {
+    None
+}
+
+pub struct Windows {
+    model: Entity<Model>,
+    service: AppService,
+    add_tray: Option<AddTray>,
+    /// Keeps what the icon next to the clock says up to date.
+    tray: Option<Subscription>,
+    window: Option<WindowHandle<Shell>>,
+    /// Where the window was and what it showed when it was closed.
+    left: Option<(WindowBounds, Page)>,
+    /// Tests have no graphics to give back.
+    frees_graphics: bool,
+}
+
+impl Windows {
+    /// `add_tray` is there where the app can go on without its window.
+    pub fn new(model: Entity<Model>, service: AppService, add_tray: Option<AddTray>) -> Self {
+        Self {
+            model,
+            service,
+            add_tray,
+            tray: None,
+            window: None,
+            left: None,
+            frees_graphics: false,
+        }
+    }
+
+    /// Does what it is told until someone quits.
+    pub async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>, cx: &mut AsyncApp) {
+        cx.update(|cx| {
+            shell::prepare(cx);
+            cx.set_app_identity(APP_ID, NAME);
+            let model = self.model.clone();
+            cx.on_system_notification_response(move |_, cx| {
+                model.read(cx).send(Command::Show(None));
+            });
+        });
+        let mut next_try = self.try_tray(cx);
+        loop {
+            let command = match &mut next_try {
+                Some(wait) => match select(commands.next(), wait).await {
+                    Either::Left((command, _)) => command,
+                    Either::Right(_) => {
+                        next_try = self.try_tray(cx);
+                        continue;
+                    }
+                },
+                None => commands.next().await,
+            };
+            let Some(command) = command else { return };
+            if self.obey(command, cx).await {
+                cx.update(|cx| cx.quit());
+                return;
+            }
+        }
+    }
+
+    /// Adds the icon next to the clock, or returns when to try again.
+    fn try_tray(&mut self, cx: &mut AsyncApp) -> Option<Task<()>> {
+        let icon: Rc<dyn StatusIcon> = match self.add_tray.as_mut()?() {
+            Ok(icon) => icon.into(),
+            Err(error) => {
+                tracing::warn!(code = error.code(), message = %error.message, "no tray icon yet");
+                return Some(cx.background_executor().timer(TRY_TRAY_AGAIN));
+            }
+        };
+        let say = move |model: &Model| {
+            let Some(status) = model.status() else { return };
+            let line = status_line(status, model.profiles(), model.running());
+            let text = line.map_or_else(|| NAME.to_owned(), |line| line.text);
+            icon.update(&text, restore_action(status).is_some());
+        };
+        cx.update(|cx| {
+            say(self.model.read(cx));
+            self.tray = Some(cx.observe(&self.model, move |model, cx| say(model.read(cx))));
+        });
+        None
+    }
+
+    /// Returns whether the app has ended.
+    async fn obey(&mut self, command: Command, cx: &mut AsyncApp) -> bool {
+        match command {
+            Command::Event(event) => {
+                log(&event);
+                cx.update(|cx| {
+                    self.notify(&event, cx);
+                    self.model.update(cx, |model, cx| model.handle(event, cx));
+                });
+                false
+            }
+            Command::Restore => {
+                cx.update(|cx| self.model.update(cx, Model::restore));
+                false
+            }
+            Command::Show(token) => self.show_or_quit(token, cx).await,
+            Command::CloseWindow if self.tray.is_some() && self.service.close_to_tray() => {
+                if let Err(error) = self.hide(cx).await {
+                    tracing::error!(%error, "could not give back what the window needed");
+                }
+                false
+            }
+            Command::CloseWindow | Command::Quit => {
+                let ended = cx.update(|cx| self.model.update(cx, Model::quit)).await;
+                ended.is_ok() || self.show_or_quit(None, cx).await
+            }
+        }
+    }
+
+    /// Without a window and without an icon next to the clock there is no way to use the app, so it
+    /// ends.
+    async fn show_or_quit(&mut self, token: Option<String>, cx: &mut AsyncApp) -> bool {
+        let Err(error) = self.show(token, cx).await else {
+            return false;
+        };
+        tracing::error!(%error, "could not open the window");
+        if self.tray.is_some() {
+            return false;
+        }
+        eprintln!("Stretched X could not open its window: {error}");
+        cx.update(|cx| self.model.update(cx, Model::quit))
+            .await
+            .is_ok()
+    }
+
+    async fn show(&mut self, token: Option<String>, cx: &mut AsyncApp) -> gpui::Result<()> {
+        if let Some(window) = self.window {
+            let active = window.update(cx, |_, window, _| window.is_window_active())?;
+            // Wayland lets only a new window come to the front.
+            if active || cfg!(not(target_os = "linux")) {
+                return window.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    cx.activate(true);
+                });
+            }
+            self.hide(cx).await?;
+        }
+        if self.frees_graphics && cx.update(|cx| cx.graphical_environment()).is_none() {
+            let request = WindowingRequest::Windowed(environment(token));
+            cx.update(|cx| cx.request_windowing(request)).await?;
+        }
+        let (bounds, page) = self.left.take().unwrap_or_else(|| {
+            let bounds = cx.update(|cx| Bounds::centered(None, with_edges(SIZE), cx));
+            (WindowBounds::Windowed(bounds), Page::default())
+        });
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            window_min_size: Some(with_edges(SMALLEST)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(NAME.into()),
+                appears_transparent: true,
+                ..TitlebarOptions::default()
+            }),
+            window_decorations: Some(WindowDecorations::Client),
+            window_background: if cfg!(target_os = "linux") {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+            app_id: Some(APP_ID.into()),
+            ..WindowOptions::default()
+        };
+        let model = self.model.clone();
+        let window = cx
+            .open_window(options, move |window, cx| {
+                // Reached by our own button on Windows, by Alt+F4 and by the taskbar.
+                let asked = model.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    asked.read(cx).send(Command::CloseWindow);
+                    false
+                });
+                cx.new(|cx| Shell::new(model, page, window, cx))
+            })
+            .await?;
+        self.window = Some(window);
+        window.update(cx, |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        })
+    }
+
+    async fn hide(&mut self, cx: &mut AsyncApp) -> gpui::Result<()> {
+        if let Some(window) = self.window.take() {
+            self.left = Some(window.update(cx, |shell, window, _| {
+                let left = (window.window_bounds(), shell.page());
+                window.remove_window();
+                left
+            })?);
+        }
+        if self.frees_graphics && cx.update(|cx| cx.graphical_environment()).is_some() {
+            cx.update(|cx| cx.request_windowing(WindowingRequest::Headless))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Tells what someone should know and cannot see in the window.
+    fn notify(&self, event: &AppEvent, cx: &mut App) {
+        // Elsewhere nothing happens while nobody is looking.
+        if !self.service.runs_in_background() {
+            return;
+        }
+        let looking = self
+            .window
+            .is_some_and(|window| window.is_active(cx) == Some(true));
+        if looking && *event != AppEvent::DesktopRecovered {
+            return;
+        }
+        let profile_id = match event {
+            AppEvent::Automation(event) => event.profile_id(),
+            _ => None,
+        };
+        let profiles = self.model.read(cx).profiles();
+        let game = profiles
+            .iter()
+            .find(|profile| Some(profile.id) == profile_id)
+            .map(|profile| profile.game.name.as_str());
+        if let Some(notice) = notice::for_event(event, game) {
+            cx.show_system_notification(SystemNotification {
+                // The same problem again replaces its earlier notification.
+                tag: notice.title.clone().into(),
+                title: notice.title.into(),
+                body: notice.body.into(),
+                actions: Vec::new(),
+            });
+        }
+    }
+}
+
+/// On Linux the window's own shadow is a part of it.
+fn with_edges((width, height): (f32, f32)) -> Size<Pixels> {
+    let edges = if cfg!(target_os = "linux") {
+        title_bar::SHADOW * 2.
+    } else {
+        px(0.)
+    };
+    size(px(width) + edges, px(height) + edges)
+}
+
+#[cfg(target_os = "linux")]
+fn environment(token: Option<String>) -> GraphicalEnvironment {
+    let mut environment = GraphicalEnvironment::detect();
+    environment.activation_token = token;
+    environment
+}
+
+#[cfg(not(target_os = "linux"))]
+fn environment(_: Option<String>) -> GraphicalEnvironment {
+    GraphicalEnvironment::detect()
+}
+
+fn log(event: &AppEvent) {
+    match event {
+        AppEvent::Automation(event) => tracing::info!(?event, "automation state changed"),
+        AppEvent::DesktopRecovered => {
+            tracing::info!("restored the desktop left by an unclean exit");
+        }
+        // The model writes down every error it hears of.
+        AppEvent::Critical(_) | AppEvent::Status(_) | AppEvent::TestCountdown { .. } => {}
+    }
+}

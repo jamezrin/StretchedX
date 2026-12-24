@@ -16,7 +16,7 @@ use crate::{
     error::{AppError, ErrorCategory},
     rules::new_game::{NewGame, new_game_profile},
     settings::AppSettings,
-    words::{desktop_not_restored, explain},
+    words::{RestoreAction, desktop_not_restored, explain, restore_action},
 };
 
 /// Enough for a report, without growing for as long as the computer runs.
@@ -27,7 +27,6 @@ const KEPT_PROBLEMS: usize = 20;
 pub enum Command {
     /// Carries what lets the window come to the front on Wayland.
     Show(Option<String>),
-    Hide,
     /// Someone closed the window, which hides it or quits.
     CloseWindow,
     Restore,
@@ -53,6 +52,8 @@ enum Origin {
     Watching,
     /// Putting the desktop back. The status says so for as long as it is true.
     Restoring,
+    /// Quitting, which needs the desktop back. Over once it is.
+    Quitting,
 }
 
 struct Problem {
@@ -551,20 +552,16 @@ impl Model {
         .detach();
     }
 
+    /// Puts the desktop back, or gives up on a saved one that cannot be read.
     pub fn restore(&mut self, cx: &mut Context<Self>) {
-        let service = self.service.clone();
-        let work = ask(
-            &self.runtime,
-            async move { service.restore_desktop().await },
-        );
-        self.then(cx, work, Self::restored);
-    }
-
-    /// Gives up on a saved desktop that cannot be read.
-    pub fn start_watching_again(&mut self, cx: &mut Context<Self>) {
+        let action = self.status.as_ref().and_then(restore_action);
         let service = self.service.clone();
         let work = ask(&self.runtime, async move {
-            service.forget_saved_desktop().await
+            if action == Some(RestoreAction::StartWatchingAgain) {
+                service.forget_saved_desktop().await
+            } else {
+                service.restore_desktop().await
+            }
         });
         self.then(cx, work, Self::restored);
     }
@@ -587,7 +584,7 @@ impl Model {
                     model.remember(error.clone());
                     model.problem = Some(Problem {
                         text: "Stretched X couldn’t put your desktop back, so it’s still open. Restore your desktop, then quit again.".into(),
-                        origin: Origin::Action,
+                        origin: Origin::Quitting,
                     });
                     cx.notify();
                 })
@@ -670,14 +667,24 @@ impl Model {
     }
 
     fn over(&mut self, origin: Origin) {
-        self.problem.take_if(|problem| problem.origin == origin);
+        self.problem.take_if(|problem| {
+            problem.origin == origin
+                || (problem.origin == Origin::Quitting && origin == Origin::Restoring)
+        });
     }
 
     fn report(&mut self, error: AppError, origin: Origin, cx: &mut Context<Self>) {
-        self.problem = Some(Problem {
-            text: explain(&error),
-            origin,
-        });
+        let cause_of_a_refused_quit = origin == Origin::Restoring
+            && self
+                .problem
+                .as_ref()
+                .is_some_and(|problem| problem.origin == Origin::Quitting);
+        if !cause_of_a_refused_quit {
+            self.problem = Some(Problem {
+                text: explain(&error),
+                origin,
+            });
+        }
         self.remember(error);
         cx.notify();
     }
@@ -687,6 +694,13 @@ impl Model {
         if self.problems.last() == Some(&error) {
             return;
         }
+        tracing::warn!(
+            category = ?error.category,
+            code = error.code(),
+            platform_code = error.platform_code,
+            message = %error.message,
+            "something went wrong"
+        );
         if self.problems.len() == KEPT_PROBLEMS {
             self.problems.remove(0);
         }

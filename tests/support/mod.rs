@@ -1,6 +1,8 @@
 //! A display that only remembers what it was asked to do, and what tests need around it.
 #![allow(dead_code, reason = "each test file uses a part of this")]
 
+pub mod screen;
+
 use std::{
     collections::BTreeSet,
     sync::{
@@ -236,8 +238,6 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
 pub struct TestApp {
     pub model: Entity<Model>,
     pub service: AppService,
-    /// What the model asked the window for.
-    pub commands: mpsc::UnboundedReceiver<Command>,
     pub programs: Arc<BusySource>,
     pub folder: TempDir,
     pub runtime: tokio::runtime::Runtime,
@@ -254,6 +254,31 @@ pub fn app_in(
     set_autostart: fn(bool) -> Result<(), AppError>,
     cx: &mut TestAppContext,
 ) -> TestApp {
+    let (app, mut commands) = start(folder, backend, profiles, set_autostart, cx);
+    // The window's loop, without a window.
+    let model = app.model.downgrade();
+    cx.spawn(async move |mut cx| {
+        while let Some(command) = commands.next().await {
+            if let Command::Event(event) = command
+                && model
+                    .update(&mut cx, |model, cx| model.handle(event, cx))
+                    .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+    app
+}
+
+fn start(
+    folder: TempDir,
+    backend: FakeBackend,
+    profiles: Vec<GameProfile>,
+    set_autostart: fn(bool) -> Result<(), AppError>,
+    cx: &mut TestAppContext,
+) -> (TestApp, mpsc::UnboundedReceiver<Command>) {
     cx.executor().allow_parking();
     let paths = AppPaths::in_directory(folder.path());
     ProfileStore::new(paths.profiles_path())
@@ -272,7 +297,7 @@ pub fn app_in(
         .enable_all()
         .build()
         .unwrap();
-    let (sender, mut receiver) = mpsc::unbounded();
+    let (sender, commands) = mpsc::unbounded();
     let service = runtime
         .block_on(AppService::new(
             paths,
@@ -290,39 +315,31 @@ pub fn app_in(
             cx,
         )
     });
-
-    // The window's loop, without a window.
-    let (asked, commands) = mpsc::unbounded();
-    let for_events = model.downgrade();
-    cx.spawn(async move |mut cx| {
-        while let Some(command) = receiver.next().await {
-            if let Command::Event(event) = command {
-                let handled = for_events.update(&mut cx, |model, cx| model.handle(event, cx));
-                if handled.is_err() {
-                    break;
-                }
-            } else if asked.unbounded_send(command).is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
-
-    TestApp {
+    let app = TestApp {
         model,
         service,
-        commands,
         programs: Arc::default(),
         folder,
         runtime,
-    }
+    };
+    (app, commands)
 }
 
 impl TestApp {
-    /// Waits for real work on the other threads.
     pub async fn until(&self, cx: &mut TestAppContext, what: impl Fn(&Model) -> bool) {
+        let model = self.model.clone();
+        self.wait(cx, |cx| model.read_with(cx, |model, _| what(model)))
+            .await;
+    }
+
+    /// Waits for real work on the other threads.
+    pub async fn wait(
+        &self,
+        cx: &mut TestAppContext,
+        mut what: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
         for _ in 0..5000 {
-            if self.model.read_with(cx, |model, _| what(model)) {
+            if what(cx) {
                 return;
             }
             let pause = self

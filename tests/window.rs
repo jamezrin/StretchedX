@@ -1,0 +1,343 @@
+//! What the window shows and does.
+
+mod support;
+
+use std::{sync::atomic::Ordering, time::Duration};
+
+use gpui::{Bounds, Pixels, SystemNotificationResponse, TestAppContext, px, size as area};
+use stretchedx_lib::{app::AppPaths, domain::GameProfile, ui::model::Command};
+use support::{
+    FakeBackend, profile,
+    screen::{Screen, View, open, open_in},
+};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+fn game(name: &str) -> GameProfile {
+    let mut profile = profile(Uuid::new_v4(), "game.exe");
+    profile.game.name = name.into();
+    profile
+}
+
+/// Opens the app with a game that is running.
+async fn open_playing(name: &str, cx: &mut TestAppContext) -> Screen {
+    let screen = open(FakeBackend::default(), vec![game(name)], cx).await;
+    screen.programs.start("game.exe");
+    screen.watch();
+    screen.until(cx, |model| !model.running().is_empty()).await;
+    screen
+}
+
+#[gpui::test]
+async fn restore_and_the_window_buttons_never_move(cx: &mut TestAppContext) {
+    const FIXED: [&str; 4] = ["restore", "minimise", "maximise", "close"];
+    let long = "Rust ".repeat(40);
+    let mut places: Vec<Vec<Bounds<Pixels>>> = Vec::new();
+
+    for name in ["Rust", &long, "モンスターハンターワイルズ"] {
+        let screen = open_playing(name, cx).await;
+        let mut found = Vec::new();
+        for width in [984., 760.] {
+            let mut window = screen.window(cx);
+            window.cx.simulate_resize(area(px(width), px(520.)));
+            assert_eq!(window.the("Status"), format!("{name} is running"));
+            let status = window.place("status-text").unwrap();
+            let restore = window.place("restore").unwrap();
+            assert!(status.right() <= restore.left(), "{status:?} {restore:?}");
+            found.extend(FIXED.map(|id| window.place(id).unwrap()));
+            assert_eq!(found.last().unwrap().right().max(px(width)), px(width));
+        }
+        places.push(found);
+        screen
+            .window(cx)
+            .cx
+            .update(|window, _| window.remove_window());
+    }
+
+    assert_eq!(places[0], places[1]);
+    assert_eq!(places[0], places[2]);
+}
+
+#[gpui::test]
+async fn restore_shows_only_when_there_is_something_to_restore(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut window = screen.window(cx);
+    assert_eq!(window.the("Status"), "Watching for 1 game");
+    assert!(!window.has("restore"));
+
+    screen.watch();
+    screen.programs.start("game.exe");
+    screen.see(cx, |window| window.has("restore")).await;
+
+    screen.programs.stop("game.exe");
+    let mut window = screen.see(cx, |window| !window.has("restore")).await;
+    assert_eq!(window.the("Status"), "Watching for 1 game");
+}
+
+#[gpui::test]
+async fn restore_puts_the_desktop_back(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    screen.model.update(cx, |model, cx| model.apply(cx));
+    let mut window = screen.see(cx, |window| window.has("restore")).await;
+
+    window.press("restore");
+
+    screen.see(cx, |window| !window.has("restore")).await;
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
+}
+
+#[gpui::test]
+async fn a_damaged_recovery_file_offers_to_start_watching_again(cx: &mut TestAppContext) {
+    let folder = TempDir::new().unwrap();
+    let recovery = AppPaths::in_directory(folder.path());
+    std::fs::write(recovery.recovery_path(), "{ damaged").unwrap();
+    let screen = open_in(folder, FakeBackend::default(), vec![game("Rust")], 0, cx).await;
+    let mut window = screen.window(cx);
+    assert_eq!(window.the("Status"), "Desktop not restored");
+    assert!(
+        window
+            .all("Button")
+            .contains(&"Start watching again".into())
+    );
+
+    window.press("restore");
+
+    let mut window = screen.see(cx, |window| !window.has("restore")).await;
+    assert_eq!(window.the("Status"), "Watching for 1 game");
+}
+
+#[gpui::test]
+async fn the_menu_opens_settings_and_quits(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut window = screen.window(cx);
+    assert_ne!(window.the("Heading"), "Settings");
+
+    window.press("app-menu");
+    assert_eq!(
+        window.all("MenuItem"),
+        ["Restore desktop", "Settings", "Quit"]
+    );
+    window.press("menu-settings");
+    assert_eq!(window.the("Heading"), "Settings");
+    assert!(window.all("MenuItem").is_empty());
+
+    window.press("app-menu");
+    window.press("menu-quit");
+    screen
+        .wait(cx, |_| screen.service.shutdown_complete())
+        .await;
+}
+
+#[gpui::test]
+async fn the_menu_works_with_the_keyboard(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut window = screen.window(cx);
+
+    window.keys("tab");
+    assert_eq!(window.focus(), "Stretched X");
+    // Nothing is there to restore, so the first item that can be chosen is Settings.
+    window.keys("enter down");
+    assert_eq!(window.focus(), "Settings");
+    window.keys("down");
+    assert_eq!(window.focus(), "Quit");
+    window.keys("down");
+    assert_eq!(window.focus(), "Settings");
+    window.keys("up");
+    assert_eq!(window.focus(), "Quit");
+
+    window.keys("escape");
+    assert!(window.all("MenuItem").is_empty());
+    assert_eq!(window.focus(), "Stretched X");
+
+    window.keys("enter down enter");
+    assert_eq!(window.the("Heading"), "Settings");
+}
+
+#[gpui::test]
+async fn a_click_beside_the_menu_closes_it(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut window = screen.window(cx);
+
+    window.press("app-menu");
+    window.press("status");
+    assert!(window.all("MenuItem").is_empty());
+    assert_eq!(window.focus(), "Stretched X");
+
+    window.press("app-menu");
+    window.press("app-menu");
+    assert!(window.all("MenuItem").is_empty());
+}
+
+#[gpui::test]
+async fn shortcuts_work_wherever_the_focus_is(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut window = screen.window(cx);
+
+    window.keys("ctrl-,");
+    assert_eq!(window.the("Heading"), "Settings");
+    window.keys("tab tab ctrl-q");
+    screen
+        .wait(cx, |_| screen.service.shutdown_complete())
+        .await;
+}
+
+#[gpui::test]
+async fn nothing_offers_to_pause(cx: &mut TestAppContext) {
+    let screen = open_playing("Rust", cx).await;
+    let mut window = screen.window(cx);
+    window.press("app-menu");
+
+    let texts: Vec<String> = window.nodes().into_iter().map(|node| node.text).collect();
+
+    assert!(texts.contains(&"Restore desktop".into()));
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.contains("Pause") || text.contains("Resume")),
+        "{texts:?}"
+    );
+}
+
+#[gpui::test]
+async fn hiding_and_showing_keeps_page_game_and_size(cx: &mut TestAppContext) {
+    let games = vec![game("Rust"), game("Counter-Strike 2")];
+    let second = games[1].id;
+    let screen = open(FakeBackend::default(), games, cx).await;
+    screen
+        .model
+        .update(cx, |model, cx| model.select(second, cx));
+    let mut window = screen.window(cx);
+    window.keys("ctrl-,");
+    window.cx.simulate_resize(area(px(810.), px(570.)));
+
+    window.cx.simulate_close();
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    screen.send(Command::Show(None), cx);
+
+    let mut window = screen.see(cx, |_| true).await;
+    assert_eq!(window.the("Heading"), "Settings");
+    let size = window.cx.update(|window, _| window.viewport_size());
+    assert_eq!(size, area(px(810.), px(570.)));
+    assert_eq!(
+        screen
+            .model
+            .read_with(cx, |model, _| model.selected().unwrap().id),
+        second
+    );
+}
+
+#[gpui::test]
+async fn closing_quits_without_a_tray_and_hides_with_one(cx: &mut TestAppContext) {
+    let folder = || TempDir::new().unwrap();
+    let backend = FakeBackend::default;
+    let never = open_in(folder(), backend(), vec![game("Rust")], usize::MAX, cx).await;
+    never.window(cx).cx.simulate_close();
+    never.wait(cx, |_| never.service.shutdown_complete()).await;
+    never
+        .window(cx)
+        .cx
+        .update(|window, _| window.remove_window());
+
+    // The first try fails, as it does while Windows is still starting.
+    let late = open_in(folder(), backend(), vec![game("Rust")], 1, cx).await;
+    assert_eq!(late.tray.borrow().0, "");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    assert_eq!(late.tray.borrow().0, "Watching for 1 game");
+    late.window(cx).cx.simulate_close();
+    late.wait(cx, |cx| cx.windows().is_empty()).await;
+    assert!(!late.service.shutdown_complete());
+}
+
+#[gpui::test]
+async fn closing_quits_when_the_setting_says_so(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    screen.model.update(cx, |model, cx| {
+        model.change_settings(|settings| settings.close_to_tray = false, cx);
+    });
+    screen.until(cx, |model| !model.saving()).await;
+
+    screen.window(cx).press("close");
+
+    screen
+        .wait(cx, |_| screen.service.shutdown_complete())
+        .await;
+}
+
+#[gpui::test]
+async fn a_refused_quit_opens_the_window_and_says_why(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.see(cx, |window| window.has("restore")).await;
+    screen.window(cx).cx.simulate_close();
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    backend.fail_restore();
+
+    screen.send(Command::Quit, cx);
+
+    let why = "Stretched X couldn’t put your desktop back, so it’s still open.";
+    let mut window = screen.see(cx, |window| window.says(why)).await;
+    window.press("dismiss-problem");
+    assert!(!window.says(why));
+}
+
+#[gpui::test]
+async fn the_tray_says_the_same_as_the_window(cx: &mut TestAppContext) {
+    let screen = open_playing("Rust", cx).await;
+    screen
+        .wait(cx, |_| {
+            *screen.tray.borrow() == ("Rust is running".into(), true)
+        })
+        .await;
+
+    // An edit is told too, although nothing happened to the screen.
+    screen.programs.stop("game.exe");
+    screen.until(cx, |model| model.running().is_empty()).await;
+    screen.model.update(cx, |model, cx| {
+        model.edit(
+            |game| game.automation_rules.apply_on_process_start = false,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(*screen.tray.borrow(), ("No games to watch".into(), false));
+}
+
+#[gpui::test]
+async fn a_failed_switch_notifies_only_when_nobody_is_looking(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    backend.fail_apply.store(true, Ordering::Release);
+    let screen = open(backend, vec![game("Rust")], cx).await;
+    screen.watch();
+    let failed = |window: &mut View| window.says("Stretched X couldn’t switch for Rust.");
+
+    screen.programs.start("game.exe");
+    let mut window = screen.see(cx, failed).await;
+    assert_eq!(cx.shown_system_notifications(), []);
+
+    // The window is still open, behind the game.
+    window.press("dismiss-problem");
+    window.cx.deactivate_window();
+    screen.programs.stop("game.exe");
+    let polls = screen.programs.polls.load(Ordering::Acquire);
+    screen
+        .wait(cx, |_| {
+            screen.programs.polls.load(Ordering::Acquire) > polls + 2
+        })
+        .await;
+    screen.programs.start("game.exe");
+    screen.see(cx, failed).await;
+    let shown = cx.shown_system_notifications();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].title, "Couldn't switch for Rust");
+
+    // Choosing the notification shows the window.
+    screen.window(cx).cx.simulate_close();
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: shown[0].tag.clone(),
+        action_id: None,
+    });
+    assert!(failed(&mut screen.see(cx, |_| true).await));
+}

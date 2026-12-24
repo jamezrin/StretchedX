@@ -9,6 +9,7 @@ use std::{
 
 use gpui::TestAppContext;
 use stretchedx_lib::{
+    app::AppEvent,
     domain::{ExecutableMatcher, GameProfile},
     error::AppError,
     rules::{new_game::NewGame, shapes::Shape},
@@ -290,6 +291,34 @@ async fn a_failed_quit_keeps_the_app_open_and_says_why(cx: &mut TestAppContext) 
         .update(cx, |model, cx| model.quit(cx))
         .await
         .unwrap();
+}
+
+#[gpui::test]
+async fn a_refused_quit_stays_explained_until_the_desktop_is_back(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| model.apply(cx));
+    app.until(cx, |model| !model.busy()).await;
+    backend.fail_restore();
+    let still_open = |model: &Model| {
+        model
+            .problem()
+            .is_some_and(|text| text.contains("it’s still open"))
+    };
+    let quit = app.model.update(cx, |model, cx| model.quit(cx));
+    assert!(quit.await.is_err());
+
+    // The reason can arrive after the answer.
+    app.model.update(cx, |model, cx| {
+        let reason = AppError::recovery("restore_failed", "status 5");
+        model.handle(AppEvent::Critical(reason), cx);
+        assert!(still_open(model));
+    });
+
+    backend.allow_restore();
+    app.model.update(cx, |model, cx| model.restore(cx));
+    app.until(cx, |model| !still_open(model)).await;
 }
 
 #[gpui::test]
