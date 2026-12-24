@@ -1,12 +1,15 @@
-use tauri::{AppHandle, State};
+use std::path::PathBuf;
+
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::{
-    app::{AppService, AppStatus, SteamGamePayload},
+    app::{AppService, AppStatus, FoundGames},
     domain::{Display, DisplaySettings, GameProfile},
     error::AppError,
+    programs::Program,
     settings::AppSettings,
 };
 
@@ -55,6 +58,14 @@ pub async fn restore_desktop(service: State<'_, AppService>) -> Result<(), AppEr
 }
 
 #[tauri::command]
+pub async fn set_automation_paused(
+    service: State<'_, AppService>,
+    paused: bool,
+) -> Result<(), AppError> {
+    service.set_automation_paused(paused).await
+}
+
+#[tauri::command]
 pub async fn test_profile(
     service: State<'_, AppService>,
     profile_id: Uuid,
@@ -73,10 +84,38 @@ pub async fn revert_test(service: State<'_, AppService>) -> Result<(), AppError>
 }
 
 #[tauri::command]
-pub async fn discover_steam(
-    service: State<'_, AppService>,
-) -> Result<Vec<SteamGamePayload>, AppError> {
-    service.discover_steam().await
+pub async fn find_games(service: State<'_, AppService>) -> Result<FoundGames, AppError> {
+    service.find_games().await
+}
+
+/// Lets the user pick a program's file. Returns `None` when they change their mind.
+#[tauri::command]
+pub async fn choose_program(
+    window: WebviewWindow,
+    start_folder: Option<PathBuf>,
+) -> Result<Option<Program>, AppError> {
+    #[cfg(windows)]
+    {
+        let picked = window
+            .hwnd()
+            .map(|owner| crate::programs::choose(owner, start_folder))
+            .map_err(|error| {
+                AppError::backend(
+                    "program_picker_failed",
+                    format!("Could not open the file picker: {error}"),
+                    None,
+                )
+            })?;
+        picked.await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, start_folder);
+        Err(AppError::unsupported(
+            "unsupported_program_picker",
+            "Choosing a program is only available on Windows.",
+        ))
+    }
 }
 
 #[tauri::command]

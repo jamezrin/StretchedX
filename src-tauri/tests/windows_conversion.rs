@@ -3,10 +3,20 @@ use std::collections::HashSet;
 use gameresx_lib::backend::windows::conversion::{
     AdapterLuid, ConversionError, DesktopImageMode, ModeCandidate, ModeRecord, ModeRecordKind,
     PathRecord, Point, Rational, Rect, RestorePreparation, Size, SourceMode, TargetKey, TargetMode,
-    TargetRecord, WindowsDisplaySnapshot, applied_topology_matches, apply_mode_to_target,
-    millihertz, mode_refresh_matches, native_scaling_sizes_valid, preferred_rollback_platform_code,
-    prepare_restore, select_mode, stable_target_id, unrelated_paths_preserved,
+    TargetRecord, WindowsDisplaySnapshot, applied_topology_difference, apply_mode_to_target,
+    describe_topology, millihertz, mode_refresh_matches, native_scaling_sizes_valid,
+    preferred_rollback_platform_code, prepare_restore, refused_switch, scaling_for_sizes,
+    select_mode, stable_target_id, unrelated_paths_preserved, with_exact_refresh,
 };
+
+fn applied_topology_matches(
+    expected: &WindowsDisplaySnapshot,
+    actual: &WindowsDisplaySnapshot,
+    stable_id: &str,
+    output: ModeCandidate,
+) -> bool {
+    applied_topology_difference(expected, actual, stable_id, output).is_none()
+}
 
 fn adapter(low_part: u32) -> AdapterLuid {
     AdapterLuid {
@@ -54,18 +64,20 @@ fn source_mode(
     }
 }
 
+/// A complete signal, as Windows reports it, with the blanking of a real 2560x1440 monitor.
 fn target_mode(adapter_id: AdapterLuid, target_id: u32, width: u32, height: u32) -> ModeRecord {
+    let total = Size::new(width + 160, height + 179);
     ModeRecord {
         adapter_id,
         id: target_id,
         kind: ModeRecordKind::Target(TargetMode {
-            pixel_rate: 0,
-            horizontal_sync_frequency: Rational::new(0, 0),
+            pixel_rate: u64::from(total.width) * u64::from(total.height) * 60_000 / 1_001,
+            horizontal_sync_frequency: Rational::new(60_000 * total.height, 1_001),
             vertical_sync_frequency: Rational::new(60_000, 1_001),
             active_size: Size::new(width, height),
-            total_size: Size::new(0, 0),
-            video_standard: 0,
-            scan_line_ordering: 0,
+            total_size: total,
+            video_standard: 255,
+            scan_line_ordering: 1,
         }),
     }
 }
@@ -273,6 +285,25 @@ fn rollback_platform_status_takes_precedence_over_the_apply_status() {
 }
 
 #[test]
+fn a_monitor_turned_to_portrait_is_refused_without_affecting_its_neighbour() {
+    const ROTATE_90: u32 = 2;
+    const ROTATE_180: u32 = 3;
+    const ROTATE_270: u32 = 4;
+    let apply = |rotation: u32, target: usize| {
+        let mut snapshot = topology();
+        snapshot.paths[0].rotation = rotation;
+        let target_id = snapshot.targets[target].stable_id.clone();
+        let mode = ModeCandidate::new(1_920, 1_080, Rational::new(60, 1));
+        apply_mode_to_target(&snapshot, &target_id, mode.size, mode).map(|_| ())
+    };
+
+    assert_eq!(apply(ROTATE_90, 0), Err(ConversionError::PortraitTarget));
+    assert_eq!(apply(ROTATE_270, 0), Err(ConversionError::PortraitTarget));
+    assert_eq!(apply(ROTATE_180, 0), Ok(()));
+    assert_eq!(apply(ROTATE_90, 1), Ok(()));
+}
+
+#[test]
 fn applying_a_mode_preserves_every_unrelated_path_and_mode() {
     let snapshot = topology();
     let unrelated_path = snapshot.paths[1].clone();
@@ -308,13 +339,13 @@ fn applying_a_mode_preserves_every_unrelated_path_and_mode() {
     assert_eq!(
         changed.modes[2].kind,
         ModeRecordKind::Target(TargetMode {
-            pixel_rate: 0,
-            horizontal_sync_frequency: Rational::new(0, 0),
+            pixel_rate: 1_056_883_200,
+            horizontal_sync_frequency: Rational::new(388_560, 1),
             vertical_sync_frequency: Rational::new(240, 1),
             active_size: Size::new(2_560, 1_440),
-            total_size: Size::new(0, 0),
-            video_standard: 0,
-            scan_line_ordering: 0,
+            total_size: Size::new(2_720, 1_619),
+            video_standard: 255,
+            scan_line_ordering: 1,
         })
     );
     let identities = changed
@@ -640,33 +671,6 @@ fn applied_topology_verification_allows_only_the_selected_mode_intent() {
     ));
 
     let mut wrong = normalized_by_windows.clone();
-    wrong.paths[0].source_status_flags ^= 1;
-    assert!(!applied_topology_matches(
-        &expected,
-        &wrong,
-        &selected_id,
-        selected_output,
-    ));
-
-    let mut wrong = normalized_by_windows.clone();
-    wrong.paths[0].flags ^= 0x10;
-    assert!(!applied_topology_matches(
-        &expected,
-        &wrong,
-        &selected_id,
-        selected_output,
-    ));
-
-    let mut wrong = normalized_by_windows.clone();
-    wrong.paths[0].scaling ^= 1;
-    assert!(!applied_topology_matches(
-        &expected,
-        &wrong,
-        &selected_id,
-        selected_output,
-    ));
-
-    let mut wrong = normalized_by_windows.clone();
     let ModeRecordKind::Source(selected_source) = &mut wrong.modes[0].kind else {
         unreachable!();
     };
@@ -694,13 +698,269 @@ fn applied_topology_verification_allows_only_the_selected_mode_intent() {
     let ModeRecordKind::Source(unrelated_source) = &mut wrong.modes[1].kind else {
         unreachable!();
     };
-    unrelated_source.position.x -= 1;
+    unrelated_source.width -= 1;
     assert!(!applied_topology_matches(
         &expected,
         &wrong,
         &selected_id,
         selected_output,
     ));
+}
+
+// Windows refuses a signal with fields left empty (status 87), so what is already on the wire has
+// to be sent back as it is.
+#[test]
+fn a_smaller_game_picture_keeps_the_monitors_own_signal() {
+    let snapshot = topology();
+    let selected_id = snapshot.targets[0].stable_id.clone();
+
+    let changed = apply_mode_to_target(
+        &snapshot,
+        &selected_id,
+        Size::new(1_920, 1_440),
+        ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001)),
+    )
+    .unwrap();
+
+    assert_eq!(changed.modes[2], snapshot.modes[2]);
+    assert_eq!(
+        changed.paths[0].refresh_rate,
+        snapshot.paths[0].refresh_rate
+    );
+    assert_eq!(changed.paths[0].scan_line_ordering, 1);
+}
+
+#[test]
+fn a_new_refresh_rate_is_sent_as_a_complete_signal() {
+    let snapshot = topology();
+    let selected_id = snapshot.targets[0].stable_id.clone();
+    let rate = Rational::new(119_998, 1_000);
+
+    let changed = apply_mode_to_target(
+        &snapshot,
+        &selected_id,
+        Size::new(2_560, 1_440),
+        ModeCandidate::new(2_560, 1_440, rate),
+    )
+    .unwrap();
+
+    assert_eq!(
+        changed.modes[2].kind,
+        ModeRecordKind::Target(TargetMode {
+            pixel_rate: 528_432_792,
+            horizontal_sync_frequency: Rational::new(194_276_762, 1_000),
+            vertical_sync_frequency: rate,
+            active_size: Size::new(2_560, 1_440),
+            total_size: Size::new(2_720, 1_619),
+            video_standard: 255,
+            scan_line_ordering: 1,
+        })
+    );
+    assert_eq!(changed.paths[0].refresh_rate, rate);
+    assert_eq!(changed.paths[0].scan_line_ordering, 1);
+}
+
+// Windows does not allow gaps between monitors, so it moves the others when one gets narrower.
+#[test]
+fn a_neighbour_moved_to_close_the_gap_is_not_a_failed_switch() {
+    let original = topology();
+    let selected_id = original.targets[0].stable_id.clone();
+    let output = ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001));
+    let expected =
+        apply_mode_to_target(&original, &selected_id, Size::new(1_920, 1_440), output).unwrap();
+
+    let mut actual = expected.clone();
+    let ModeRecordKind::Source(neighbour) = &mut actual.modes[1].kind else {
+        unreachable!();
+    };
+    neighbour.position.x = 1_920;
+
+    assert_eq!(
+        applied_topology_difference(&expected, &actual, &selected_id, output),
+        None
+    );
+}
+
+// Windows treats scaling as a wish, and a driver may report another value than the one requested.
+// Status bits are bookkeeping. Neither is worth undoing a switch that did what was asked.
+#[test]
+fn only_a_visible_difference_undoes_a_switch() {
+    let original = topology();
+    let selected_id = original.targets[0].stable_id.clone();
+    let output = ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001));
+    let expected =
+        apply_mode_to_target(&original, &selected_id, Size::new(1_920, 1_440), output).unwrap();
+
+    let mut actual = expected.clone();
+    for path in &mut actual.paths {
+        path.scaling = 128;
+        path.flags |= 0x14;
+        path.source_status_flags = 0;
+        path.target_status_flags = 0;
+    }
+
+    assert_eq!(
+        applied_topology_difference(&expected, &actual, &selected_id, output),
+        None
+    );
+}
+
+#[test]
+fn a_monitor_that_was_switched_off_is_a_failure() {
+    let original = topology();
+    let selected_id = original.targets[0].stable_id.clone();
+    let output = ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001));
+    let expected =
+        apply_mode_to_target(&original, &selected_id, Size::new(1_920, 1_440), output).unwrap();
+
+    let mut actual = expected.clone();
+    actual.paths[1].flags &= !1;
+
+    assert_eq!(
+        applied_topology_difference(&expected, &actual, &selected_id, output),
+        Some("the active monitors")
+    );
+}
+
+#[test]
+fn the_log_describes_what_every_monitor_shows() {
+    let mut snapshot = topology();
+    snapshot.paths[0].scaling = 3;
+
+    assert_eq!(
+        describe_topology(&snapshot),
+        "\\\\.\\DISPLAY1 2560x1440 at 0,0 on 2560x1440 60000/1001 Hz scaling=3 rotation=1 flags=0x1 status=1/2; \
+         \\\\.\\DISPLAY2 1920x1080 at 2560,0 on 1920x1080 60000/1001 Hz scaling=2 rotation=1 flags=0x1 status=1/2"
+    );
+}
+
+#[test]
+fn a_switch_that_changes_the_main_monitor_is_a_failure() {
+    let original = topology();
+    let selected_id = original.targets[0].stable_id.clone();
+    let output = ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001));
+    let expected =
+        apply_mode_to_target(&original, &selected_id, Size::new(1_920, 1_440), output).unwrap();
+
+    let mut actual = expected.clone();
+    for (index, x) in [(0, -1_920), (1, 0)] {
+        let ModeRecordKind::Source(source) = &mut actual.modes[index].kind else {
+            unreachable!();
+        };
+        source.position.x = x;
+    }
+
+    assert_eq!(
+        applied_topology_difference(&expected, &actual, &selected_id, output),
+        Some("which monitor is the main one")
+    );
+}
+
+#[test]
+fn a_failed_switch_says_what_windows_did_differently() {
+    let original = topology();
+    let selected_id = original.targets[0].stable_id.clone();
+    let output = ModeCandidate::new(2_560, 1_440, Rational::new(60_000, 1_001));
+    let expected =
+        apply_mode_to_target(&original, &selected_id, Size::new(1_920, 1_440), output).unwrap();
+    let difference = |actual| applied_topology_difference(&expected, &actual, &selected_id, output);
+
+    let mut other_size = expected.clone();
+    let ModeRecordKind::Source(source) = &mut other_size.modes[0].kind else {
+        unreachable!();
+    };
+    source.width = 2_560;
+    assert_eq!(difference(other_size), Some("the game resolution"));
+
+    let mut other_signal = expected.clone();
+    let ModeRecordKind::Target(signal) = &mut other_signal.modes[2].kind else {
+        unreachable!();
+    };
+    signal.active_size = Size::new(1_920, 1_440);
+    assert_eq!(
+        difference(other_signal),
+        Some("the output resolution or refresh rate")
+    );
+
+    let mut other_neighbour = expected.clone();
+    other_neighbour.paths[1].rotation = 2;
+    assert_eq!(difference(other_neighbour), Some("another monitor"));
+
+    let mut monitor_gone = expected.clone();
+    monitor_gone.paths.pop();
+    assert_eq!(difference(monitor_gone), Some("the active monitors"));
+}
+
+// Windows drops the scaling by itself when there is nothing to scale.
+#[test]
+fn equal_sizes_ask_for_no_scaling() {
+    let (stretch, identity) = (3, 1);
+    let native = Size::new(2_560, 1_440);
+
+    assert_eq!(scaling_for_sizes(stretch, native, native), identity);
+    assert_eq!(
+        scaling_for_sizes(stretch, Size::new(1_920, 1_440), native),
+        stretch
+    );
+}
+
+// The mode list says 59, 60 and 120; the monitor runs at 59.951 and 119.998, and Windows only
+// accepts those.
+#[test]
+fn listed_refresh_rates_become_the_monitors_exact_ones() {
+    let exact = [
+        ModeCandidate::new(2_560, 1_440, Rational::new(59_951, 1_000)),
+        ModeCandidate::new(2_560, 1_440, Rational::new(119_998, 1_000)),
+        ModeCandidate::new(1_920, 1_080, Rational::new(59_940, 1_000)),
+        ModeCandidate::new(1_920, 1_080, Rational::new(60, 1)),
+    ];
+    let resolve = |width, height, listed, requested| {
+        with_exact_refresh(
+            ModeCandidate::nominal(width, height, listed),
+            requested,
+            &exact,
+        )
+    };
+
+    assert_eq!(resolve(2_560, 1_440, 120, None), exact[1]);
+    assert_eq!(resolve(2_560, 1_440, 60, None), exact[0]);
+    assert_eq!(resolve(2_560, 1_440, 59, None), exact[0]);
+    assert_eq!(resolve(1_920, 1_080, 60, None), exact[3]);
+    assert_eq!(resolve(1_920, 1_080, 59, None), exact[2]);
+    assert_eq!(resolve(1_920, 1_080, 60, Some(59_940)), exact[2]);
+}
+
+#[test]
+fn a_rate_without_an_exact_match_is_left_alone() {
+    let exact = [ModeCandidate::new(
+        2_560,
+        1_440,
+        Rational::new(119_998, 1_000),
+    )];
+    let listed = ModeCandidate::nominal(2_560, 1_440, 144);
+    let already_exact = ModeCandidate::new(2_560, 1_440, Rational::new(120_500, 1_000));
+
+    assert_eq!(with_exact_refresh(listed, None, &exact), listed);
+    assert_eq!(
+        with_exact_refresh(already_exact, None, &exact),
+        already_exact
+    );
+}
+
+#[test]
+fn a_refused_switch_names_the_settings_and_says_nothing_changed() {
+    let error = refused_switch(
+        Size::new(1_280, 1_024),
+        ModeCandidate::new(2_560, 1_440, Rational::new(119_998, 1_000)),
+        1610,
+    );
+
+    assert_eq!(error.code(), "windows_refused_display_mode");
+    assert_eq!(
+        error.message,
+        "Windows does not accept a 1280 × 1024 game on a 2560 × 1440 signal at 120 Hz for this monitor. The screen was not changed."
+    );
+    assert_eq!(error.platform_code, Some(1610));
 }
 
 #[test]

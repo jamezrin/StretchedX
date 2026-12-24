@@ -33,12 +33,18 @@ use uuid::Uuid;
 #[derive(Clone, Default)]
 struct FakeBackend {
     calls: Arc<Mutex<Vec<String>>>,
+    fail_apply: Arc<AtomicBool>,
     fail_restore: Arc<AtomicBool>,
+    capabilities: Option<BackendCapabilities>,
 }
 
 impl FakeBackend {
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls().iter().filter(|made| *made == call).count()
     }
 
     fn fail_restore(&self) {
@@ -53,13 +59,17 @@ impl FakeBackend {
 #[async_trait]
 impl DisplayBackend for FakeBackend {
     async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
-        Ok(BackendCapabilities::all())
+        Ok(self
+            .capabilities
+            .clone()
+            .unwrap_or_else(BackendCapabilities::all))
     }
 
     async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
         Ok(vec![Display {
             id: "display-1".into(),
             name: "Test Display".into(),
+            native_resolution: Resolution::new(2560, 1440)?,
             current_mode: DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?,
             available_modes: vec![DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?],
             primary: true,
@@ -76,6 +86,13 @@ impl DisplayBackend for FakeBackend {
             .lock()
             .unwrap()
             .push(format!("apply:{}", profile.id));
+        if self.fail_apply.load(Ordering::Acquire) {
+            return Err(AppError::backend(
+                "fake_apply_failed",
+                "The fake apply failed.",
+                None,
+            ));
+        }
         Ok(())
     }
 
@@ -121,6 +138,44 @@ impl ProcessSource for CountingSource {
     async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
         self.0.fetch_add(1, Ordering::AcqRel);
         Ok(ProcessSnapshot::empty())
+    }
+}
+
+/// A busy machine: unrelated processes start and stop on every single poll.
+#[derive(Default)]
+struct BusySource {
+    running: Mutex<BTreeSet<&'static str>>,
+    polls: AtomicUsize,
+}
+
+impl BusySource {
+    fn start(&self, executable: &'static str) {
+        self.running.lock().unwrap().insert(executable);
+    }
+
+    fn stop(&self, executable: &'static str) {
+        self.running.lock().unwrap().remove(executable);
+    }
+}
+
+#[async_trait]
+impl ProcessSource for BusySource {
+    async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
+        let poll = self.polls.fetch_add(1, Ordering::AcqRel) as u32;
+        let mut processes = vec![ProcessInfo::new(10_000 + poll, "unrelated.exe")];
+        for (index, executable) in self.running.lock().unwrap().iter().enumerate() {
+            processes.push(ProcessInfo::new(index as u32 + 1, *executable));
+        }
+        Ok(ProcessSnapshot::new(processes))
+    }
+}
+
+async fn let_watcher_poll(times: usize) {
+    for _ in 0..times {
+        tokio::time::advance(Duration::from_millis(500)).await;
+        for _ in 0..10 {
+            yield_now().await;
+        }
     }
 }
 
@@ -462,11 +517,11 @@ async fn profile_mutation_is_rejected_during_an_active_lifecycle_then_rebuilds_a
             .await
             .unwrap_err()
             .code(),
-        "display_change_active"
+        "profile_in_use"
     );
     assert_eq!(
         active.delete_profile(id).await.unwrap_err().code(),
-        "display_change_active"
+        "profile_in_use"
     );
     active.restore_desktop().await.unwrap();
     active.save_profile(renamed.clone()).await.unwrap();
@@ -890,6 +945,221 @@ async fn process_watcher_drives_the_automation_engine_and_stops_cleanly() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn automation_applies_and_restores_while_unrelated_processes_churn() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    let source = Arc::new(BusySource::default());
+    service.start_automation(source.clone()).await.unwrap();
+
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id])
+    );
+
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    assert_eq!(backend.count("restore:Desktop before GameResX"), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn saving_a_corrected_profile_retries_it_while_its_game_is_still_running() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    let mut saved = profile(id, "game.exe");
+    service.save_profile(saved.clone()).await.unwrap();
+    let source = Arc::new(BusySource::default());
+    source.start("game.exe");
+    backend.fail_apply.store(true, Ordering::Release);
+    service.start_automation(source).await.unwrap();
+    let_watcher_poll(6).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+
+    backend.fail_apply.store(false, Ordering::Release);
+    saved.display_settings.refresh_rate_millihertz = None;
+    service.save_profile(saved).await.unwrap();
+    let_watcher_poll(4).await;
+
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id])
+    );
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resuming_after_a_manual_restore_applies_to_a_game_that_is_still_running() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    let source = Arc::new(BusySource::default());
+    source.start("game.exe");
+    service.start_automation(source).await.unwrap();
+    let_watcher_poll(4).await;
+
+    service.restore_desktop().await.unwrap();
+    let_watcher_poll(4).await;
+    assert!(service.get_status().await.automation_paused);
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+
+    service.set_automation_paused(false).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id])
+    );
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_during_a_game_can_be_undone_and_the_desktop_is_still_restored() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    let source = Arc::new(BusySource::default());
+    source.start("game.exe");
+    service.start_automation(source.clone()).await.unwrap();
+    let_watcher_poll(4).await;
+
+    service.set_automation_paused(true).await.unwrap();
+    assert!(service.get_status().await.can_resume_automation);
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count("restore:Desktop before GameResX"), 0);
+
+    service.set_automation_paused(false).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count("restore:Desktop before GameResX"), 1);
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn other_profiles_stay_editable_while_a_game_is_running() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let playing = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let unwanted = Uuid::new_v4();
+    let mut other_profile = profile(other, "wrong-name.exe");
+    for saved in [
+        profile(playing, "game.exe"),
+        other_profile.clone(),
+        profile(unwanted, "unwanted.exe"),
+    ] {
+        service.save_profile(saved).await.unwrap();
+    }
+    let source = Arc::new(BusySource::default());
+    source.start("game.exe");
+    service.start_automation(source.clone()).await.unwrap();
+    let_watcher_poll(4).await;
+
+    assert_eq!(
+        service
+            .save_profile(profile(playing, "renamed.exe"))
+            .await
+            .unwrap_err()
+            .code(),
+        "profile_in_use"
+    );
+    assert_eq!(
+        service.delete_profile(playing).await.unwrap_err().code(),
+        "profile_in_use"
+    );
+    other_profile.game.executable_matchers[0].executable_name = "other.exe".into();
+    service.save_profile(other_profile).await.unwrap();
+    service.delete_profile(unwanted).await.unwrap();
+
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{playing}")), 1);
+    source.start("other.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([playing, other])
+    );
+
+    source.stop("other.exe");
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    assert_eq!(backend.count("restore:Desktop before GameResX"), 2);
+    service.shutdown().await.unwrap();
+}
+
+async fn service_with_pending_recovery(
+    temp: &TempDir,
+    backend: FakeBackend,
+    events: Arc<RecordingEvents>,
+) -> AppService {
+    RecoveryJournal::new(AppPaths::in_directory(temp.path()).recovery_path())
+        .write(&snapshot("Before the crash"))
+        .unwrap();
+    service(temp, backend, events).await
+}
+
+#[tokio::test]
+async fn a_desktop_left_changed_by_a_crash_is_restored_at_startup() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let events = Arc::new(RecordingEvents::default());
+    let service = service_with_pending_recovery(&temp, backend.clone(), events.clone()).await;
+
+    service.recover_at_startup().await;
+
+    assert_eq!(backend.calls(), vec!["restore:Before the crash"]);
+    let status = service.get_status().await;
+    assert_eq!(status.recovery, RecoveryState::None);
+    assert!(!status.automation_paused);
+    assert!(events.events().contains(&AppEvent::DesktopRecovered));
+}
+
+#[tokio::test]
+async fn a_failed_startup_recovery_stays_pending_and_is_reported() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    backend.fail_restore();
+    let events = Arc::new(RecordingEvents::default());
+    let service = service_with_pending_recovery(&temp, backend, events.clone()).await;
+
+    service.recover_at_startup().await;
+
+    let status = service.get_status().await;
+    assert!(matches!(status.recovery, RecoveryState::Pending { .. }));
+    assert!(status.automation_paused);
+    assert!(!events.events().contains(&AppEvent::DesktopRecovered));
+    assert!(events.events().iter().any(
+        |event| matches!(event, AppEvent::Critical(error) if error.code() == "fake_restore_failed")
+    ));
+}
+
+#[tokio::test]
+async fn a_clean_startup_does_not_touch_the_display() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let events = Arc::new(RecordingEvents::default());
+    let service = service(&temp, backend.clone(), events.clone()).await;
+
+    service.recover_at_startup().await;
+
+    assert!(backend.calls().is_empty());
+    assert!(!events.events().contains(&AppEvent::DesktopRecovered));
+}
+
+#[tokio::test(start_paused = true)]
 async fn resume_is_refused_after_the_engine_enters_its_internal_critical_pause() {
     let temp = TempDir::new().unwrap();
     let paths = AppPaths::in_directory(temp.path());
@@ -946,6 +1216,31 @@ async fn resume_is_refused_after_the_engine_enters_its_internal_critical_pause()
     );
     backend.allow_restore();
     service.restore_desktop().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_the_window_only_hides_it_when_there_is_background_work() {
+    let temp = TempDir::new().unwrap();
+    let switching = service(&temp, FakeBackend::default(), Arc::default()).await;
+    assert!(switching.runs_in_background());
+    assert!(switching.close_to_tray());
+
+    let temp = TempDir::new().unwrap();
+    let mut launch_only = BackendCapabilities::all();
+    launch_only.physical_switching = false;
+    launch_only.snapshot_restoration = false;
+    let gamescope = service(
+        &temp,
+        FakeBackend {
+            capabilities: Some(launch_only),
+            ..FakeBackend::default()
+        },
+        Arc::default(),
+    )
+    .await;
+    assert!(gamescope.get_settings().await.close_to_tray);
+    assert!(!gamescope.runs_in_background());
+    assert!(!gamescope.close_to_tray());
 }
 
 #[tokio::test]

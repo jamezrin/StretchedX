@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -24,6 +24,7 @@ use crate::{
     error::AppError,
     integrations::steam::{SteamDiscovery, SteamGame},
     process::{ProcessSource, ProcessWatcher},
+    programs::{self, Program},
     settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
@@ -169,6 +170,8 @@ pub enum AppEvent {
     Automation(AutomationEventPayload),
     TestCountdown(TestCountdownPayload),
     Critical(AppError),
+    /// A display change left behind by an unclean exit was undone while starting.
+    DesktopRecovered,
 }
 
 pub trait EventSink: Send + Sync {
@@ -198,6 +201,38 @@ impl From<SteamGame> for SteamGamePayload {
             name: game.name,
             install_dir: game.install_dir,
             manifest_path: game.manifest_path,
+        }
+    }
+}
+
+/// The games that can be added, and what went wrong while looking for them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundGames {
+    pub running: Vec<Program>,
+    pub steam: Vec<SteamGamePayload>,
+    pub errors: Vec<AppError>,
+}
+
+impl FoundGames {
+    /// Keeps whatever was found when one of the sources fails.
+    pub fn from_sources(
+        steam: Result<Vec<SteamGame>, AppError>,
+        running: impl FnOnce(&[SteamGame]) -> Result<Vec<Program>, AppError>,
+    ) -> Self {
+        let mut errors = Vec::new();
+        let steam = steam.unwrap_or_else(|error| {
+            errors.push(error);
+            Vec::new()
+        });
+        let running = running(&steam).unwrap_or_else(|error| {
+            errors.push(error);
+            Vec::new()
+        });
+        Self {
+            running,
+            steam: steam.into_iter().map(SteamGamePayload::from).collect(),
+            errors,
         }
     }
 }
@@ -282,6 +317,8 @@ struct AppServiceInner {
     status: RwLock<RuntimeStatus>,
     active_change: Mutex<Option<ActiveChange>>,
     engine: Mutex<Option<AutomationEngine<SharedBackend>>>,
+    /// Bumped whenever profiles or the engine change, so the watcher re-reports running games.
+    automation_epoch: AtomicU64,
     automation_task: Mutex<Option<AutomationTask>>,
     test_task: Mutex<Option<JoinHandle<()>>>,
     close_to_tray: AtomicBool,
@@ -445,6 +482,7 @@ impl AppService {
                 }),
                 active_change: Mutex::new(None),
                 engine: Mutex::new(Some(engine)),
+                automation_epoch: AtomicU64::new(0),
                 automation_task: Mutex::new(None),
                 test_task: Mutex::new(None),
                 close_to_tray: AtomicBool::new(close_to_tray),
@@ -468,21 +506,7 @@ impl AppService {
 
     pub async fn get_status(&self) -> AppStatus {
         let status = self.inner.status.read().await;
-        let engine_healthy = self
-            .inner
-            .engine
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|engine| !engine.is_paused());
-        let journal_clear = RecoveryJournal::new(self.inner.paths.recovery_path())
-            .load()
-            .is_ok_and(|snapshot| snapshot.is_none());
-        let can_resume_automation = matches!(status.recovery, RecoveryState::None)
-            && status.active_profile_ids.is_empty()
-            && journal_clear
-            && engine_healthy
-            && !self.inner.shutting_down.load(Ordering::Acquire);
+        let can_resume_automation = self.can_resume_automation(&status).await;
         AppStatus {
             backend: self.inner.descriptor.clone(),
             capabilities: self.inner.capabilities.clone(),
@@ -496,6 +520,24 @@ impl AppService {
         }
     }
 
+    /// Automation may resume when it still owns the active display change, or when there is none.
+    async fn can_resume_automation(&self, status: &RuntimeStatus) -> bool {
+        if self.inner.shutting_down.load(Ordering::Acquire)
+            || self.inner.active_change.lock().await.is_some()
+        {
+            return false;
+        }
+        let engine_owns_change = match self.inner.engine.lock().await.as_ref() {
+            Some(engine) if !engine.is_paused() => !engine.active_layers().is_empty(),
+            _ => return false,
+        };
+        engine_owns_change
+            || (matches!(status.recovery, RecoveryState::None)
+                && RecoveryJournal::new(self.inner.paths.recovery_path())
+                    .load()
+                    .is_ok_and(|snapshot| snapshot.is_none()))
+    }
+
     pub async fn list_profiles(&self) -> Result<Vec<GameProfile>, AppError> {
         Ok(ProfileStore::new(self.inner.paths.profiles_path())
             .load()?
@@ -507,7 +549,7 @@ impl AppService {
         profile.validate(&self.inner.capabilities)?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
-        self.ensure_display_idle().await?;
+        self.ensure_profile_not_in_use(profile.id).await?;
         let _gate = self.inner.profile_gate.lock().await;
         let store = ProfileStore::new(self.inner.paths.profiles_path());
         let mut config = store.load()?;
@@ -522,21 +564,21 @@ impl AppService {
         }
         store.save(&config)?;
         drop(_gate);
-        self.refresh_engine_if_idle().await
+        self.refresh_engine_profiles().await
     }
 
     pub async fn delete_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
         self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
-        self.ensure_display_idle().await?;
+        self.ensure_profile_not_in_use(profile_id).await?;
         let _gate = self.inner.profile_gate.lock().await;
         let store = ProfileStore::new(self.inner.paths.profiles_path());
         let mut config = store.load()?;
         config.profiles.retain(|profile| profile.id != profile_id);
         store.save(&config)?;
         drop(_gate);
-        self.refresh_engine_if_idle().await
+        self.refresh_engine_profiles().await
     }
 
     pub async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
@@ -858,6 +900,20 @@ impl AppService {
         self.restore_change(change).await
     }
 
+    /// Undoes a display change left behind by a crash or power loss, before automation starts.
+    ///
+    /// A failure is reported as critical and leaves the recovery journal pending, so the user can
+    /// retry once the display that is missing or busy is available again.
+    pub async fn recover_at_startup(&self) {
+        let pending = matches!(
+            self.inner.status.read().await.recovery,
+            RecoveryState::Pending { .. }
+        );
+        if pending && self.restore_desktop().await.is_ok() {
+            self.inner.events.emit(AppEvent::DesktopRecovered);
+        }
+    }
+
     pub async fn restore_desktop(&self) -> Result<(), AppError> {
         self.ensure_running()?;
         self.restore_desktop_internal(false).await
@@ -942,20 +998,7 @@ impl AppService {
         self.ensure_running()?;
         if !paused {
             let status = self.inner.status.read().await;
-            let recovery_clear = matches!(status.recovery, RecoveryState::None);
-            drop(status);
-            let no_active_change = self.inner.active_change.lock().await.is_none();
-            let no_journal = RecoveryJournal::new(self.inner.paths.recovery_path())
-                .load()?
-                .is_none();
-            let engine_healthy = self
-                .inner
-                .engine
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|engine| !engine.is_paused());
-            if !(recovery_clear && no_active_change && no_journal && engine_healthy) {
+            if !self.can_resume_automation(&status).await {
                 return Err(AppError::validation(
                     "recovery_required",
                     "Restore the desktop or resolve the automation error before resuming.",
@@ -986,9 +1029,7 @@ impl AppService {
         if task_slot.is_some() {
             return Ok(());
         }
-        if !self.inner.capabilities.physical_switching
-            || !self.inner.capabilities.snapshot_restoration
-        {
+        if !self.runs_in_background() {
             return Ok(());
         }
         let poll_interval =
@@ -998,7 +1039,8 @@ impl AppService {
         let task_source = source.clone();
         let handle = tokio::spawn(async move {
             let mut interval = time::interval(poll_interval);
-            let mut watcher = ProcessWatcher::new(poll_interval);
+            let mut watcher = ProcessWatcher::default();
+            let mut watched_epoch = None;
             loop {
                 tokio::select! {
                     _ = interval.tick() => {}
@@ -1020,9 +1062,8 @@ impl AppService {
                 if paused {
                     continue;
                 }
-                let snapshot = match watcher.poll_once(source.as_ref()).await {
-                    Ok(Some(snapshot)) => snapshot,
-                    Ok(None) => continue,
+                let processes = match source.snapshot().await {
+                    Ok(processes) => processes,
                     Err(error) => {
                         let Some(inner) = weak.upgrade() else {
                             return;
@@ -1044,6 +1085,21 @@ impl AppService {
                 {
                     continue;
                 }
+                let epoch = service.inner.automation_epoch.load(Ordering::Acquire);
+                if watched_epoch.replace(epoch) != Some(epoch) {
+                    watcher = ProcessWatcher::default();
+                }
+                let watched = service
+                    .inner
+                    .engine
+                    .lock()
+                    .await
+                    .as_ref()
+                    .expect("automation engine is not concurrently owned")
+                    .watched_processes(processes);
+                let Some(snapshot) = watcher.observe(watched) else {
+                    continue;
+                };
                 let mut engine = {
                     let mut slot = service.inner.engine.lock().await;
                     slot.take()
@@ -1127,21 +1183,29 @@ impl AppService {
         Some(task.source)
     }
 
-    pub fn close_to_tray(&self) -> bool {
-        self.inner.close_to_tray.load(Ordering::Acquire)
+    /// Whether GameResX does anything useful without its window. Launch wrapping does not: the
+    /// game carries its own settings, so there is nothing to watch or restore.
+    pub fn runs_in_background(&self) -> bool {
+        self.inner.capabilities.physical_switching && self.inner.capabilities.snapshot_restoration
     }
 
-    pub async fn discover_steam(&self) -> Result<Vec<SteamGamePayload>, AppError> {
-        let games = tokio::task::spawn_blocking(SteamDiscovery::scan_standard)
-            .await
-            .map_err(|error| {
-                AppError::backend(
-                    "steam_discovery_task_failed",
-                    format!("Steam discovery task failed: {error}"),
-                    None,
-                )
-            })??;
-        Ok(games.into_iter().map(SteamGamePayload::from).collect())
+    pub fn close_to_tray(&self) -> bool {
+        self.runs_in_background() && self.inner.close_to_tray.load(Ordering::Acquire)
+    }
+
+    /// Looks for games to add: programs that are running now, and games installed with Steam.
+    pub async fn find_games(&self) -> Result<FoundGames, AppError> {
+        tokio::task::spawn_blocking(|| {
+            FoundGames::from_sources(SteamDiscovery::scan_standard(), programs::running)
+        })
+        .await
+        .map_err(|error| {
+            AppError::backend(
+                "find_games_task_failed",
+                format!("Looking for games failed: {error}"),
+                None,
+            )
+        })
     }
 
     pub async fn gamescope_launch_options(
@@ -1283,89 +1347,48 @@ impl AppService {
             RecoveryJournal::new(self.inner.paths.recovery_path()),
             profiles,
         ));
+        self.inner.automation_epoch.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
-    async fn refresh_engine_if_idle(&self) -> Result<(), AppError> {
-        let status = self.inner.status.read().await;
-        let idle =
-            status.active_profile_ids.is_empty() && matches!(status.recovery, RecoveryState::None);
-        drop(status);
-        if idle {
-            self.reset_engine().await?;
+    /// Hands saved profiles to the engine without disturbing the games it is already handling.
+    async fn refresh_engine_profiles(&self) -> Result<(), AppError> {
+        let profiles = self.list_profiles().await?;
+        if let Some(engine) = self.inner.engine.lock().await.as_mut() {
+            engine.update_profiles(profiles);
         }
+        self.inner.automation_epoch.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
-    async fn ensure_display_idle(&self) -> Result<(), AppError> {
-        let status = self.inner.status.read().await;
-        let status_idle =
-            status.active_profile_ids.is_empty() && matches!(status.recovery, RecoveryState::None);
-        drop(status);
-        let idle = status_idle && self.inner.active_change.lock().await.is_none();
-        if idle {
-            Ok(())
-        } else {
-            Err(AppError::validation(
-                "display_change_active",
-                "Restore the active display change before editing profiles.",
-            ))
+    async fn ensure_profile_not_in_use(&self, profile_id: Uuid) -> Result<(), AppError> {
+        let applied_by_automation = self
+            .inner
+            .status
+            .read()
+            .await
+            .active_profile_ids
+            .contains(&profile_id);
+        let applied_by_hand = self
+            .inner
+            .active_change
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|change| change.profile_id == profile_id);
+        if applied_by_automation || applied_by_hand {
+            return Err(AppError::validation(
+                "profile_in_use",
+                "This profile is in use. Close the game or restore the desktop before changing it.",
+            ));
         }
+        Ok(())
     }
 
     async fn emit_status(&self) {
         self.inner
             .events
             .emit(AppEvent::Status(self.get_status().await));
-    }
-}
-
-pub struct SystemProcessSource {
-    system: Arc<StdMutex<sysinfo::System>>,
-}
-
-impl Default for SystemProcessSource {
-    fn default() -> Self {
-        Self {
-            system: Arc::new(StdMutex::new(sysinfo::System::new_all())),
-        }
-    }
-}
-
-#[async_trait]
-impl ProcessSource for SystemProcessSource {
-    async fn snapshot(&self) -> Result<crate::process::ProcessSnapshot, AppError> {
-        let system = Arc::clone(&self.system);
-        tokio::task::spawn_blocking(move || {
-            let mut system = system.lock().map_err(|_| {
-                AppError::backend(
-                    "process_source_lock_failed",
-                    "The process watcher state was poisoned.",
-                    None,
-                )
-            })?;
-            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-            let processes = system
-                .processes()
-                .iter()
-                .map(|(pid, process)| {
-                    let executable = process
-                        .exe()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| process.name().to_string_lossy().into_owned());
-                    crate::process::ProcessInfo::new(pid.as_u32(), executable)
-                })
-                .collect();
-            Ok(crate::process::ProcessSnapshot::new(processes))
-        })
-        .await
-        .map_err(|error| {
-            AppError::backend(
-                "process_source_task_failed",
-                format!("The process watcher task failed: {error}"),
-                None,
-            )
-        })?
     }
 }
 

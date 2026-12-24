@@ -6,6 +6,8 @@ use crate::{
 };
 
 pub mod gamescope;
+#[cfg(target_os = "linux")]
+mod linux_displays;
 pub mod windows;
 
 /// Platform-neutral boundary for display discovery and reversible changes.

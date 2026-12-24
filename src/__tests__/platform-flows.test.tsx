@@ -15,6 +15,7 @@ import type {
   AppSettings,
   AppStatus,
   Display,
+  FoundGames,
   GameProfile,
   GameResXApi,
   SteamGame,
@@ -78,6 +79,18 @@ const settings: AppSettings = {
   watcherPollIntervalMs: 500,
 };
 
+const monitor = (
+  id: string, name: string, width: number, height: number, hertz: number,
+): Display => ({
+  id, name, primary: false,
+  nativeResolution: { width, height },
+  currentMode: { resolution: { width, height }, refreshRateMillihertz: hertz * 1000 },
+  availableModes: [
+    { resolution: { width, height }, refreshRateMillihertz: 60_000 },
+    { resolution: { width, height }, refreshRateMillihertz: hertz * 1000 },
+  ],
+});
+
 class GamescopeApi implements GameResXApi {
   status = structuredClone(gamescopeStatus);
   handlers: AppEventHandlers | null = null;
@@ -91,6 +104,7 @@ class GamescopeApi implements GameResXApi {
     manifestPath: "/steam/appmanifest_730.acf",
   }];
   launchResult: Promise<string> | null = null;
+  displays: Display[] = [];
 
   async getStatus() {
     return structuredClone(this.status);
@@ -99,10 +113,11 @@ class GamescopeApi implements GameResXApi {
     return [structuredClone(gamescopeProfile)];
   }
   async listDisplays(): Promise<Display[]> {
+    if (this.displays.length > 0) return structuredClone(this.displays);
     throw {
       category: "unsupported",
       code: "unsupported_display_enumeration",
-      message: "Gamescope launch wrapping does not enumerate physical displays.",
+      message: "Your monitors could not be detected.",
       platformCode: null,
     };
   }
@@ -118,8 +133,11 @@ class GamescopeApi implements GameResXApi {
   async testProfile() {}
   async keepTest() {}
   async revertTest() {}
-  async discoverSteam(): Promise<SteamGame[]> {
-    return structuredClone(this.steamGames);
+  async findGames(): Promise<FoundGames> {
+    return { running: [], steam: structuredClone(this.steamGames), errors: [] };
+  }
+  async chooseProgram() {
+    return null;
   }
   async gamescopeLaunchOptions() {
     this.launchCalls += 1;
@@ -129,6 +147,7 @@ class GamescopeApi implements GameResXApi {
   async launchSteamGame(appId: number) {
     this.steamLaunchCalls.push(appId);
   }
+  async setAutomationPaused() {}
   async saveSettings() {}
   async listen(handlers: AppEventHandlers) {
     this.handlers = handlers;
@@ -139,14 +158,130 @@ class GamescopeApi implements GameResXApi {
 }
 
 describe("platform-specific flows", () => {
-  it("keeps successful Gamescope data when physical display enumeration is unsupported", async () => {
+  it("keeps working when no monitor can be detected", async () => {
     render(<App api={new GamescopeApi()} />);
 
     expect(await screen.findByRole("heading", { name: "Rust" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Loading profiles")).not.toBeInTheDocument();
     expect(
-      screen.getByText("Gamescope does not enumerate physical displays."),
+      screen.getByText("Choose your monitor's resolution and refresh rate in each profile."),
     ).toBeInTheDocument();
+  });
+
+  it("does not claim automation is active when games are only launched", async () => {
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    expect(screen.getByText("Games start through Steam launch options")).toBeInTheDocument();
+    expect(screen.queryByText(/Automation active/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Pause automation" })).not.toBeInTheDocument();
+  });
+
+  it("does not claim automation is active when displays cannot be changed", async () => {
+    const api = new GamescopeApi();
+    api.status.backend = { kind: "unsupported", name: "Unavailable" };
+    api.status.capabilities.launchWrapping = false;
+    render(<App api={api} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    expect(screen.getByText("Display changes are unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Automation active/)).not.toBeInTheDocument();
+  });
+
+  it("hides background settings that do nothing for launch-only profiles", async () => {
+    const user = userEvent.setup();
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(await screen.findByText(/only prepares launch options on this computer/)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Start with OS" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Close to tray" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Watcher polling")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save settings" })).not.toBeInTheDocument();
+  });
+
+  it("offers common refresh rates when no monitor can be detected", async () => {
+    const user = userEvent.setup();
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    await user.click(screen.getByRole("combobox", { name: "Refresh Rate" }));
+
+    for (const rate of [60, 144, 165, 240, 360]) {
+      expect(screen.getByRole("option", { name: `${rate} Hz` })).toBeInTheDocument();
+    }
+  });
+
+  it("keeps the shape when an undetected monitor's resolution is corrected by hand", async () => {
+    const user = userEvent.setup();
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    await user.click(screen.getByRole("combobox", { name: "Output Resolution" }));
+    await user.click(screen.getByRole("option", { name: "1920 × 1080" }));
+
+    expect(screen.getByRole("radio", { name: "4:3" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Game Resolution" })).toHaveTextContent("1440 × 1080");
+  });
+
+  it("creates a launch profile from the detected monitor", async () => {
+    const api = new GamescopeApi();
+    api.displays = [monitor("DP-1", "LG ULTRAGEAR", 3440, 1440, 175)];
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await screen.findByRole("heading", { name: "Rust" });
+    await user.click(screen.getByRole("button", { name: "Add game" }));
+    await user.click(await screen.findByRole("button", { name: /Counter-Strike 2/ }));
+    await user.click(screen.getByRole("button", { name: "Add game" }));
+
+    expect(api.saveCalls.at(-1)).toMatchObject({
+      targetDisplayId: "DP-1",
+      displaySettings: {
+        outputResolution: { width: 3440, height: 1440 }, refreshRateMillihertz: 175_000,
+      },
+      automationRules: { applyOnProcessStart: false, restoreOnFinalProcessExit: false },
+      enabled: false,
+    });
+  });
+
+  it("only offers Steam games where programs cannot be watched", async () => {
+    const user = userEvent.setup();
+    render(<App api={new GamescopeApi()} />);
+    await screen.findByRole("heading", { name: "Rust" });
+
+    await user.click(screen.getByRole("button", { name: "Add game" }));
+
+    expect(await screen.findByRole("searchbox", { name: "Search Steam games" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Browse for its .exe" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /Counter-Strike 2/ }));
+    expect(screen.queryByRole("group", { name: "Switch when this program starts" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  });
+
+  it("lets a launch profile follow another monitor and remembers it", async () => {
+    const api = new GamescopeApi();
+    api.displays = [
+      monitor("DP-1", "Main", 2560, 1440, 240), monitor("HDMI-A-1", "TV", 3840, 2160, 120),
+    ];
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await screen.findByRole("heading", { name: "Rust" });
+    expect(screen.getByRole("combobox", { name: "Monitor" })).toHaveTextContent("Main");
+
+    await user.click(screen.getByRole("combobox", { name: "Monitor" }));
+    await user.click(screen.getByRole("option", { name: "TV" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Changes saved.")).toBeInTheDocument();
+    expect(api.saveCalls.at(-1)).toMatchObject({
+      targetDisplayId: "HDMI-A-1",
+      displaySettings: {
+        gameResolution: { width: 2880, height: 2160 },
+        outputResolution: { width: 3840, height: 2160 },
+      },
+    });
   });
 
   it("explains on Displays why Gamescope cannot physically test a profile", async () => {
@@ -224,14 +359,14 @@ describe("platform-specific flows", () => {
     const user = userEvent.setup();
     render(<App api={api} />);
     await screen.findByRole("heading", { name: "Rust" });
-    await user.click(screen.getByRole("button", { name: "Discover" }));
-    await user.click(await screen.findByRole("button", { name: "Scan Steam" }));
-    await user.click(await screen.findByRole("button", { name: "Create profile" }));
+    await user.click(screen.getByRole("button", { name: "Add game" }));
+    await user.click(await screen.findByRole("button", { name: /Counter-Strike 2/ }));
+    await user.click(screen.getByRole("button", { name: "Add game" }));
 
     expect(api.saveCalls.at(-1)?.displaySettings.scalingMode).toBe("stretch");
   });
 
-  it("disables Steam profile creation with a full error when no scaler is supported", async () => {
+  it("explains why no game can be added when no scaler is supported", async () => {
     const api = new GamescopeApi();
     api.status.capabilities.scalingNative = false;
     api.status.capabilities.scalingStretch = false;
@@ -241,12 +376,12 @@ describe("platform-specific flows", () => {
     const user = userEvent.setup();
     render(<App api={api} />);
     await screen.findByRole("heading", { name: "Rust" });
-    await user.click(screen.getByRole("button", { name: "Discover" }));
-    await user.click(await screen.findByRole("button", { name: "Scan Steam" }));
+    await user.click(screen.getByRole("button", { name: "Add game" }));
+    await user.click(await screen.findByRole("button", { name: /Counter-Strike 2/ }));
 
     expect(await screen.findByText("No supported scaling mode is available.")).toBeInTheDocument();
     expect(screen.getByText("unsupported_scaling_mode")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create profile" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add game" })).toBeDisabled();
     expect(api.saveCalls).toEqual([]);
   });
 });

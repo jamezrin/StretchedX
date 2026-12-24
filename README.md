@@ -1,6 +1,6 @@
 # GameResX
 
-GameResX is a local-first display profile manager for Steam games. It keeps a profile for each game, applies native display settings on Windows when a matching process starts, and restores the exact previous desktop state after the final matching process exits. On Linux it produces transparent Gamescope launch options instead of changing the desktop mode.
+GameResX is a local-first display profile manager for PC games from any launcher. It keeps a profile for each game, applies native display settings on Windows when a matching process starts, and restores the exact previous desktop state after the final matching process exits. On Linux it produces transparent Gamescope launch options instead of changing the desktop mode.
 
 ![GameResX v0.1 interface concept](docs/design/gameresx-v0.1-concept.png)
 
@@ -10,15 +10,15 @@ The image is the v0.1 design concept; current release QA screenshots and evidenc
 
 | Platform | v0.1 support | Behavior |
 | --- | --- | --- |
-| Windows 10/11 | Release target | Native CCD/DisplayConfig enumeration, apply, snapshot, and restoration. Windows hardware validation is still required before production use. |
+| Windows 10/11 | Release target | Native CCD/DisplayConfig enumeration, apply, snapshot, and restoration. Switching for a game and restoring afterwards work on the one PC tested so far. |
 | Contemporary Linux | Release target | Steam discovery and Gamescope launch wrapping. The physical desktop mode is never changed. |
 | macOS | Not a release target | The web UI may run for development, but there is no supported display backend. |
 
-GameResX v0.1 deliberately excludes vendor GPU scaling APIs, native Linux compositor switching, HDR, VRR, custom modes, non-Steam launcher discovery, and automatic Steam `localconfig.vdf` editing.
+GameResX v0.1 deliberately excludes vendor GPU scaling APIs, native Linux compositor switching, HDR, VRR, custom modes, and automatic Steam `localconfig.vdf` editing.
 
 ## Prerequisites
 
-- Rust 1.85 or newer with Cargo, `rustfmt`, and Clippy.
+- Rust through [rustup](https://rustup.rs), which installs the version pinned in `rust-toolchain.toml`. The code compiles with Rust 1.88 or newer.
 - Node.js 24 LTS and pnpm 10.30.0. Corepack can provide the pinned pnpm version from `package.json`.
 - The [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/). Linux requires WebKitGTK 4.1 and the usual GTK/build packages; Windows requires the MSVC C++ Build Tools and WebView2.
 - Linux runtime: Steam and a Gamescope build whose help output advertises `-w`, `-h`, `-W`, `-H`, `-f`, and a supported `-S` scaler.
@@ -77,12 +77,21 @@ cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 The GitHub Actions workflow repeats the non-browser gates on Linux and on the actual Windows MSVC
 host. `pnpm qa:e2e` builds the UI, starts the repository's production preview, runs the tracked
 Playwright state/interaction harness, and refreshes [the browser QA artifacts](docs/testing/artifacts/README.md).
+Set `GAMERESX_QA_ARTIFACT_DIR` to write them somewhere else.
+
+## Windows: adding a game
+
+1. Select **Add game**. The list shows the programs that are running now and your installed Steam games; type to search it.
+2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
+3. Check the name, the program GameResX watches for, and the shape, then select **Add game**. A game can have several programs, such as a launcher and the game itself.
+
+The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and GameResX are left out of the list. To build it, GameResX reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
 ## Linux: Gamescope and Steam
 
 1. Install Steam and Gamescope, then confirm `gamescope --help` works in the same environment that launches GameResX.
-2. Open **Discover**, select **Scan Steam**, and create a profile for an installed game. Libraries are shown separately.
-3. In **Games**, choose the game size, output size, refresh rate, fullscreen state, and scaler. Unsupported choices remain disabled.
+2. Select **Add game** and pick an installed Steam game.
+3. On the game's page, choose a shape such as 4:3, or set the game size, output size, refresh rate, and scaler yourself. GameResX reads your monitor's resolution and refresh rates; if it cannot detect the monitor, choose them from the common values. Unsupported choices remain disabled.
 4. Select **Generate launch options**, then **Copy launch options**.
 5. In Steam, open the game's **Properties → General → Launch Options** and paste the complete `gamescope … -- %command%` value.
 6. Return to GameResX and select **Open in Steam**, or launch the game normally from Steam.
@@ -95,15 +104,18 @@ The Windows backend snapshots the complete active DisplayConfig topology before 
 
 **Stretch does not configure the GPU or monitor scaling policy.** Windows DisplayConfig can request scaling intent but cannot guarantee vendor stretch behavior. Configure scaling in the existing GPU control panel or monitor before using a Stretch profile; GameResX's UI discloses this whenever native physical switching is selected.
 
-Native Windows hardware testing has not been run for v0.1 on this Linux development host. Use the exact [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md), leave every scenario marked **Not run** until it is exercised on real Windows display hardware, and record the build SHA, driver, monitors, and observed topology.
+Switching for a game and restoring afterwards have been confirmed on one Windows 11 PC. Crashes, quitting, reboots and other hardware have not. Use the exact [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md), leave every scenario marked **Not run** until it is exercised on real Windows display hardware, and record the build SHA, driver, monitors, and observed topology.
 
 ## Tray, startup, testing, and recovery
 
-- Closing the window hides it when **Close to tray** is enabled. The tray provides **Show GameResX**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
+- Only one copy of GameResX runs at a time. Opening it again shows the existing window.
+- On Windows, closing the window hides it when **Close to tray** is enabled. The tray provides **Show GameResX**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
+- On Linux there is no background work, so there is no tray icon, closing the window quits, and the background settings are hidden.
 - **Start with OS** is opt-in and uses the official Tauri autostart plugin. A startup launch opens minimized.
+- **Pause automation** in the status line stops automatic switching until you resume it.
 - On a physical-switching backend, open **Displays**, select a saved profile under **Safe profile test**, and choose **Test profile**. The mode applies with a 15-second countdown; **Keep** retains it, while **Revert** or timeout restores the captured snapshot. The action is disabled when no profile or safe-restoration capability is available.
 - A physical apply always persists `recovery.json` first. It is cleared only after successful restoration. A restore failure leaves the journal in place, pauses automation, and raises a persistent critical banner.
-- At startup, a pending journal is handled before automation. **Restore Desktop** is available from the tray/sidebar, and graceful Quit attempts restoration before exiting.
+- At startup, a saved desktop left by a crash is restored automatically before automation begins, and a notification says so. If that fails, automation stays paused and the saved desktop is kept. **Restore Desktop** is available from the tray/sidebar, and graceful Quit attempts restoration before exiting.
 - Gamescope profiles are launch-only, so Apply, Test, physical automation, and desktop restoration are unavailable on Linux by design.
 
 ## Architecture
@@ -117,7 +129,7 @@ React + TypeScript UI
           ├─ DisplayBackend
           │   ├─ Windows CCD/DisplayConfig
           │   └─ Linux Gamescope launch wrapper
-          └─ SteamDiscovery + VDF parser
+          └─ Finding games: open programs (Windows) + SteamDiscovery + VDF parser
 ```
 
 Domain and orchestration code is platform-neutral. Each adapter reports capabilities, and the UI disables unsupported controls with an explanation rather than guessing from the operating system.
@@ -125,7 +137,7 @@ Domain and orchestration code is platform-neutral. Each adapter reports capabili
 ## Security and privacy
 
 - No cloud service, account, analytics, or telemetry is used.
-- Profiles, settings, the recovery journal, and daily rotating logs stay in Tauri's per-user application configuration directory.
+- Profiles, settings, the recovery journal, and 14 days of rotating logs stay in Tauri's per-user application configuration directory.
 - Persisted JSON is schema-versioned. Writes use a flushed sibling temporary file followed by atomic replacement (`MoveFileExW` with replace/write-through on Windows, rename plus directory sync on Unix); malformed input is preserved as a timestamped `.invalid` copy.
 - Commands return typed error envelopes. Home-directory prefixes are redacted when errors are serialized for the UI; logs remain local for diagnosis.
 - The frontend cannot open arbitrary URLs. The Rust command accepts a positive Steam App ID, constructs `steam://rungameid/<id>`, and delegates only that URI to Tauri's opener plugin.
@@ -133,12 +145,14 @@ Domain and orchestration code is platform-neutral. Each adapter reports capabili
 
 ## Known limitations
 
-- The Windows backend is target-compiled and conversion-tested, but the required physical DisplayConfig scenarios remain unverified.
+- On Windows, switching and restoring work on one tested PC, but the scenarios in the hardware checklist have not been run.
 - Windows Stretch relies on the user's current GPU/monitor scaling configuration.
 - Linux profiles wrap game launches with Gamescope; they do not change a compositor or physical output mode.
-- Steam manifests do not define a canonical executable. Executable matching must be user-confirmed for Windows automation.
+- Steam does not say which program a game runs as. On Windows, start the game or choose its `.exe` once.
+- Programs are matched by file name, so two games whose programs share a name cannot be told apart.
+- Games installed through launchers other than Steam are not listed until they are running.
 - Gamescope capability detection depends on the installed build's `--help` output.
-- The product does not yet ship signing, updater, HDR/VRR/custom-mode control, vendor APIs, or non-Steam discovery.
+- The product does not yet ship signing, updater, HDR/VRR/custom-mode control, or vendor APIs.
 
 ## Project records
 

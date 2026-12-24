@@ -13,13 +13,15 @@ import { Switch } from "@/components/ui/switch";
 import { normalizeAppError, type AppError, type AppSettings } from "@/lib/tauri";
 
 type SettingsPageProps = {
+  /** False when the backend only prepares launch options, so these settings do nothing. */
+  runsInBackground: boolean;
   settings: AppSettings;
   draft: AppSettings;
   onDraftChange: (settings: AppSettings) => void;
   onSave: (settings: AppSettings) => Promise<void>;
 };
 
-export function SettingsPage({ settings, draft, onDraftChange, onSave }: SettingsPageProps) {
+export function SettingsPage({ runsInBackground, settings, draft, onDraftChange, onSave }: SettingsPageProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
   const dirty = JSON.stringify(settings) !== JSON.stringify(draft);
@@ -39,6 +41,15 @@ export function SettingsPage({ settings, draft, onDraftChange, onSave }: Setting
       setSaving(false);
     }
   };
+
+  if (!runsInBackground) {
+    return (
+      <section className="standard-page" aria-labelledby="settings-heading">
+        <header className="page-header"><div><h1 id="settings-heading">Application settings</h1><p>There is nothing to set up here.</p></div></header>
+        <p>GameResX only prepares launch options on this computer, so it does no background work. Closing the window quits the app.</p>
+      </section>
+    );
+  }
 
   return (
     <section className="standard-page" aria-labelledby="settings-heading">

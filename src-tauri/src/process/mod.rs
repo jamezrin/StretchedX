@@ -1,10 +1,12 @@
+mod system;
 mod watcher;
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-pub use watcher::{PROCESS_POLL_INTERVAL, ProcessSource, ProcessWatcher};
+pub use system::SystemProcessSource;
+pub use watcher::{ProcessSource, ProcessWatcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutableCaseSensitivity {
@@ -59,6 +61,29 @@ impl ProcessSnapshot {
         });
         self.processes.dedup_by_key(|process| process.pid);
         self
+    }
+
+    /// Narrows the snapshot to the processes somebody asked about.
+    pub fn watching(
+        mut self,
+        executable_names: impl IntoIterator<Item = impl AsRef<str>>,
+        case_sensitivity: ExecutableCaseSensitivity,
+    ) -> Self {
+        let watched = self.matching_process_ids(executable_names, case_sensitivity);
+        self.processes
+            .retain(|process| watched.contains(&process.pid));
+        self
+    }
+
+    /// The distinct executables that are running, regardless of how many processes each one has.
+    pub fn running_executables(
+        &self,
+        case_sensitivity: ExecutableCaseSensitivity,
+    ) -> BTreeSet<String> {
+        self.processes
+            .iter()
+            .map(|process| normalize_executable_name(&process.executable, case_sensitivity))
+            .collect()
     }
 
     pub fn matching_process_ids(

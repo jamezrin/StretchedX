@@ -13,12 +13,6 @@ export type EditableDisplaySettings = {
   fullscreen: boolean;
 };
 
-export type ProfilePreset =
-  | "native"
-  | "stretch-4-3"
-  | "performance-4-3"
-  | "custom";
-
 type ResolutionFactsInput = {
   game: readonly [number, number];
   output: readonly [number, number];
@@ -69,62 +63,5 @@ export function deriveResolutionFacts({
   };
 }
 
-const sameResolution = (left: Resolution, right: Resolution) =>
+export const sameResolution = (left: Resolution, right: Resolution) =>
   left.width === right.width && left.height === right.height;
-
-export function applyProfilePreset(
-  preset: ProfilePreset,
-  current: EditableDisplaySettings,
-  nativeResolution: Resolution,
-): EditableDisplaySettings {
-  if (preset === "custom") return current;
-  if (preset === "native") {
-    return {
-      ...current,
-      gameResolution: { ...nativeResolution },
-      outputResolution: { ...nativeResolution },
-      scalingMode: "native",
-    };
-  }
-
-  return {
-    ...current,
-    gameResolution:
-      preset === "stretch-4-3"
-        ? { width: 1920, height: 1440 }
-        : { width: 1280, height: 960 },
-    outputResolution: { ...nativeResolution },
-    scalingMode: "stretch",
-  };
-}
-
-export function deriveProfilePreset(
-  settings: EditableDisplaySettings,
-  nativeResolution: Resolution,
-): ProfilePreset {
-  if (
-    settings.scalingMode === "native" &&
-    sameResolution(settings.gameResolution, nativeResolution) &&
-    sameResolution(settings.outputResolution, nativeResolution)
-  ) {
-    return "native";
-  }
-  if (
-    settings.scalingMode === "stretch" &&
-    sameResolution(settings.outputResolution, nativeResolution)
-  ) {
-    if (
-      settings.gameResolution.width === 1920 &&
-      settings.gameResolution.height === 1440
-    ) {
-      return "stretch-4-3";
-    }
-    if (
-      settings.gameResolution.width === 1280 &&
-      settings.gameResolution.height === 960
-    ) {
-      return "performance-4-3";
-    }
-  }
-  return "custom";
-}

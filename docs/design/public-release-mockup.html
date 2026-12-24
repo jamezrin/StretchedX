@@ -1,0 +1,108 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>GameResX direction</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..700&display=swap">
+<style>
+:root{--muted-foreground:#666;--border:#bbb;--foreground:#222;--secondary:#e6e6e6;--ring:#555;--radius:6px;font-family:system-ui,sans-serif}
+.pick{display:flex;gap:8px;align-items:center;margin:0 0 12px;color:var(--muted-foreground);font-size:13px}
+.pick button{font:inherit;padding:5px 12px;border-radius:var(--radius);border:1px solid var(--border);background:transparent;color:var(--foreground);cursor:pointer}
+.pick button[aria-pressed=true]{background:var(--secondary);border-color:var(--ring)}
+.win{--rail:#1f2122;--panel:#292c2d;--raise:#373b3c;--line:#4a4f50;--edge:#7d8584;--ink:#f3f4f0;--soft:#b4bbb9;--sig:#f0c93a;--sigink:#221c05;--ok:#7fd49a;
+ font-family:Archivo,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--panel);display:grid;grid-template-columns:174px minmax(0,1fr);border-radius:8px;overflow:hidden;font-size:13px;line-height:1.4;min-height:560px}
+.win *{box-sizing:border-box}
+.win button{font:inherit;color:inherit;cursor:pointer}
+.win :focus-visible{outline:2px solid var(--sig);outline-offset:2px}
+.rail{background:var(--rail);display:flex;flex-direction:column;padding:14px 8px 10px}
+.name{font-weight:700;font-size:15px;padding:0 8px 14px;font-stretch:112%}
+.game{display:grid;grid-template-columns:28px 1fr;gap:9px;align-items:center;width:100%;text-align:left;background:none;border:0;border-radius:5px;padding:7px 8px}
+.game:hover{background:#2a2d2e}.game[aria-current]{background:var(--raise)}
+.game b{display:block;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.game small{color:var(--soft);font-size:11.5px}
+.art{width:28px;height:28px;border-radius:4px;display:grid;place-items:center;font-weight:700;color:#fff}
+.add{margin:6px 0 0;background:none;border:1px dashed var(--edge);border-radius:5px;padding:8px;color:var(--soft)!important}
+.watch{margin-top:auto;padding:10px 8px 2px;display:grid;gap:8px;color:var(--soft)}
+.watch strong{color:var(--ink);font-weight:550;display:block}
+.rowb{display:flex;gap:14px}.link{background:none;border:0;padding:0;text-decoration:underline;text-underline-offset:3px;color:var(--ink)!important}
+.main{display:flex;flex-direction:column;min-width:0}
+.body{padding:18px 20px 16px;display:grid;gap:17px}
+.head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.head h1{margin:0;font-size:24px;line-height:1.1;font-weight:650}.head span{color:var(--soft)}
+.stage{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:18px;align-items:center}
+.mon{aspect-ratio:16/9;background:#000;border:5px solid #101111;outline:1px solid var(--edge);border-radius:4px;position:relative;overflow:hidden}
+.frame{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);transition:width .28s cubic-bezier(.3,.8,.3,1),height .28s cubic-bezier(.3,.8,.3,1)}
+.frame svg{display:block;width:100%;height:100%}
+.say p{margin:0;font-size:18px;line-height:1.28;font-weight:600;text-wrap:balance}
+.say ul{list-style:none;margin:9px 0 0;padding:0;color:var(--soft);display:grid;gap:3px}
+.f{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px 12px;align-items:center}
+.f>span{color:var(--soft)}
+.seg{display:flex;flex-wrap:wrap;gap:4px}
+.seg button{background:var(--raise);border:1px solid transparent;border-radius:5px;padding:6px 11px}
+.seg button:hover{border-color:var(--edge)}
+.seg button[aria-pressed=true]{background:var(--ink);color:#1b1d1e;font-weight:600}
+.sel{display:flex;gap:8px;flex-wrap:wrap}
+.sel div{border:1px solid var(--edge);border-radius:5px;padding:6px 10px;display:flex;gap:14px;justify-content:space-between;min-width:118px}
+.sel svg{width:9px;align-self:center}
+.note{grid-column:2;color:var(--soft);font-size:12px;margin-top:-4px}
+.auto{display:flex;gap:12px;align-items:center;border-top:1px solid var(--line);padding-top:15px}
+.sw{width:38px;height:22px;border-radius:11px;background:var(--sig);border:0;position:relative;flex:none}
+.sw i{position:absolute;top:3px;left:19px;width:16px;height:16px;border-radius:50%;background:var(--sigink);transition:left .15s}
+.sw[aria-checked=false]{background:var(--edge)}.sw[aria-checked=false] i{left:3px;background:#fff}
+.auto small{display:block;color:var(--soft);font-size:12px}
+.steam{border-top:1px solid var(--line);padding-top:15px;display:grid;gap:9px}
+.cmd{background:var(--rail);border-radius:5px;padding:9px 11px;font-family:ui-monospace,Consolas,monospace;font-size:12px;overflow-wrap:anywhere}
+.foot{margin-top:auto;border-top:1px solid var(--line);padding:11px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--soft)}
+.foot div{display:flex;gap:8px}
+.btn{border:1px solid var(--edge);background:none;border-radius:5px;padding:8px 13px}
+.btn.go{background:var(--sig);border-color:var(--sig);color:var(--sigink)!important;font-weight:650}
+[hidden]{display:none!important}
+@media(max-width:600px){.win{grid-template-columns:1fr}.stage{grid-template-columns:1fr}.watch{margin-top:12px}}
+@media(prefers-reduced-motion:reduce){.frame,.sw i{transition:none}}
+</style></head><body>
+<div class="pick" role="group" aria-label="Platform">Show on <button data-os="win" aria-pressed="true">Windows</button><button data-os="lin" aria-pressed="false">Linux</button></div>
+<div class="win">
+ <nav class="rail" aria-label="Games">
+  <div class="name">GameResX</div>
+  <button class="game" aria-current="page"><span class="art" style="background:#b5452c">R</span><span><b>Rust</b><small>1440 × 1080</small></span></button>
+  <button class="game"><span class="art" style="background:#b77a17">C</span><span><b>Counter-Strike 2</b><small>1280 × 960</small></span></button>
+  <button class="game"><span class="art" style="background:#8a2f35">A</span><span><b>Apex Legends</b><small>Off</small></span></button>
+  <button class="add">Add game</button>
+  <div class="watch"><div data-win><strong>Watching for 2 games</strong>Your desktop is unchanged</div><div class="rowb"><button class="link" data-win>Pause</button><button class="link">Settings</button></div></div>
+ </nav>
+ <section class="main"><div class="body">
+  <div class="head"><h1>Rust</h1><span data-win>RustClient.exe <button class="link">Change</button></span></div>
+  <div class="stage"><div class="mon"><div class="frame" id="frame"></div></div><div class="say"><p id="say"></p><ul id="facts"></ul></div></div>
+  <div class="f">
+   <span id="l1">Shape</span><div class="seg" id="shape" role="group" aria-labelledby="l1"></div>
+   <span id="l2">Scaling</span><div class="seg" id="scale" role="group" aria-labelledby="l2"></div>
+   <div class="note" id="note" data-win>Stretch needs full-screen scaling turned on in your graphics driver. <button class="link">Show me how</button></div>
+   <span>Monitor</span><div class="sel"><div>LG UltraGear <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg></div><div>144 Hz <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg></div></div>
+  </div>
+  <div class="auto" data-win><button class="sw" role="switch" aria-checked="true" aria-label="Switch automatically"><i></i></button><div>Switch when Rust starts<small>Your desktop goes back to normal when you close the game.</small></div></div>
+  <div class="steam" data-lin hidden><div>Paste this into Rust’s launch options in Steam</div><div class="cmd" id="cmd"></div></div>
+ </div>
+ <div class="foot"><span>All changes saved</span><div data-win><button class="btn">Apply now</button><button class="btn go">Test for 15 seconds</button></div><div data-lin hidden><button class="btn">Open Steam properties</button><button class="btn go">Copy launch options</button></div></div>
+ </section></div>
+<script>
+const O=[1920,1080],S=[["Native",1920,1080],["16:10",1680,1050],["4:3",1440,1080],["5:4",1280,1024],["Custom",1280,960]];
+const M={win:["Stretch","Fit"],lin:["Stretch","Fit","Fill","Integer"]};let os="win",s=2,m="Stretch";const $=i=>document.getElementById(i);
+function card(w,h){let g="";const c=w/2,k=h/2,u=h/9;for(let x=c%u;x<w;x+=u)g+=`<path d="M${x} 0V${h}"/>`;for(let y=0;y<=h;y+=u)g+=`<path d="M0 ${y}H${w}"/>`;
+ const bars=["#c4c4c4","#c2bd2a","#2fb9bb","#35b04a","#b646b2","#b93a34","#3a48b5"],bw=u*8/7,x0=c-u*4;
+ return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><rect width="${w}" height="${h}" fill="#55595a"/><g stroke="#8b9190" stroke-width="2" fill="none">${g}</g>
+ <circle cx="${c}" cy="${k}" r="${u*4}" fill="#3a3d3e"/><clipPath id="cc"><circle cx="${c}" cy="${k}" r="${u*4}"/></clipPath><g clip-path="url(#cc)">${bars.map((b,i)=>`<rect x="${x0+i*bw}" y="${k-u}" width="${bw+1}" height="${u*2}" fill="${b}"/>`).join("")}</g>
+ <circle cx="${c}" cy="${k}" r="${u*4}" fill="none" stroke="#f3f4f0" stroke-width="9"/><g stroke="#f3f4f0" stroke-width="7"><path d="M${c} ${k-u*2.6}V${k-u*1.3}M${c} ${k+u*1.3}V${k+u*2.6}"/></g>
+ ${[[u*1.2,u*1.2],[w-u*1.2,u*1.2],[u*1.2,h-u*1.2],[w-u*1.2,h-u*1.2]].map(([a,b])=>`<circle cx="${a}" cy="${b}" r="${u*.85}" fill="none" stroke="#f3f4f0" stroke-width="6"/>`).join("")}</svg>`}
+function draw(){const[n,w,h]=S[s],same=w==O[0]&&h==O[1];let fw=100,fh=100;const a=O[0]/w,b=O[1]/h;
+ if(!same&&m!="Stretch"){const k=m=="Fit"?Math.min(a,b):m=="Fill"?Math.max(a,b):Math.floor(Math.min(a,b));fw=w*k/O[0]*100;fh=h*k/O[1]*100}
+ $("frame").style.width=fw+"%";$("frame").style.height=fh+"%";$("frame").innerHTML=card(w,h);
+ const r=`${w} × ${h}`,t=(O[0]/O[1])/(w/h),p=Math.round((1-w*h/(O[0]*O[1]))*100);
+ $("say").textContent=same?`${r}, the same as your monitor`:{Stretch:`${r}, stretched to fill ${O[0]} × ${O[1]}`,Fit:`${r}, with black bars at the sides`,Fill:`${r}, zoomed in until it fills the screen`,Integer:`${r}, shown pixel for pixel in the centre`}[m];
+ $("facts").innerHTML=(same?["Nothing is scaled"]:[{Stretch:`Everything looks ${t.toFixed(2)}× wider`,Fit:"Nothing is distorted",Fill:"The top and bottom are cut off",Integer:"Sharp, with black borders"}[m],`${p}% fewer pixels to draw`]).map(x=>`<li>${x}</li>`).join("");
+ $("shape").innerHTML=S.map((x,i)=>`<button data-s="${i}" aria-pressed="${i==s}">${x[0]}</button>`).join("");
+ $("scale").innerHTML=M[os].map(x=>`<button data-m="${x}" aria-pressed="${x==m}">${x}</button>`).join("");
+ document.querySelectorAll("[data-win]").forEach(e=>e.hidden=os!="win");document.querySelectorAll("[data-lin]").forEach(e=>e.hidden=os!="lin");
+ if(os=="win")$("note").style.visibility=m=="Stretch"&&!same?"visible":"hidden";
+ $("cmd").textContent=`gamescope -w ${w} -h ${h} -W ${O[0]} -H ${O[1]} -r 144 -S ${m.toLowerCase()} -f -- %command%`;
+ document.querySelectorAll("[data-os]").forEach(e=>e.setAttribute("aria-pressed",e.dataset.os==os))}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const d=b.dataset;let f;
+ if(d.s){s=+d.s;f=`[data-s="${d.s}"]`}else if(d.m){m=d.m;f=`[data-m="${d.m}"]`}else if(d.os){os=d.os;if(!M[os].includes(m))m="Stretch"}else if(b.className=="sw"){b.setAttribute("aria-checked",b.getAttribute("aria-checked")!="true");return}else return;
+ draw();if(f)document.querySelector(f).focus()});
+draw();
+</script></body></html>

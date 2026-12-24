@@ -2,11 +2,14 @@ use std::{fs, path::Path};
 
 use tracing_appender::{
     non_blocking::{NonBlocking, WorkerGuard},
-    rolling,
+    rolling::{RollingFileAppender, Rotation},
 };
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::error::AppError;
+
+/// Two weeks of daily logs is enough to diagnose a report without growing forever.
+pub const MAX_LOG_FILES: usize = 14;
 
 pub struct LogGuard {
     _worker: WorkerGuard,
@@ -24,7 +27,20 @@ pub fn initialize(app_config_directory: &Path) -> Result<LogGuard, AppError> {
         )
     })?;
 
-    let appender = rolling::daily(log_directory, "gameresx.log");
+    let appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("gameresx.log")
+        .max_log_files(MAX_LOG_FILES)
+        .build(&log_directory)
+        .map_err(|error| {
+            AppError::storage(
+                "create_log_file_failed",
+                format!(
+                    "Could not create a log file in {}: {error}",
+                    log_directory.display()
+                ),
+            )
+        })?;
     let (writer, worker) = tracing_appender::non_blocking(appender);
     install_subscriber(writer)?;
 

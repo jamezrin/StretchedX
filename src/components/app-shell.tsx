@@ -10,6 +10,8 @@ type AppShellProps = {
   selectedProfileId: string | null;
   onPageChange: (page: AppPage) => void;
   onProfileChange: (profileId: string) => void;
+  /** Null until GameResX has loaded what adding a game needs. */
+  onAddGame: (() => void) | null;
   onRestore: () => Promise<void>;
   canRestore: boolean;
   children: ReactNode;
@@ -21,6 +23,7 @@ export function AppShell({
   selectedProfileId,
   onPageChange,
   onProfileChange,
+  onAddGame,
   onRestore,
   canRestore,
   children,
@@ -33,6 +36,7 @@ export function AppShell({
         selectedProfileId={selectedProfileId}
         onPageChange={onPageChange}
         onProfileChange={onProfileChange}
+        onAddGame={onAddGame}
         onRestore={onRestore}
         canRestore={canRestore}
       />

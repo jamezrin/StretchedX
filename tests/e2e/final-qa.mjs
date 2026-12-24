@@ -7,7 +7,9 @@ import { chromium } from "playwright";
 import { preview } from "vite";
 
 const root = process.cwd();
-const artifactDir = path.join(root, "docs/testing/artifacts");
+const artifactDir = path.resolve(
+  root, process.env.GAMERESX_QA_ARTIFACT_DIR ?? "docs/testing/artifacts",
+);
 const port = Number(process.env.GAMERESX_QA_PORT ?? 1420);
 const externalUrl = process.env.GAMERESX_QA_URL;
 const baseUrl = externalUrl ?? `http://127.0.0.1:${port}`;
@@ -62,11 +64,28 @@ const status = {
     launchWrapping: true,
   },
   automationPaused: false,
+  canResumeAutomation: true,
   activeProfileIds: [],
   recovery: { state: "none" },
+  startupErrors: [],
   testSecondsRemaining: null,
   shuttingDown: false,
 };
+
+const displays = [
+  {
+    id: "DP-1",
+    name: "QA Monitor",
+    nativeResolution: { width: 2560, height: 1440 },
+    currentMode: { resolution: { width: 2560, height: 1440 }, refreshRateMillihertz: 144000 },
+    availableModes: [
+      { resolution: { width: 1920, height: 1080 }, refreshRateMillihertz: 60000 },
+      { resolution: { width: 2560, height: 1440 }, refreshRateMillihertz: 60000 },
+      { resolution: { width: 2560, height: 1440 }, refreshRateMillihertz: 144000 },
+    ],
+    primary: false,
+  },
+];
 
 const settings = {
   schemaVersion: 1,
@@ -88,6 +107,38 @@ const steamGames = [
     installDir: "/home/qa/.local/share/Steam/steamapps/common/Hades",
     manifestPath: "/home/qa/.local/share/Steam/steamapps/appmanifest_1145360.acf",
   },
+];
+
+const windowsStatus = {
+  ...status,
+  backend: { kind: "windows_native", name: "Windows native" },
+  capabilities: {
+    ...status.capabilities,
+    scalingFill: false, scalingInteger: false,
+    physicalSwitching: true, snapshotRestoration: true, launchWrapping: false,
+  },
+};
+const windowsDisplays = [{
+  id: "monitor-main",
+  name: "QA Monitor",
+  nativeResolution: { width: 2560, height: 1440 },
+  currentMode: { resolution: { width: 2560, height: 1440 }, refreshRateMillihertz: 239970 },
+  availableModes: [
+    [1280, 1024], [1920, 1200], [1920, 1440], [2560, 1440],
+  ].map(([width, height]) => ({ resolution: { width, height }, refreshRateMillihertz: 239970 })),
+  primary: true,
+}];
+const iconFor = (colour) => `data:image/svg+xml;base64,${Buffer.from(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="12" fill="${colour}"/></svg>`,
+).toString("base64")}`;
+const running = [
+  { name: "Diablo IV", executableName: "Diablo IV.exe", icon: iconFor("#7a2323"), steamAppId: null },
+  {
+    name: "A game whose publisher wrote a very long description of it, edition and all",
+    executableName: "AVeryLongProgramNameWithoutAnySpacesInItThatStillHasToFit-Shipping.exe",
+    icon: iconFor("#2f5d73"), steamAppId: null,
+  },
+  { name: "Discord", executableName: "Discord.exe", icon: null, steamAppId: null },
 ];
 
 function installTauriMock(fixture) {
@@ -138,20 +189,17 @@ function installTauriMock(fixture) {
           return structuredClone(fixture.status);
         case "list_profiles":
           await waitForLoadingFixture();
-          return fixture.state === "empty" ? [] : [structuredClone(fixture.profile)];
+          return ["empty", "add-game"].includes(fixture.state) ? [] : [structuredClone(fixture.profile)];
         case "list_displays":
           await waitForLoadingFixture();
-          throw {
-            category: "unsupported",
-            code: "unsupported_display_enumeration",
-            message: "Gamescope launch wrapping does not enumerate physical displays.",
-            platformCode: null,
-          };
+          return structuredClone(fixture.displays);
         case "get_settings":
           await waitForLoadingFixture();
           return structuredClone(fixture.settings);
-        case "discover_steam":
-          return structuredClone(fixture.steamGames);
+        case "find_games":
+          return structuredClone({ running: fixture.running, steam: fixture.steamGames, errors: [] });
+        case "choose_program":
+          return { name: "cs2", executableName: "cs2.exe", icon: null, steamAppId: 730 };
         case "gamescope_launch_options":
           return fixture.launchOptions;
         case "launch_steam_game":
@@ -171,7 +219,12 @@ function installTauriMock(fixture) {
   };
 }
 
-const fixture = (state) => ({ profile, status, settings, steamGames, launchOptions, state });
+const fixture = (state) => ({
+  profile, settings, steamGames, launchOptions, state,
+  ...(state === "add-game"
+    ? { status: windowsStatus, displays: windowsDisplays, running }
+    : { status, displays, running: [] }),
+});
 
 const geometry = (page) => page.evaluate(() => {
   const mainScroll = document.querySelector(".main-scroll");
@@ -280,6 +333,23 @@ async function assertVisibleKeyboardFocus(page) {
   return focus;
 }
 
+async function assertDialogFits(page) {
+  const fit = await page.getByRole("dialog").evaluate((dialog) => {
+    const outer = dialog.getBoundingClientRect();
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]')?.getBoundingClientRect();
+    return {
+      inViewport: outer.top >= 0 && outer.left >= 0
+        && outer.right <= innerWidth && outer.bottom <= innerHeight,
+      footerVisible: !footer || footer.bottom <= outer.bottom + 1,
+      clipped: [...dialog.querySelectorAll("*")]
+        .filter((element) => element.getBoundingClientRect().right > outer.right + 1)
+        .map((element) => element.className),
+    };
+  });
+  assert(fit.inViewport && fit.footerVisible, `dialog did not fit: ${JSON.stringify(fit)}`);
+  assert.deepEqual(fit.clipped, [], "dialog contents were clipped");
+}
+
 async function createScenario(browser, viewport, state) {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
@@ -358,7 +428,7 @@ try {
     await finishScenario(loadingRun, viewport, "loading");
 
     const emptyRun = await createScenario(browser, viewport, "empty");
-    await emptyRun.page.getByText("No profiles yet", { exact: true }).waitFor();
+    await emptyRun.page.getByRole("heading", { name: "No games yet" }).waitFor();
     await emptyRun.page.screenshot({
       path: path.join(artifactDir, `final-empty-${viewport.width}x${viewport.height}.png`),
     });
@@ -391,16 +461,16 @@ try {
     assert.equal(await page.evaluate(() => window.__qaClipboard), launchOptions);
     await page.getByRole("button", { name: "Open in Steam" }).click();
     await page.getByText("Opening Rust in Steam.", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Discover" }).click();
-    await page.getByRole("button", { name: "Scan Steam" }).click();
-    await page.getByRole("heading", { name: "Steam library · /mnt/fast/SteamLibrary" }).waitFor();
-    await page.getByRole("heading", { name: "Steam library · /home/qa/.local/share/Steam" }).waitFor();
-    const libraryGroups = await page.getByRole("heading", { name: /Steam library ·/ }).allTextContents();
+    await page.getByRole("button", { name: "Add game" }).click();
+    await page.getByRole("button", { name: /Counter-Strike 2/ }).waitFor();
+    const steamOffered = await page.getByRole("list", { name: "Steam" }).getByRole("button").allInnerTexts();
+    assert.equal(await page.getByRole("button", { name: /Browse/ }).count(), 0);
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Displays" }).click();
     await page.getByText(/Physical profile testing is unavailable on Gamescope/i).waitFor();
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Application settings", exact: true }).first().waitFor();
-    await page.getByRole("button", { name: "Games" }).click();
+    await page.getByRole("button", { name: "Rust" }).click();
     await page.getByRole("heading", { name: "Rust" }).waitFor();
     await page.getByRole("button", { name: "Generate launch options" }).click();
     await page.getByText(launchOptions, { exact: true }).waitFor();
@@ -415,8 +485,51 @@ try {
     await finishScenario(interactionRun, viewport, "gamescope-interaction", {
       clipboard: await page.evaluate(() => window.__qaClipboard),
       launchSteamInvoke: launchInvoke,
-      libraryGroups,
+      steamOffered,
     });
+  }
+
+  for (const viewport of requiredViewports) {
+    const run = await createScenario(browser, viewport, "add-game");
+    const { page } = run;
+    const capture = (name) => page.screenshot({
+      path: path.join(artifactDir, `final-add-game-${name}-${viewport.width}x${viewport.height}.png`),
+    });
+    await page.getByRole("heading", { name: "No games yet" }).waitFor();
+    await capture("start");
+    await page.locator(".app-main").getByRole("button", { name: "Add game" }).click();
+    await page.getByRole("button", { name: /Diablo IV/ }).waitFor();
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute("type")), "search",
+      "search was not ready to type in",
+    );
+    await assertDialogFits(page);
+    await capture("list");
+
+    await page.keyboard.type("counter");
+    assert.equal(await page.getByRole("button", { name: /Diablo IV/ }).count(), 0);
+    await page.getByRole("button", { name: /Counter-Strike 2/ }).click();
+    assert(await page.getByRole("button", { name: "Add game" }).isDisabled());
+    await assertDialogFits(page);
+    await capture("needs-program");
+    await page.getByRole("button", { name: "Browse for its .exe" }).click();
+    await page.getByRole("button", { name: "Remove cs2.exe" }).waitFor();
+    await page.getByRole("button", { name: "Back" }).click();
+
+    await page.getByRole("button", { name: /Diablo IV/ }).click();
+    await page.getByText(/is running, so your screen changes/).waitFor();
+    await assertDialogFits(page);
+    await capture("check");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Diablo IV" }).waitFor();
+    await page.getByText("Diablo IV added.", { exact: true }).waitFor();
+    await capture("added");
+    const saved = (await page.evaluate(() => window.__qaInvocations))
+      .filter((entry) => entry.command === "save_profile");
+    assert.equal(saved.length, 1);
+    assert.deepEqual(saved[0].args.profile.game.executableMatchers, [{ executableName: "Diablo IV.exe" }]);
+    assert.deepEqual(saved[0].args.profile.displaySettings.gameResolution, { width: 1920, height: 1440 });
+    await finishScenario(run, viewport, "add-game");
   }
 
   const conceptRun = await createScenario(browser, conceptViewport, "populated");

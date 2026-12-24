@@ -557,3 +557,30 @@ fn watcher_requires_two_successive_identical_polls_without_sleeping() {
     assert_eq!(watcher.observe(running.clone()), None);
     assert_eq!(watcher.observe(running.clone()), Some(running));
 }
+
+#[test]
+fn watcher_ignores_processes_nobody_is_watching() {
+    let watched = ["game.exe"];
+    let mut watcher = ProcessWatcher::debouncer();
+    let busy = |poll: u32| {
+        processes(&[(7, "game.exe"), (100 + poll, "unrelated.exe")])
+            .watching(watched, ExecutableCaseSensitivity::Insensitive)
+    };
+
+    assert_eq!(watcher.observe(busy(0)), None);
+    assert_eq!(
+        watcher.observe(busy(1)),
+        Some(processes(&[(7, "game.exe")]))
+    );
+    assert_eq!(watcher.observe(busy(2)), None);
+}
+
+#[test]
+fn watcher_treats_a_game_with_changing_child_processes_as_still_running() {
+    let mut watcher = ProcessWatcher::debouncer();
+    let game = |child: u32| processes(&[(7, "game.exe"), (child, "game.exe")]);
+
+    assert_eq!(watcher.observe(game(100)), None);
+    assert!(watcher.observe(game(101)).is_some());
+    assert_eq!(watcher.observe(game(102)), None);
+}

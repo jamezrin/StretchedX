@@ -1,10 +1,4 @@
-import {
-  Compass,
-  Gamepad2,
-  Monitor,
-  Settings,
-  ShieldCheck,
-} from "lucide-react";
+import { Monitor, Plus, Settings, ShieldCheck } from "lucide-react";
 
 import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
@@ -22,7 +16,7 @@ import {
 } from "@/components/ui/sidebar";
 import type { GameProfile } from "@/lib/tauri";
 
-export type AppPage = "games" | "discover" | "displays" | "settings";
+export type AppPage = "games" | "displays" | "settings";
 
 type GameSidebarProps = {
   page: AppPage;
@@ -30,13 +24,13 @@ type GameSidebarProps = {
   selectedProfileId: string | null;
   onPageChange: (page: AppPage) => void;
   onProfileChange: (profileId: string) => void;
+  /** Null until GameResX has loaded what adding a game needs. */
+  onAddGame: (() => void) | null;
   onRestore: () => Promise<void>;
   canRestore: boolean;
 };
 
 const navigation = [
-  { page: "games" as const, label: "Games", icon: Gamepad2 },
-  { page: "discover" as const, label: "Discover", icon: Compass },
   { page: "displays" as const, label: "Displays", icon: Monitor },
   { page: "settings" as const, label: "Settings", icon: Settings },
 ];
@@ -49,6 +43,7 @@ export function GameSidebar({
   selectedProfileId,
   onPageChange,
   onProfileChange,
+  onAddGame,
   onRestore,
   canRestore,
 }: GameSidebarProps) {
@@ -64,8 +59,42 @@ export function GameSidebar({
         >
           GameRes<span>X</span>
         </Button>
+        <Button
+          className="add-game-button" disabled={onAddGame === null}
+          onClick={() => onAddGame?.()}
+        >
+          <Plus data-icon="inline-start" /> Add game
+        </Button>
       </SidebarHeader>
       <SidebarContent>
+        <SidebarGroup className="games-group">
+          <SidebarGroupLabel>YOUR GAMES</SidebarGroupLabel>
+          <SidebarGroupContent>
+            {profiles.length === 0 ? <p className="games-empty">None yet</p> : null}
+            <SidebarMenu aria-label="Game profiles">
+              {profiles.map((profile, index) => (
+                <SidebarMenuItem key={profile.id}>
+                  <SidebarMenuButton
+                    type="button"
+                    isActive={page === "games" && selectedProfileId === profile.id}
+                    aria-current={page === "games" && selectedProfileId === profile.id ? "page" : undefined}
+                    onClick={() => onProfileChange(profile.id)}
+                  >
+                    <span
+                      className="game-artwork"
+                      data-tone={artworkTone[index % artworkTone.length]}
+                      aria-hidden="true"
+                    >
+                      {profile.game.name.slice(0, 1)}
+                    </span>
+                    <span>{profile.game.name}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        <Separator />
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu className="primary-navigation" aria-label="Primary navigation">
@@ -79,36 +108,6 @@ export function GameSidebar({
                   >
                     <Icon aria-hidden="true" />
                     <span>{label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <Separator />
-        <SidebarGroup className="games-group">
-          <SidebarGroupLabel>GAMES</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu aria-label="Game profiles">
-              {profiles.map((profile, index) => (
-                <SidebarMenuItem key={profile.id}>
-                  <SidebarMenuButton
-                    type="button"
-                    isActive={page === "games" && selectedProfileId === profile.id}
-                    aria-current={page === "games" && selectedProfileId === profile.id ? "page" : undefined}
-                    onClick={() => {
-                      onProfileChange(profile.id);
-                      onPageChange("games");
-                    }}
-                  >
-                    <span
-                      className="game-artwork"
-                      data-tone={artworkTone[index % artworkTone.length]}
-                      aria-hidden="true"
-                    >
-                      {profile.game.name.slice(0, 1)}
-                    </span>
-                    <span>{profile.game.name}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}

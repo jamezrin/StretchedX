@@ -11,7 +11,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { AppStatus, Display, GameProfile } from "@/lib/tauri";
+import type { AppStatus, Display, GameProfile, Program } from "@/lib/tauri";
 import type { EditableDisplaySettings } from "@/lib/profile-math";
 
 type GamesPageProps = {
@@ -21,7 +21,7 @@ type GamesPageProps = {
   selectedDraft: GameProfile | null;
   displays: Display[];
   status: AppStatus | null;
-  onDiscover: () => void;
+  onAddGame: (() => void) | null;
   onSave: (profile: GameProfile) => Promise<void>;
   onDraftChange: (profile: GameProfile) => void;
   onDelete: (profileId: string) => Promise<void>;
@@ -29,6 +29,7 @@ type GamesPageProps = {
   onTest: (profileId: string) => Promise<void>;
   onGamescopeLaunchOptions: (settings: EditableDisplaySettings) => Promise<string>;
   onLaunchSteamGame: (appId: number) => Promise<void>;
+  onBrowseForProgram: (profile: GameProfile) => Promise<Program | null>;
 };
 
 export function GamesPage({
@@ -38,7 +39,7 @@ export function GamesPage({
   selectedDraft,
   displays,
   status,
-  onDiscover,
+  onAddGame,
   onSave,
   onDraftChange,
   onDelete,
@@ -46,6 +47,7 @@ export function GamesPage({
   onTest,
   onGamescopeLaunchOptions,
   onLaunchSteamGame,
+  onBrowseForProgram,
 }: GamesPageProps) {
   if (loading) {
     return (
@@ -77,15 +79,17 @@ export function GamesPage({
       <Empty>
         <EmptyHeader>
           <EmptyMedia variant="icon"><Gamepad2 /></EmptyMedia>
-          <EmptyTitle>No profiles yet</EmptyTitle>
+          <EmptyTitle role="heading" aria-level={1}>No games yet</EmptyTitle>
           <EmptyDescription>
-            Discover an installed Steam game to create the first display profile.
+            {status.capabilities.physicalSwitching
+              ? "Add a game from any launcher. GameResX changes your screen when it starts and puts it back when it closes."
+              : "Add a Steam game to choose its shape and get the launch options for it."}
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button onClick={onDiscover}>
+          <Button disabled={onAddGame === null} onClick={() => onAddGame?.()}>
             <Plus data-icon="inline-start" />
-            Discover Steam games
+            Add game
           </Button>
         </EmptyContent>
       </Empty>
@@ -106,6 +110,7 @@ export function GamesPage({
       onTest={onTest}
       onGamescopeLaunchOptions={onGamescopeLaunchOptions}
       onLaunchSteamGame={onLaunchSteamGame}
+      onBrowseForProgram={onBrowseForProgram}
     />
   );
 }

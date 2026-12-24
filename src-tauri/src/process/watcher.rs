@@ -1,86 +1,49 @@
-use std::time::Duration;
+use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use tokio::{sync::mpsc, time};
 
-use crate::{error::AppError, process::ProcessSnapshot};
-
-pub const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(500);
+use crate::{
+    error::AppError,
+    process::{ExecutableCaseSensitivity, ProcessSnapshot},
+};
 
 #[async_trait]
 pub trait ProcessSource: Send + Sync {
     async fn snapshot(&self) -> Result<ProcessSnapshot, AppError>;
 }
 
-/// Polling coordinator with a separately testable, wall-clock-free debouncer.
+/// Wall-clock-free debouncer over already narrowed process snapshots.
+///
+/// Callers must first drop unwatched processes with [`ProcessSnapshot::watching`]. Transitions are
+/// keyed by which executables run, not by process ID, so a game that keeps spawning helpers with
+/// its own name still settles.
+#[derive(Default)]
 pub struct ProcessWatcher {
-    poll_interval: Duration,
-    emitted: Option<ProcessSnapshot>,
-    candidate: Option<ProcessSnapshot>,
-}
-
-impl Default for ProcessWatcher {
-    fn default() -> Self {
-        Self::new(PROCESS_POLL_INTERVAL)
-    }
+    emitted: Option<BTreeSet<String>>,
+    candidate: Option<BTreeSet<String>>,
 }
 
 impl ProcessWatcher {
-    pub fn new(poll_interval: Duration) -> Self {
-        Self {
-            poll_interval,
-            emitted: None,
-            candidate: None,
-        }
-    }
-
     pub fn debouncer() -> Self {
         Self::default()
     }
 
-    /// Observes one poll and returns a transition only after it occurs twice.
+    /// Observes one poll and returns a transition only after it occurs twice in a row.
     pub fn observe(&mut self, snapshot: ProcessSnapshot) -> Option<ProcessSnapshot> {
-        let snapshot = snapshot.normalized();
+        let running = snapshot.running_executables(ExecutableCaseSensitivity::platform_default());
 
-        if self.emitted.as_ref() == Some(&snapshot) {
+        if self.emitted.as_ref() == Some(&running) {
             self.candidate = None;
             return None;
         }
 
-        if self.candidate.as_ref() == Some(&snapshot) {
+        if self.candidate.as_ref() == Some(&running) {
             self.candidate = None;
-            self.emitted = Some(snapshot.clone());
-            return Some(snapshot);
+            self.emitted = Some(running);
+            return Some(snapshot.normalized());
         }
 
-        self.candidate = Some(snapshot);
+        self.candidate = Some(running);
         None
-    }
-
-    pub async fn poll_once<S: ProcessSource + ?Sized>(
-        &mut self,
-        source: &S,
-    ) -> Result<Option<ProcessSnapshot>, AppError> {
-        source
-            .snapshot()
-            .await
-            .map(|snapshot| self.observe(snapshot))
-    }
-
-    pub async fn run<S: ProcessSource>(
-        mut self,
-        source: S,
-        sender: mpsc::Sender<ProcessSnapshot>,
-    ) -> Result<(), AppError> {
-        let mut interval = time::interval(self.poll_interval);
-
-        loop {
-            interval.tick().await;
-            if let Some(snapshot) = self.poll_once(&source).await?
-                && sender.send(snapshot).await.is_err()
-            {
-                return Ok(());
-            }
-        }
     }
 }

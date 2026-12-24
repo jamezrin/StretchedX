@@ -1,210 +1,21 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
-import type {
-  AppEventHandlers,
-  AppSettings,
-  AppStatus,
-  Display,
-  GameProfile,
-  GameResXApi,
-  SteamGame,
-} from "@/lib/tauri";
+import { MemoryApi, profile } from "@/__tests__/memory-api";
 import { settleEventListeners } from "@/lib/tauri";
-
-const capabilities: AppStatus["capabilities"] = {
-  gameResolution: true,
-  outputResolution: true,
-  refreshRate: true,
-  scalingStretch: true,
-  scalingFit: true,
-  scalingFill: true,
-  scalingInteger: true,
-  scalingNative: true,
-  physicalSwitching: true,
-  snapshotRestoration: true,
-  launchWrapping: false,
-};
-
-const status: AppStatus = {
-  backend: { kind: "windows_native", name: "Windows native" },
-  capabilities,
-  automationPaused: false,
-  canResumeAutomation: true,
-  activeProfileIds: [],
-  recovery: { state: "none" },
-  startupErrors: [],
-  testSecondsRemaining: null,
-  shuttingDown: false,
-};
-
-const profile: GameProfile = {
-  schemaVersion: 1,
-  id: "11111111-1111-4111-8111-111111111111",
-  game: {
-    id: "22222222-2222-4222-8222-222222222222",
-    name: "Rust",
-    steamAppId: 252490,
-    executableMatchers: [{ executableName: "RustClient.exe" }],
-    artwork: null,
-  },
-  targetDisplayId: "display-main",
-  displaySettings: {
-    gameResolution: { width: 1920, height: 1440 },
-    outputResolution: { width: 2560, height: 1440 },
-    refreshRateMillihertz: 240_000,
-    scalingMode: "stretch",
-    fullscreen: true,
-  },
-  automationRules: {
-    applyOnProcessStart: true,
-    restoreOnFinalProcessExit: true,
-  },
-  enabled: true,
-};
-
-const display: Display = {
-  id: "display-main",
-  name: "Gigabyte FO27Q2",
-  currentMode: {
-    resolution: { width: 2560, height: 1440 },
-    refreshRateMillihertz: 240_000,
-  },
-  availableModes: [
-    {
-      resolution: { width: 2560, height: 1440 },
-      refreshRateMillihertz: 240_000,
-    },
-    {
-      resolution: { width: 1920, height: 1440 },
-      refreshRateMillihertz: 144_000,
-    },
-    {
-      resolution: { width: 1920, height: 1080 },
-      refreshRateMillihertz: 60_000,
-    },
-  ],
-  primary: true,
-};
-
-const settings: AppSettings = {
-  schemaVersion: 1,
-  startWithOs: false,
-  closeToTray: true,
-  watcherPollIntervalMs: 500,
-};
-
-class MemoryApi implements GameResXApi {
-  status = structuredClone(status);
-  profiles = [structuredClone(profile)];
-  displays = [structuredClone(display)];
-  settings = structuredClone(settings);
-  steamGames: SteamGame[] = [
-    {
-      appId: 730,
-      name: "Counter-Strike 2",
-      installDir: "/steam/cs2",
-      manifestPath: "/steam/appmanifest_730.acf",
-    },
-  ];
-  handlers: AppEventHandlers | null = null;
-  calls: string[] = [];
-  saveCalls: GameProfile[] = [];
-  applyCalls: string[] = [];
-  testCalls: string[] = [];
-  getStatusCalls = 0;
-  listDisplayCalls = 0;
-  saveError: unknown = null;
-  deleteError: unknown = null;
-  revertError: unknown = null;
-  testError: unknown = null;
-  testResult: Promise<void> | null = null;
-  listenError: unknown = null;
-
-  async getStatus() {
-    this.getStatusCalls += 1;
-    return structuredClone(this.status);
-  }
-  async listProfiles() {
-    return structuredClone(this.profiles);
-  }
-  async listDisplays() {
-    this.listDisplayCalls += 1;
-    return structuredClone(this.displays);
-  }
-  async getSettings() {
-    return structuredClone(this.settings);
-  }
-  async saveProfile(next: GameProfile) {
-    this.calls.push("save");
-    this.saveCalls.push(structuredClone(next));
-    if (this.saveError) throw this.saveError;
-    this.profiles = this.profiles.map((item) =>
-      item.id === next.id ? structuredClone(next) : item,
-    );
-  }
-  async deleteProfile(profileId: string) {
-    if (this.deleteError) throw this.deleteError;
-    this.profiles = this.profiles.filter((item) => item.id !== profileId);
-  }
-  async applyProfile(profileId: string) {
-    this.calls.push("apply");
-    this.applyCalls.push(profileId);
-  }
-  async restoreDesktop() {}
-  async testProfile(profileId: string) {
-    this.testCalls.push(profileId);
-    if (this.testResult) await this.testResult;
-    if (this.testError) throw this.testError;
-    this.status = {
-      ...this.status,
-      activeProfileIds: [profileId],
-      testSecondsRemaining: 15,
-    };
-    this.handlers?.onTestCountdown({
-      profileId,
-      secondsRemaining: 15,
-    });
-  }
-  async keepTest() {
-    this.status = { ...this.status, testSecondsRemaining: null };
-    this.handlers?.onStatus(structuredClone(this.status));
-  }
-  async revertTest() {
-    if (this.revertError) throw this.revertError;
-    this.status = {
-      ...this.status,
-      activeProfileIds: [],
-      testSecondsRemaining: null,
-    };
-    this.handlers?.onStatus(structuredClone(this.status));
-  }
-  async discoverSteam() {
-    return structuredClone(this.steamGames);
-  }
-  async gamescopeLaunchOptions() {
-    return "gamescope -w 1920 -h 1440 -- %command%";
-  }
-  async launchSteamGame() {}
-  async saveSettings(next: AppSettings) {
-    this.settings = structuredClone(next);
-  }
-  async listen(handlers: AppEventHandlers) {
-    if (this.listenError) throw this.listenError;
-    this.handlers = handlers;
-    return () => {
-      this.handlers = null;
-    };
-  }
-}
 
 async function renderLoaded(api = new MemoryApi()) {
   const user = userEvent.setup();
   render(<App api={api} />);
   await screen.findByRole("heading", { name: "Rust" });
   return { api, user };
+}
+
+async function replaceProgram(user: UserEvent, current: string, next: string) {
+  await user.click(screen.getByRole("button", { name: `Remove ${current}` }));
+  await user.type(screen.getByRole("textbox", { name: "Program name" }), `${next}{Enter}`);
 }
 
 describe("GameResX app", () => {
@@ -231,19 +42,96 @@ describe("GameResX app", () => {
     expect(within(derived).getByText("−25%")).toBeInTheDocument();
   });
 
-  it("edits a profile with presets and saves the visible draft", async () => {
-    const { user } = await renderLoaded();
+  it("edits a profile with shapes and saves the visible draft", async () => {
+    const { api, user } = await renderLoaded();
+    expect(screen.getByRole("radio", { name: "4:3" })).toBeChecked();
 
-    await user.click(screen.getByRole("radio", { name: "Performance 4:3" }));
+    await user.click(within(screen.getByRole("radiogroup", { name: "Shape" })).getByRole("radio", { name: "Native" }));
 
-    expect(screen.getByText("1.333×")).toBeInTheDocument();
-    expect(screen.getByText("−66.7%")).toBeInTheDocument();
+    expect(screen.getByText("1.000×")).toBeInTheDocument();
 
-    await user.clear(screen.getByLabelText("Executable"));
-    await user.type(screen.getByLabelText("Executable"), "Rust.exe");
+    await replaceProgram(user, "RustClient.exe", "Rust.exe");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByText("Changes saved.")).toBeInTheDocument();
+    expect(api.saveCalls.at(-1)?.displaySettings).toMatchObject({
+      gameResolution: { width: 2560, height: 1440 }, scalingMode: "native",
+    });
+  });
+
+  it("takes a shape from the monitor's own modes", async () => {
+    const api = new MemoryApi();
+    const fullHd = { width: 1920, height: 1080 };
+    api.displays[0] = {
+      ...api.displays[0], nativeResolution: fullHd,
+      currentMode: { resolution: fullHd, refreshRateMillihertz: 60_000 },
+      availableModes: [
+        { resolution: fullHd, refreshRateMillihertz: 60_000 },
+        { resolution: { width: 1280, height: 960 }, refreshRateMillihertz: 60_000 },
+      ],
+    };
+    const { user } = await renderLoaded(api);
+
+    await user.click(screen.getByRole("radio", { name: "4:3" }));
+
+    expect(screen.getByRole("combobox", { name: "Game Resolution" })).toHaveTextContent("1280 × 960");
+    expect(screen.getByRole("combobox", { name: "Output Resolution" })).toHaveTextContent("1920 × 1080");
+    expect(screen.queryByRole("radio", { name: "5:4" })).not.toBeInTheDocument();
+  });
+
+  it("says when a profile uses a resolution the monitor does not have", async () => {
+    const api = new MemoryApi();
+    api.profiles[0].displaySettings.gameResolution = { width: 1600, height: 1200 };
+    await renderLoaded(api);
+
+    expect(screen.getByRole("combobox", { name: "Game Resolution" })).toHaveTextContent("1600 × 1200");
+    expect(screen.getByText("Gigabyte FO27Q2 has no 1600 × 1200 mode. Choose another resolution."))
+      .toBeInTheDocument();
+  });
+
+  it("keeps the shape when only the refresh rate changes", async () => {
+    const { user } = await renderLoaded();
+
+    await user.click(screen.getByRole("combobox", { name: "Refresh Rate" }));
+    await user.click(screen.getByRole("option", { name: "System default" }));
+
+    expect(screen.getByRole("radio", { name: "4:3" })).toBeChecked();
+  });
+
+  it("pauses and resumes automation from the status line", async () => {
+    const { api, user } = await renderLoaded();
+    expect(screen.getByText("Automation active")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Pause automation" }));
+    expect(await screen.findByText("Automation paused")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Resume automation" }));
+
+    expect(await screen.findByText("Automation active")).toBeInTheDocument();
+    expect(api.pauseCalls).toEqual([true, false]);
+  });
+
+  it("explains why automation cannot be resumed yet", async () => {
+    const api = new MemoryApi();
+    api.status.automationPaused = true;
+    api.status.canResumeAutomation = false;
+    await renderLoaded(api);
+
+    const resume = screen.getByRole("button", { name: "Resume automation" });
+    expect(resume).toBeDisabled();
+    expect(resume).toHaveAccessibleDescription("Restore the desktop before resuming automation.");
+  });
+
+  it("reports a failure to pause", async () => {
+    const api = new MemoryApi();
+    api.pauseError = {
+      category: "internal", code: "shutting_down", message: "GameResX is closing.", platformCode: null,
+    };
+    const { user } = await renderLoaded(api);
+
+    await user.click(screen.getByRole("button", { name: "Pause automation" }));
+
+    expect(await screen.findByText("GameResX is closing.")).toBeInTheDocument();
+    expect(screen.getByText("Automation active")).toBeInTheDocument();
   });
 
   it("disables unsupported capability controls with an explanation", async () => {
@@ -268,36 +156,41 @@ describe("GameResX app", () => {
     ).toBeInTheDocument();
   });
 
-  it("navigates to Discover and creates a Steam profile", async () => {
+  it("watches every program listed for a game", async () => {
     const { api, user } = await renderLoaded();
 
-    await user.click(screen.getByRole("button", { name: "Discover" }));
-    expect(
-      await screen.findByRole("heading", { name: "Discover Steam games" }),
-    ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Scan Steam" }));
-    expect(await screen.findByText("Counter-Strike 2")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create profile" }));
-    expect(await screen.findByRole("heading", { name: "Counter-Strike 2" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Executable")).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
-    expect(api.saveCalls.at(-1)?.enabled).toBe(false);
-    expect(api.saveCalls.at(-1)?.game.executableMatchers).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Add another program" }));
+    await user.type(screen.getByRole("textbox", { name: "Program name" }), "Rust{Enter}");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(api.saveCalls).toHaveLength(1));
+    expect(api.saveCalls.at(-1)?.game.executableMatchers).toEqual([
+      { executableName: "RustClient.exe" }, { executableName: "Rust.exe" },
+    ]);
   });
 
-  it("groups discovered games by Steam library", async () => {
+  it("needs a program before a game can be saved", async () => {
+    const { user } = await renderLoaded();
+
+    await user.click(screen.getByRole("button", { name: "Remove RustClient.exe" }));
+
+    expect(screen.getByText("Choose the program that starts when you play this game.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("finds a game's program in the folder Steam installed it to", async () => {
     const api = new MemoryApi();
-    api.steamGames = [
-      { appId: 730, name: "Counter-Strike 2", installDir: "/steam-a/common/Counter-Strike 2", manifestPath: "/steam-a/steamapps/appmanifest_730.acf" },
-      { appId: 1145360, name: "Hades", installDir: "/steam-b/common/Hades", manifestPath: "/steam-b/steamapps/appmanifest_1145360.acf" },
-    ];
+    api.found.steam = [{
+      appId: 252490, name: "Rust", installDir: "D:\\Steam\\steamapps\\common\\Rust", manifestPath: "",
+    }];
+    api.picked = { name: "Rust", executableName: "RustLauncher.exe", icon: null, steamAppId: 252490 };
     const { user } = await renderLoaded(api);
 
-    await user.click(screen.getByRole("button", { name: "Discover" }));
-    await user.click(screen.getByRole("button", { name: "Scan Steam" }));
+    await user.click(screen.getByRole("button", { name: "Add another program" }));
+    await user.click(screen.getByRole("button", { name: "Browse for its .exe" }));
 
-    expect(await screen.findByRole("heading", { name: "Steam library · /steam-a" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Steam library · /steam-b" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Remove RustLauncher.exe" })).toBeInTheDocument();
+    expect(api.pickFolders).toEqual(["D:\\Steam\\steamapps\\common\\Rust"]);
   });
 
   it("shows a useful empty state when no displays are connected", async () => {
@@ -400,7 +293,7 @@ describe("GameResX app", () => {
     api.profiles = [];
     const user = userEvent.setup();
     render(<App api={api} />);
-    await screen.findByText("No profiles yet");
+    await screen.findByRole("heading", { name: "No games yet" });
 
     await user.click(screen.getByRole("button", { name: "Displays" }));
 
@@ -423,8 +316,7 @@ describe("GameResX app", () => {
 
   it("persists a dirty profile before Apply so the backend uses visible values", async () => {
     const { api, user } = await renderLoaded();
-    await user.clear(screen.getByLabelText("Executable"));
-    await user.type(screen.getByLabelText("Executable"), "Rust.exe");
+    await replaceProgram(user, "RustClient.exe", "Rust.exe");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Apply profile" }));
@@ -440,8 +332,7 @@ describe("GameResX app", () => {
       message: "The profile file is read-only.", platformCode: 5,
     };
     const { user } = await renderLoaded(api);
-    await user.clear(screen.getByLabelText("Executable"));
-    await user.type(screen.getByLabelText("Executable"), "Rust.exe");
+    await replaceProgram(user, "RustClient.exe", "Rust.exe");
     await user.click(screen.getByRole("button", { name: "Apply profile" }));
 
     expect(await screen.findByText("The profile file is read-only.")).toBeInTheDocument();
@@ -466,6 +357,7 @@ describe("GameResX app", () => {
     const api = new MemoryApi();
     api.displays.push({
       id: "display-projector", name: "Projector", primary: false,
+      nativeResolution: { width: 1280, height: 720 },
       currentMode: { resolution: { width: 1280, height: 720 }, refreshRateMillihertz: 60_000 },
       availableModes: [{ resolution: { width: 1280, height: 720 }, refreshRateMillihertz: 60_000 }],
     });
@@ -516,7 +408,7 @@ describe("GameResX app", () => {
     await user.type(screen.getByLabelText("Watcher polling"), "50");
     expect(screen.getByText("Enter a value from 100 through 60000.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Games" }));
+    await user.click(screen.getByRole("button", { name: "Rust" }));
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("switch", { name: "Start with OS" })).toBeChecked();
     expect(screen.getByLabelText("Watcher polling")).toHaveValue(50);

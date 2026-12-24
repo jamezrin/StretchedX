@@ -88,6 +88,8 @@ export type DisplayMode = {
 export type Display = {
   id: string;
   name: string;
+  /** The panel's own resolution, whatever the desktop is set to right now. */
+  nativeResolution: Resolution;
   currentMode: DisplayMode;
   availableModes: DisplayMode[];
   primary: boolean;
@@ -98,6 +100,22 @@ export type SteamGame = {
   name: string;
   installDir: string;
   manifestPath: string;
+};
+
+/** A program a profile can watch for. */
+export type Program = {
+  name: string;
+  executableName: string;
+  /** A PNG data URI. */
+  icon: string | null;
+  steamAppId: number | null;
+};
+
+export type FoundGames = {
+  /** Programs with a window open, starting with the one used last. */
+  running: Program[];
+  steam: SteamGame[];
+  errors: AppError[];
 };
 
 export type AppSettings = {
@@ -134,10 +152,13 @@ export interface GameResXApi {
   deleteProfile(profileId: string): Promise<void>;
   applyProfile(profileId: string): Promise<void>;
   restoreDesktop(): Promise<void>;
+  setAutomationPaused(paused: boolean): Promise<void>;
   testProfile(profileId: string): Promise<void>;
   keepTest(): Promise<void>;
   revertTest(): Promise<void>;
-  discoverSteam(): Promise<SteamGame[]>;
+  findGames(): Promise<FoundGames>;
+  /** Opens the system's file picker. Resolves to null when the user changes their mind. */
+  chooseProgram(startFolder: string | null): Promise<Program | null>;
   gamescopeLaunchOptions(settings: EditableDisplaySettings): Promise<string>;
   launchSteamGame(appId: number): Promise<void>;
   saveSettings(settings: AppSettings): Promise<void>;
@@ -173,11 +194,15 @@ class TauriGameResXApi implements GameResXApi {
   applyProfile = (profileId: string) =>
     invoke<void>("apply_profile", { profileId });
   restoreDesktop = () => invoke<void>("restore_desktop");
+  setAutomationPaused = (paused: boolean) =>
+    invoke<void>("set_automation_paused", { paused });
   testProfile = (profileId: string) =>
     invoke<void>("test_profile", { profileId });
   keepTest = () => invoke<void>("keep_test");
   revertTest = () => invoke<void>("revert_test");
-  discoverSteam = () => invoke<SteamGame[]>("discover_steam");
+  findGames = () => invoke<FoundGames>("find_games");
+  chooseProgram = (startFolder: string | null) =>
+    invoke<Program | null>("choose_program", { startFolder });
   gamescopeLaunchOptions = (settings: EditableDisplaySettings) =>
     invoke<string>("gamescope_launch_options", { settings });
   launchSteamGame = (appId: number) =>
@@ -280,7 +305,7 @@ class WebPreviewGameResXApi implements GameResXApi {
     throw {
       category: "unsupported",
       code: "unsupported_display_enumeration",
-      message: "Gamescope launch wrapping does not enumerate physical displays.",
+      message: "Your monitors could not be detected.",
       platformCode: null,
     } satisfies AppError;
   }
@@ -312,6 +337,10 @@ class WebPreviewGameResXApi implements GameResXApi {
     };
     this.handlers?.onStatus(structuredClone(this.status));
   }
+  async setAutomationPaused(paused: boolean) {
+    this.status = { ...this.status, automationPaused: paused };
+    this.handlers?.onStatus(structuredClone(this.status));
+  }
   async testProfile(profileId: string) {
     this.status = {
       ...this.status,
@@ -327,34 +356,44 @@ class WebPreviewGameResXApi implements GameResXApi {
   async revertTest() {
     await this.restoreDesktop();
   }
-  async discoverSteam() {
-    return [
-      {
-        appId: 730,
-        name: "Counter-Strike 2",
-        installDir: "/preview/steam/Counter-Strike 2",
-        manifestPath: "/preview/steam/appmanifest_730.acf",
-      },
-      {
-        appId: 1172470,
-        name: "Apex Legends",
-        installDir: "/preview/steam/Apex Legends",
-        manifestPath: "/preview/steam/appmanifest_1172470.acf",
-      },
-      {
-        appId: 1145360,
-        name: "Hades",
-        installDir: "/preview/steam/Hades",
-        manifestPath: "/preview/steam/appmanifest_1145360.acf",
-      },
-    ];
+  async findGames() {
+    return {
+      running: [
+        { name: "Diablo IV", executableName: "Diablo IV.exe", icon: null, steamAppId: null },
+        { name: "Discord", executableName: "Discord.exe", icon: null, steamAppId: null },
+      ],
+      steam: [
+        {
+          appId: 730,
+          name: "Counter-Strike 2",
+          installDir: "/preview/steam/Counter-Strike 2",
+          manifestPath: "/preview/steam/appmanifest_730.acf",
+        },
+        {
+          appId: 1172470,
+          name: "Apex Legends",
+          installDir: "/preview/steam/Apex Legends",
+          manifestPath: "/preview/steam/appmanifest_1172470.acf",
+        },
+        {
+          appId: 1145360,
+          name: "Hades",
+          installDir: "/preview/steam/Hades",
+          manifestPath: "/preview/steam/appmanifest_1145360.acf",
+        },
+      ],
+      errors: [],
+    };
+  }
+  async chooseProgram() {
+    return { name: "My game", executableName: "MyGame.exe", icon: null, steamAppId: null };
   }
   async gamescopeLaunchOptions(settings: EditableDisplaySettings) {
     const game = settings.gameResolution;
     const output = settings.outputResolution;
     const refresh = settings.refreshRateMillihertz === null
       ? ""
-      : ` -r ${(settings.refreshRateMillihertz / 1000).toFixed(3).replace(/\.?0+$/, "")}`;
+      : ` -r ${Math.round(settings.refreshRateMillihertz / 1000)}`;
     const scaler = settings.scalingMode === "native" ? "auto" : settings.scalingMode;
     const fullscreen = settings.fullscreen ? " -f" : "";
     return `gamescope -w ${game.width} -h ${game.height} -W ${output.width} -H ${output.height}${refresh} -S ${scaler}${fullscreen} -- %command%`;

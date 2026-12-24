@@ -102,6 +102,29 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         self.paused
     }
 
+    /// Replaces the configured profiles while keeping active layers.
+    ///
+    /// Only edited profiles are evaluated afresh; an unchanged one whose apply failed is not
+    /// retried behind the user's back. Callers must not change a profile that has an active layer.
+    pub fn update_profiles(&mut self, profiles: Vec<GameProfile>) {
+        self.previous_matches.retain(|id, _| {
+            let is_saved = |profile: &&GameProfile| profile.id == *id;
+            self.profiles.iter().find(is_saved) == profiles.iter().find(is_saved)
+        });
+        self.profiles = profiles;
+    }
+
+    /// Drops every process no profile refers to, so unrelated churn never reaches the debouncer.
+    pub fn watched_processes(&self, snapshot: ProcessSnapshot) -> ProcessSnapshot {
+        snapshot.watching(
+            self.profiles
+                .iter()
+                .flat_map(|profile| &profile.game.executable_matchers)
+                .map(|matcher| &matcher.executable_name),
+            self.case_sensitivity,
+        )
+    }
+
     pub fn active_layers(&self) -> &[ActiveProfileLayer] {
         &self.layers
     }

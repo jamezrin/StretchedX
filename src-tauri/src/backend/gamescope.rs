@@ -191,9 +191,16 @@ impl DisplayBackend for GamescopeBackend {
     }
 
     async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        #[cfg(target_os = "linux")]
+        {
+            let displays = super::linux_displays::connected_displays();
+            if !displays.is_empty() {
+                return Ok(displays);
+            }
+        }
         Err(AppError::unsupported(
             "unsupported_display_enumeration",
-            "Gamescope launch wrapping does not enumerate physical displays.",
+            "Your monitors could not be detected.",
         ))
     }
 
@@ -248,17 +255,13 @@ fn gamescope_scaler(scaling_mode: ScalingMode) -> &'static str {
     }
 }
 
+/// Gamescope's `-r` takes a whole number: 3.17 drops anything after the digits, which would turn
+/// 59.94 into 59, and newer versions refuse it.
 fn format_refresh_rate(refresh_rate_millihertz: u32) -> String {
-    let whole_hertz = refresh_rate_millihertz / 1_000;
-    let fractional_millihertz = refresh_rate_millihertz % 1_000;
-    if fractional_millihertz == 0 {
-        return whole_hertz.to_string();
-    }
-
-    let fractional = format!("{fractional_millihertz:03}")
-        .trim_end_matches('0')
-        .to_owned();
-    format!("{whole_hertz}.{fractional}")
+    refresh_rate_millihertz
+        .saturating_add(500)
+        .div_euclid(1_000)
+        .to_string()
 }
 
 fn has_option(help: &str, short: &str, long: &str) -> bool {
@@ -301,8 +304,10 @@ mod tests {
     use super::{GamescopeBackend, format_refresh_rate};
 
     #[test]
-    fn formats_fractional_refresh_without_rounding() {
-        assert_eq!(format_refresh_rate(59_940), "59.94");
+    fn refresh_is_a_whole_number_because_gamescope_ignores_or_rejects_fractions() {
+        assert_eq!(format_refresh_rate(59_940), "60");
+        assert_eq!(format_refresh_rate(143_856), "144");
+        assert_eq!(format_refresh_rate(240_000), "240");
     }
 
     #[test]

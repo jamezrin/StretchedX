@@ -29,6 +29,15 @@ impl Resolution {
     pub fn is_valid(self) -> bool {
         self.width > 0 && self.height > 0
     }
+
+    /// The panel's resolution, given what the monitor prefers and what it shows now. The desktop
+    /// can be set below native, and some televisions prefer a mode below their native one.
+    pub fn native_from(preferred: Option<Self>, current: Self) -> Self {
+        let pixels = |size: Self| u64::from(size.width) * u64::from(size.height);
+        preferred
+            .filter(|preferred| pixels(*preferred) > pixels(current))
+            .unwrap_or(current)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -59,6 +68,8 @@ impl DisplayMode {
 pub struct Display {
     pub id: String,
     pub name: String,
+    /// The panel's own resolution, whatever the desktop is set to right now.
+    pub native_resolution: Resolution,
     pub current_mode: DisplayMode,
     pub available_modes: Vec<DisplayMode>,
     pub primary: bool,

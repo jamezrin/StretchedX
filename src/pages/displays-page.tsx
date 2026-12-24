@@ -188,11 +188,11 @@ export function DisplaysPage({
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><Monitor /></EmptyMedia>
-            <EmptyTitle>{status.capabilities.physicalSwitching ? "No displays found" : "Physical displays are not used"}</EmptyTitle>
+            <EmptyTitle>{status.capabilities.physicalSwitching ? "No displays found" : "No monitor detected"}</EmptyTitle>
             <EmptyDescription>
               {status.capabilities.physicalSwitching
                 ? "Connect a display, then reopen GameResX to inspect its modes."
-                : `${status.backend.name} applies settings around the game launch and does not enumerate or restore physical monitors.`}
+                : "Choose your monitor's resolution and refresh rate in each profile."}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

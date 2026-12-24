@@ -8,7 +8,9 @@ GNU Rust target and its platform-neutral topology conversion is covered by autom
 full Tauri Windows target remains unverified on this Linux host because the MinGW `windres`
 resource compiler is unavailable. `.github/workflows/ci.yml` checks the actual application on a
 Windows MSVC runner, but a configured or passing CI job does not constitute hardware validation.
-The backend has **not** been exercised on Windows display hardware. See the
+On 2026-12-24 a Windows 11 PC with two monitors switched for a game twice and was put back both times
+when the game closed. That run did not follow the steps below, so every scenario is still marked
+**Not run**. See the
 [v0.1 verification boundary](v0.1-verification.md#windows-verification-boundary).
 
 GameResX v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel
@@ -19,8 +21,30 @@ Fill/crop and Integer are reported unsupported by this backend.
 `EnumDisplaySettingsW` exposes whole-Hz nominal refresh buckets. GameResX tracks those entries as
 nominal rather than exact CCD rationals: nominal 60 and 120 Hz may result in exact CCD timings of
 59.94 and 119.88 Hz. Record both the requested nominal value and the rational rate reported after
-apply. On Windows 11 the backend first requests virtual-refresh-rate-aware CCD queries and uses
-matching SetDisplayConfig flags; an older system must exercise the compatible non-aware fallback.
+apply. On Windows 11 the backend first requests virtual-refresh-rate-aware CCD queries for the
+saved desktop and uses matching SetDisplayConfig flags to restore it; an older system must exercise
+the compatible non-aware fallback.
+
+### How a switch is requested
+
+Found on 2026-12-24 with validate-only calls on Windows 11, an RTX 5080 (driver 32.0.16.2147), a
+2560x1440 240 Hz monitor and a 4K portrait monitor beside it:
+
+- Windows refuses a target signal with empty fields (status 87). A switch sends the current signal
+  back when only the game resolution changes, and a complete one otherwise.
+- Windows wants the exact refresh rate. It accepts 119.998 Hz and refuses 120 Hz, although
+  `EnumDisplaySettingsW` lists 120. The exact rates come from DXGI.
+- With the virtual-mode flags, Windows refused to scale most smaller sizes, such as 1920x1080 and
+  1280x1024, to the current signal (status 1610). Without them it accepted every listed size, so a
+  switch is sent without them.
+- With `SDC_ALLOW_CHANGES`, Windows accepted 77 Hz and 1234x777. A pass with that flag proves
+  nothing, so it is not used.
+- After three real switches with Stretch (`scaling=3`), Windows reported Identity (`scaling=1`) each
+  time. Microsoft calls scaling an intent, so a difference is logged and does not undo the switch.
+  Look for `switched the display` in the log, and record both values and whether the picture was
+  stretched.
+- When the main monitor's desktop got narrower, Windows moved the monitor beside it to close the gap.
+  Restoring put it back at its old position.
 
 ## Independent implementation and license notes
 
@@ -76,11 +100,13 @@ journal:
    or Fit for deliberately different sizes.
 3. Apply the profile.
 4. Confirm the selected display reaches the requested source/output sizes and refresh.
-5. Confirm the unrelated display retains its resolution, refresh, rotation, active state, and
-   desktop position.
+5. Confirm the unrelated display retains its resolution, refresh, rotation, and active state. Its
+   desktop position may change: Windows allows no gaps between displays, so it moves a neighbour
+   when the selected display becomes smaller.
 
-Pass: only the selected path changes. Any change to the unrelated path is a failure; capture the
-error/event and verify GameResX immediately restores the baseline snapshot.
+Pass: only the selected path changes, apart from positions. Any other change to the unrelated path
+is a failure; capture the error/event and verify GameResX immediately restores the baseline
+snapshot.
 
 ### 2. Primary and position preservation
 
@@ -88,10 +114,11 @@ error/event and verify GameResX immediately restores the baseline snapshot.
 2. Apply and restore a profile on the non-primary display.
 3. Repeat on the primary display.
 4. After both apply and restore, inspect Windows Display Settings and confirm the primary display,
-   signed desktop coordinates, orientation, and path order did not move.
+   orientation, and path order did not change. After restore, confirm the signed desktop coordinates
+   too.
 
-Pass: the display at desktop origin remains primary and every unrelated source position is exactly
-the baseline value.
+Pass: the display at desktop origin remains primary throughout, and after restore every source
+position is exactly the baseline value.
 
 ### 3. Unsupported mode validation
 

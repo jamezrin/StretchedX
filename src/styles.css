@@ -175,6 +175,17 @@
 .brand span {
   color: var(--primary);
 }
+.app-sidebar .add-game-button {
+  height: 46px;
+  margin-top: 22px;
+  font-size: 16px;
+}
+.games-empty {
+  margin: 0;
+  padding: 0 28px 8px;
+  color: var(--muted-foreground);
+  font-size: 15px;
+}
 .app-sidebar [data-slot="sidebar-group"] {
   padding: 10px 22px;
 }
@@ -339,12 +350,15 @@
 .status-automation svg {
   width: 15px;
   height: 15px;
-  color: var(--destructive);
+  color: var(--muted-foreground);
   fill: transparent;
   stroke-width: 3;
 }
 .status-automation svg[data-active="true"] {
   color: var(--success);
+}
+.status-automation svg[data-active="false"] {
+  color: var(--destructive);
 }
 .status-divider {
   width: 1px;
@@ -386,27 +400,51 @@
   align-items: center;
   gap: 14px;
 }
-.executable-line {
+.programs-field {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.programs-label {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  font-weight: 500;
+}
+.programs-row {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  margin-top: 7px;
-  color: var(--muted-foreground);
-  font-size: 17px;
+  gap: 8px;
 }
-.executable-line [data-slot="field-error"] {
-  flex-basis: 100%;
-  margin-top: 3px;
+.program-chip {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 32px;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }
-.executable-line [data-slot="input"] {
-  width: 250px;
-  height: 29px;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  box-shadow: none;
+.programs-row > [data-slot="button"] {
+  height: 32px;
+  font-size: 14px;
+}
+.program-add {
+  border-style: dashed;
   color: var(--muted-foreground);
-  font-size: 17px;
+}
+.programs-row > [data-slot="input"] {
+  width: 180px;
+  height: 32px;
+  flex: 0 1 auto;
+}
+.profile-header .programs-field {
+  margin-top: 14px;
 }
 .profile-editor > [data-slot="separator"] {
   margin: -2px 0 1px;
@@ -448,11 +486,9 @@
 }
 .profile-fields [data-slot="toggle-group"] {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   width: 100%;
-}
-.profile-fields > [data-slot="field"]:first-child [data-slot="toggle-group"] {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .profile-fields [data-slot="toggle-group-item"] {
   height: 47px;
@@ -505,9 +541,10 @@
 .automation-fields [data-slot="switch-thumb"] {
   width: 26px;
   height: 26px;
+  translate: 2px 0;
 }
 .automation-fields [data-slot="switch"][data-state="checked"] [data-slot="switch-thumb"] {
-  transform: translateX(25px);
+  translate: 26px 0;
 }
 .derived-facts {
   display: grid;
@@ -647,22 +684,193 @@
   color: var(--muted-foreground);
   font-size: 16px;
 }
+.add-game {
+  display: flex;
+  max-height: min(680px, calc(100svh - 2rem));
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--border);
+  font-size: 15px;
+}
+@media (min-width: 640px) {
+  .add-game {
+    max-width: 580px;
+  }
+}
+.add-game [data-slot="dialog-header"] {
+  flex: none;
+  gap: 14px;
+  padding: 18px 20px 14px;
+}
+.add-game [data-slot="dialog-title"] {
+  font-size: 19px;
+  font-weight: 650;
+}
+.add-game [data-slot="input"] {
+  height: 40px;
+  font-size: 15px;
+}
+.add-game .programs-row > [data-slot="input"] {
+  height: 32px;
+}
+.add-game-list {
+  display: flex;
+  min-height: 180px;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding: 0 10px 12px;
+  scrollbar-color: var(--border) transparent;
+}
+.add-game-list h3 {
+  margin: 8px 10px 4px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+.add-game-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.add-game-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 13px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.add-game-row:hover {
+  background: var(--accent);
+}
+/* The list scrolls, so an outline outside the row would be cut off. */
+.add-game-row:focus-visible {
+  outline-offset: -3px !important;
+}
+.add-game-row > img,
+.add-game-letter {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  place-items: center;
+  object-fit: contain;
+}
+.add-game-letter {
+  border-radius: 7px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-weight: 700;
+}
+.add-game-name {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.add-game-name small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.add-game-state {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.add-game-state[data-state="Running"] {
+  color: var(--success);
+}
+.add-game-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 18px 10px;
+  color: var(--muted-foreground);
+}
+.add-game [data-slot="dialog-footer"] {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  padding: 14px 20px;
+  color: var(--muted-foreground);
+}
+.add-game [data-slot="dialog-footer"] [data-slot="button"] {
+  height: 38px;
+  padding-inline: 16px;
+  font-size: 15px;
+}
+.add-game-check {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.add-game-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow-y: auto;
+  padding: 4px 20px 20px;
+  scrollbar-color: var(--border) transparent;
+}
+.add-game-fields [data-slot="field-label"] {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  font-weight: 500;
+}
+.add-game-fields [data-slot="toggle-group"] {
+  display: grid;
+  width: 100%;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+}
+.add-game-fields [data-slot="toggle-group-item"] {
+  height: 40px;
+  color: var(--muted-foreground);
+  font-size: 15px;
+}
+.add-game-fields [data-slot="toggle-group-item"][data-state="on"] {
+  border-color: var(--primary);
+  background: linear-gradient(145deg, var(--primary-gradient-start), var(--primary-gradient-end));
+  color: var(--primary-foreground);
+}
+.add-game-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.add-game-switches [data-slot="field-label"] {
+  color: var(--foreground);
+  font-size: 15px;
+}
+.add-game-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+  color: var(--foreground);
+}
+.add-game-note > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--primary);
+}
 .card-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
-}
-.steam-library-list,
-.steam-library {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.steam-library > h2 {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 15px;
-  font-weight: 560;
 }
 .card-list [data-slot="card"] {
   border: 1px solid var(--border);
@@ -670,14 +878,6 @@
 }
 .card-list [data-slot="card-footer"] {
   justify-content: flex-end;
-}
-.path-text {
-  overflow: hidden;
-  margin: 0;
-  color: var(--muted-foreground);
-  font-family: ui-monospace, monospace;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .capability-grid {
   display: grid;
@@ -819,7 +1019,8 @@
   .app-sidebar [data-slot="separator"] {
     margin-inline: 24px;
   }
-  .app-sidebar [data-slot="sidebar-group-label"] {
+  .app-sidebar [data-slot="sidebar-group-label"],
+  .games-empty {
     padding-inline: 15px;
   }
   .games-group [data-slot="sidebar-menu-button"] {
@@ -925,13 +1126,12 @@
     padding: 0 10px 10px;
   }
   .primary-navigation {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(2, 1fr);
   }
   .primary-navigation [data-slot="sidebar-menu-button"] {
     justify-content: center;
     padding: 8px;
   }
-  .app-sidebar .games-group,
   .app-sidebar [data-slot="sidebar-content"] > [data-slot="separator"],
   .app-sidebar [data-slot="sidebar-footer"] {
     display: none;

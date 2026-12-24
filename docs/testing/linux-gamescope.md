@@ -2,7 +2,7 @@
 
 ## Scope
 
-GameResX v0.1 uses Gamescope as a per-game Steam launch wrapper. It does not enumerate, change, snapshot, or restore the Linux desktop's physical monitor modes. The workflow is intentionally transparent: GameResX generates text, the user pastes or removes it in Steam, and GameResX never writes Steam's shared `localconfig.vdf`.
+GameResX v0.1 uses Gamescope as a per-game Steam launch wrapper. It reads the connected monitors' names, resolutions, and refresh rates so it can offer sensible choices, but it does not change, snapshot, or restore the Linux desktop's physical monitor modes. The workflow is intentionally transparent: GameResX generates text, the user pastes or removes it in Steam, and GameResX never writes Steam's shared `localconfig.vdf`.
 
 ## Prerequisites and probes
 
@@ -36,17 +36,19 @@ pnpm tauri build --debug --no-bundle
 
 The exact target output path can vary with Cargo target configuration.
 
-## Discover and configure a game
+## Add and configure a game
 
-1. Open **Discover** and select **Scan Steam**.
-2. Confirm games are grouped by their Steam library. GameResX checks standard native and Flatpak roots, parses `libraryfolders.vdf`, then reads installed `appmanifest_*.acf` files.
-3. Select **Create profile**. Steam manifests supply the App ID, name, install directory, and manifest path; they do not supply a canonical executable.
-4. In **Games**, choose a preset or edit the game resolution, output resolution, refresh rate, fullscreen state, and scaling mode.
+1. Select **Add game**.
+2. Confirm your installed Steam games are listed and that typing narrows the list. GameResX checks standard native and Flatpak roots, parses `libraryfolders.vdf`, then reads installed `appmanifest_*.acf` files.
+3. Pick a game, choose its shape and select **Add game**. Running programs are not offered on Linux, because games are only launched through Steam's launch options.
+4. On the game's page, check that **Monitor** shows the right one, then choose a shape or edit the game resolution, output resolution, refresh rate, and scaling mode. If GameResX says **Monitor not detected**, set the output resolution and refresh rate to match your monitor. This happens when your user cannot open `/dev/dri/card*`, for example over SSH.
 5. Select **Generate launch options**. For a 1920×1440 game surface stretched to a 2560×1440 output at 144 Hz, the generated value is:
 
 ```text
 gamescope -w 1920 -h 1440 -W 2560 -H 1440 -r 144 -S stretch -f -- %command%
 ```
+
+Refresh rates are rounded to whole numbers, because Gamescope's `-r` does not accept fractions.
 
 GameResX always generates the complete command. If the installed Gamescope does not advertise a required flag or scaler, generation returns a typed error rather than producing a partial command.
 

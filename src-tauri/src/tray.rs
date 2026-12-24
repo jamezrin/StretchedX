@@ -19,6 +19,7 @@ pub struct TrayMenuState {
     pause: MenuItem<tauri::Wry>,
 }
 
+#[derive(Default)]
 pub struct ExitCoordinator(AtomicBool);
 
 pub fn setup(app: &App) -> tauri::Result<()> {
@@ -56,7 +57,6 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     }
     builder.build(app)?;
     app.manage(TrayMenuState { status, pause });
-    app.manage(ExitCoordinator(AtomicBool::new(false)));
     Ok(())
 }
 
@@ -81,7 +81,7 @@ pub fn update(app: &AppHandle, status: &AppStatus) {
         .set_enabled(!status.automation_paused || status.can_resume_automation);
 }
 
-fn show_window(app: &AppHandle) {
+pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -122,6 +122,8 @@ pub fn graceful_quit(app: AppHandle) {
             app.exit(0);
         } else if let Some(coordinator) = app.try_state::<ExitCoordinator>() {
             coordinator.0.store(false, Ordering::Release);
+            // Quit was refused because the desktop could not be restored. The window explains it.
+            show_window(&app);
         }
     });
 }

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 import { AppErrorDetails } from "@/components/app-error-details";
+import { ProgramsField } from "@/components/programs-field";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -15,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import {
   Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet,
 } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import {
   Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue,
@@ -23,12 +23,18 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { commonRefreshRates, commonResolutions, defaultDisplay } from "@/lib/displays";
 import {
-  applyProfilePreset, deriveProfilePreset, deriveResolutionFacts,
-  type EditableDisplaySettings, type ProfilePreset, type Resolution, type ScalingMode,
+  deriveResolutionFacts, sameResolution,
+  type EditableDisplaySettings, type Resolution, type ScalingMode,
 } from "@/lib/profile-math";
 import {
+  applyShape, availableShapes, deriveShape, moveToScreen, shapeResolution, withSupportedRefresh,
+  type ProfileShape, type Screen,
+} from "@/lib/shapes";
+import {
   normalizeAppError, type AppError, type AppStatus, type Display, type GameProfile,
+  type Program,
 } from "@/lib/tauri";
 
 type ProfileEditorProps = {
@@ -43,6 +49,7 @@ type ProfileEditorProps = {
   onTest: (profileId: string) => Promise<void>;
   onGamescopeLaunchOptions: (settings: EditableDisplaySettings) => Promise<string>;
   onLaunchSteamGame: (appId: number) => Promise<void>;
+  onBrowseForProgram: (profile: GameProfile) => Promise<Program | null>;
 };
 
 type GeneratedLaunchOptions = {
@@ -54,11 +61,6 @@ const scalingOptions: Array<{ value: ScalingMode; label: string }> = [
   { value: "stretch", label: "Stretch" }, { value: "fit", label: "Fit" },
   { value: "fill", label: "Fill" }, { value: "integer", label: "Integer" },
   { value: "native", label: "Native" },
-];
-const presetOptions: Array<{ value: ProfilePreset; label: string }> = [
-  { value: "native", label: "Native" }, { value: "stretch-4-3", label: "4:3 Stretch" },
-  { value: "performance-4-3", label: "Performance 4:3" },
-  { value: "custom", label: "Custom" },
 ];
 const scalingCapability = (status: AppStatus, mode: ScalingMode) =>
   status.capabilities[
@@ -74,18 +76,15 @@ const parseResolution = (value: string): Resolution => {
   const [width, height] = value.split("x").map(Number);
   return { width, height };
 };
-const sameResolution = (left: Resolution, right: Resolution) =>
-  left.width === right.width && left.height === right.height;
 const uniqueResolutions = (resolutions: Resolution[]) =>
   [...new Map(resolutions.map((resolution) => [resolutionKey(resolution), resolution])).values()]
     .sort((left, right) => left.width - right.width || left.height - right.height);
 
 function validateDraft(status: AppStatus, draft: GameProfile, displays: Display[]) {
   const launchOnly = status.backend.kind === "gamescope" && status.capabilities.launchWrapping;
-  const executable = draft.game.executableMatchers[0]?.executableName.trim() ?? "";
   return {
-    executable: !launchOnly && !executable
-      ? "Enter the executable name before enabling this profile." : null,
+    program: !launchOnly && draft.game.executableMatchers.length === 0
+      ? "Choose the program that starts when you play this game." : null,
     target: status.capabilities.physicalSwitching &&
       !displays.some((display) => display.id === draft.targetDisplayId)
       ? "Select an available monitor before saving this profile." : null,
@@ -94,7 +93,7 @@ function validateDraft(status: AppStatus, draft: GameProfile, displays: Display[
 
 export function ProfileEditor({
   profile, draft, displays, status, onDraftChange, onSave, onDelete, onApply,
-  onTest, onGamescopeLaunchOptions, onLaunchSteamGame,
+  onTest, onGamescopeLaunchOptions, onLaunchSteamGame, onBrowseForProgram,
 }: ProfileEditorProps) {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
@@ -116,31 +115,44 @@ export function ProfileEditor({
   const launchOptions = generatedLaunchOptions?.fingerprint === launchFingerprint
     ? generatedLaunchOptions.options
     : null;
-  const display = displays.find((item) => item.id === draft.targetDisplayId);
-  const nativeResolution = display?.currentMode.resolution ?? draft.displaySettings.outputResolution;
+  const display = displays.find((item) => item.id === draft.targetDisplayId)
+    ?? (launchOnly && draft.targetDisplayId === "" ? defaultDisplay(displays) : undefined);
+  const screenOf = (item: Display | undefined): Screen => ({
+    native: item?.nativeResolution ?? draft.displaySettings.outputResolution,
+    modes: item?.availableModes ?? [],
+    anyGameSize: launchOnly,
+  });
+  const screen = screenOf(display);
+  const shapes = availableShapes(screen);
   const validation = validateDraft(status, draft, displays);
-  const invalid = validation.executable !== null || validation.target !== null;
+  const invalid = validation.program !== null || validation.target !== null;
   const dirty = JSON.stringify(profile) !== JSON.stringify(draft);
   const saveHelp = invalid ? "profile-save-help" : pendingAction !== null
     ? "profile-action-pending-help" : !dirty ? "profile-saved-help" : undefined;
-  const preset = customRequested ? "custom" : deriveProfilePreset(draft.displaySettings, nativeResolution);
+  const shape = customRequested ? "custom" : deriveShape(draft.displaySettings, screen);
   const facts = deriveResolutionFacts({
     game: [draft.displaySettings.gameResolution.width, draft.displaySettings.gameResolution.height],
     output: [draft.displaySettings.outputResolution.width, draft.displaySettings.outputResolution.height],
   });
-  const modeResolutions = uniqueResolutions(display
-    ? display.availableModes.map((mode) => mode.resolution)
-    : [
-        draft.displaySettings.gameResolution, draft.displaySettings.outputResolution,
-        { width: 1280, height: 960 }, { width: 1920, height: 1080 },
-        { width: 1920, height: 1440 }, { width: 2560, height: 1440 },
-      ]);
-  const refreshRates = [...new Set(display
+  const { gameResolution, outputResolution, refreshRateMillihertz } = draft.displaySettings;
+  const monitorResolutions = display ? display.availableModes.map((mode) => mode.resolution)
+    : launchOnly ? commonResolutions : [];
+  const outputResolutions = uniqueResolutions([outputResolution, ...monitorResolutions]);
+  const gameResolutions = uniqueResolutions([
+    gameResolution, ...monitorResolutions,
+    ...shapes.map((candidate) => shapeResolution(candidate, screen)!),
+  ]);
+  const monitorRates = display
     ? display.availableModes
-        .filter((mode) => sameResolution(mode.resolution, draft.displaySettings.outputResolution))
+        .filter((mode) => sameResolution(mode.resolution, outputResolution))
         .map((mode) => mode.refreshRateMillihertz)
-    : [draft.displaySettings.refreshRateMillihertz].filter((rate): rate is number => rate !== null))]
+    : launchOnly ? commonRefreshRates : [];
+  const refreshRates = [...new Set([refreshRateMillihertz ?? [], monitorRates].flat())]
     .sort((left, right) => left - right);
+  const missingMode = (resolution: Resolution) => status.capabilities.physicalSwitching && display &&
+    !display.availableModes.some((mode) => sameResolution(mode.resolution, resolution))
+    ? `${display.name} has no ${resolution.width} × ${resolution.height} mode. Choose another resolution.`
+    : null;
 
   useEffect(() => {
     if (previousLaunchFingerprint.current === launchFingerprint) return;
@@ -151,19 +163,17 @@ export function ProfileEditor({
 
   const updateDraft = (update: (current: GameProfile) => GameProfile) => onDraftChange(update(draft));
   const updateSettings = (update: (current: EditableDisplaySettings) => EditableDisplaySettings) => {
-    setCustomRequested(true);
     updateDraft((current) => ({ ...current, displaySettings: update(current.displaySettings) }));
   };
   const profileForBackend = (): GameProfile => launchOnly ? {
     ...draft,
-    targetDisplayId: "",
     automationRules: { applyOnProcessStart: false, restoreOnFinalProcessExit: false },
     enabled: false,
   } : draft;
   const saveDraft = async () => {
     if (invalid) throw {
       category: "validation", code: "invalid_profile_fields",
-      message: validation.executable ?? validation.target ?? "Check the profile fields.",
+      message: validation.program ?? validation.target ?? "Check the profile fields.",
       platformCode: null,
     } satisfies AppError;
     const prepared = profileForBackend();
@@ -188,71 +198,53 @@ export function ProfileEditor({
   const setResolution = (kind: "gameResolution" | "outputResolution", value: string) => {
     const resolution = parseResolution(value);
     updateSettings((current) => {
-      const next = { ...current, [kind]: resolution };
-      if (kind === "outputResolution" && next.refreshRateMillihertz !== null && display &&
-        !display.availableModes.some((mode) => sameResolution(mode.resolution, resolution) &&
-          mode.refreshRateMillihertz === next.refreshRateMillihertz)) {
-        next.refreshRateMillihertz = null;
+      // Without a detected monitor, the output is how the user says what their monitor is.
+      if (kind === "outputResolution" && !display && shape !== "custom") {
+        return moveToScreen(shape, current, { ...screen, native: resolution }, status.capabilities);
       }
-      return next;
+      return withSupportedRefresh({ ...current, [kind]: resolution }, screen.modes);
     });
   };
   const selectDisplay = (displayId: string) => {
     const nextDisplay = displays.find((candidate) => candidate.id === displayId);
     if (!nextDisplay) return;
-    setCustomRequested(true);
-    updateDraft((current) => {
-      const supported = (resolution: Resolution) => nextDisplay.availableModes.some(
-        (mode) => sameResolution(mode.resolution, resolution));
-      const gameResolution = supported(current.displaySettings.gameResolution)
-        ? current.displaySettings.gameResolution : nextDisplay.currentMode.resolution;
-      const outputResolution = supported(current.displaySettings.outputResolution)
-        ? current.displaySettings.outputResolution : nextDisplay.currentMode.resolution;
-      const refreshSupported = nextDisplay.availableModes.some((mode) =>
-        sameResolution(mode.resolution, outputResolution) &&
-        mode.refreshRateMillihertz === current.displaySettings.refreshRateMillihertz);
-      return {
-        ...current, targetDisplayId: displayId,
-        displaySettings: {
-          ...current.displaySettings, gameResolution, outputResolution,
-          refreshRateMillihertz: refreshSupported ? current.displaySettings.refreshRateMillihertz : null,
-        },
-      };
-    });
+    updateDraft((current) => ({
+      ...current,
+      targetDisplayId: displayId,
+      displaySettings: moveToScreen(
+        shape, current.displaySettings, screenOf(nextDisplay), status.capabilities,
+      ),
+    }));
   };
-  const presetSupported = (candidate: ProfilePreset) => {
-    if (candidate === "custom") return true;
-    if (!status.capabilities.gameResolution || !status.capabilities.outputResolution) return false;
-    return candidate === "native" ? status.capabilities.scalingNative : status.capabilities.scalingStretch;
-  };
+  const canChangeShape = status.capabilities.gameResolution && status.capabilities.outputResolution;
+  const shapeOptions: Array<{ value: ProfileShape; label: string; supported: boolean }> = [
+    { value: "native", label: "Native", supported: canChangeShape },
+    ...shapes.map((value) => ({
+      value, label: value,
+      supported: canChangeShape && (status.capabilities.scalingStretch || status.capabilities.scalingFit),
+    })),
+    { value: "custom", label: "Custom", supported: true },
+  ];
 
   return (
     <article className="profile-editor">
       <header className="profile-header">
         <div>
           <div className="profile-title-line"><h1>{draft.game.name}</h1>{dirty ? <Badge variant="outline">Unsaved changes</Badge> : null}</div>
-          <Field data-invalid={validation.executable !== null} className="executable-line">
-            <FieldLabel htmlFor="profile-executable">Executable{launchOnly ? " (optional)" : ""}:</FieldLabel>
-            <Input
-              id="profile-executable" aria-label="Executable"
-              aria-invalid={validation.executable !== null}
-              aria-describedby={validation.executable ? "profile-executable-error" : undefined}
-              value={draft.game.executableMatchers[0]?.executableName ?? ""}
-              onChange={(event) => {
-                const executableName = event.currentTarget.value;
-                updateDraft((current) => ({
-                  ...current,
-                  game: {
-                    ...current.game,
-                    executableMatchers: executableName.trim()
-                      ? [{ executableName }, ...current.game.executableMatchers.slice(1)] : [],
-                  },
-                  enabled: launchOnly ? false : executableName.trim().length > 0,
-                }));
-              }}
-            />
-            {validation.executable ? <FieldError id="profile-executable-error">{validation.executable}</FieldError> : null}
-          </Field>
+          <ProgramsField
+            label={launchOnly ? "Program (optional)" : "Program"}
+            programs={draft.game.executableMatchers.map((matcher) => matcher.executableName)}
+            problem={validation.program}
+            onBrowse={status.capabilities.physicalSwitching ? () => onBrowseForProgram(draft) : undefined}
+            onChange={(programs) => updateDraft((current) => ({
+              ...current,
+              game: {
+                ...current.game,
+                executableMatchers: programs.map((executableName) => ({ executableName })),
+              },
+              enabled: !launchOnly && programs.length > 0,
+            }))}
+          />
         </div>
         <Button
           variant="outline" onClick={() => void runAction("save", saveDraft, "Changes saved.")}
@@ -274,42 +266,39 @@ export function ProfileEditor({
 
       <FieldGroup className="profile-fields">
         <Field orientation="horizontal">
-          <FieldLabel id="preset-label">Preset</FieldLabel>
+          <FieldLabel id="shape-label">Shape</FieldLabel>
           <ToggleGroup
-            type="single" value={preset} aria-labelledby="preset-label" variant="outline" spacing={0}
+            type="single" value={shape} aria-labelledby="shape-label" variant="outline" spacing={0}
             onValueChange={(value) => {
               if (!value) return;
-              const nextPreset = value as ProfilePreset;
-              if (nextPreset === "custom") { setCustomRequested(true); return; }
-              if (!presetSupported(nextPreset)) return;
-              setCustomRequested(false);
-              updateDraft((current) => ({
-                ...current,
-                displaySettings: applyProfilePreset(nextPreset, current.displaySettings, nativeResolution),
-              }));
+              const nextShape = value as ProfileShape;
+              setCustomRequested(nextShape === "custom");
+              updateSettings((current) => applyShape(nextShape, current, screen, status.capabilities));
             }}
           >
-            {presetOptions.map((option) => (
+            {shapeOptions.map((option) => (
               <ToggleGroupItem
-                key={option.value} value={option.value} disabled={!presetSupported(option.value)}
-                aria-describedby={!presetSupported(option.value) ? "preset-capability-help" : undefined}
+                key={option.value} value={option.value} disabled={!option.supported}
+                aria-describedby={!option.supported ? "shape-capability-help" : undefined}
               >{option.label}</ToggleGroupItem>
             ))}
           </ToggleGroup>
-          {presetOptions.some((option) => !presetSupported(option.value)) ? (
-            <FieldDescription id="preset-capability-help">Presets that require unsupported resolution or scaling capabilities are unavailable.</FieldDescription>
+          {shapeOptions.some((option) => !option.supported) ? (
+            <FieldDescription id="shape-capability-help">{status.backend.name} cannot change the picture&apos;s shape.</FieldDescription>
           ) : null}
         </Field>
 
         <ModeField
-          label="Game Resolution" value={draft.displaySettings.gameResolution}
-          resolutions={modeResolutions} disabled={!status.capabilities.gameResolution}
+          label="Game Resolution" value={gameResolution}
+          resolutions={gameResolutions} disabled={!status.capabilities.gameResolution}
+          problem={missingMode(gameResolution)}
           description={`${status.backend.name} cannot set game resolution.`}
           onChange={(value) => setResolution("gameResolution", value)}
         />
         <ModeField
-          label="Output Resolution" value={draft.displaySettings.outputResolution}
-          resolutions={modeResolutions} disabled={!status.capabilities.outputResolution}
+          label="Output Resolution" value={outputResolution}
+          resolutions={outputResolutions} disabled={!status.capabilities.outputResolution}
+          problem={missingMode(outputResolution)}
           description={`${status.backend.name} cannot set output resolution.`}
           onChange={(value) => setResolution("outputResolution", value)}
         />
@@ -359,10 +348,10 @@ export function ProfileEditor({
           {!status.capabilities.refreshRate ? <FieldDescription id="refresh-rate-help">{status.backend.name} cannot set refresh rate.</FieldDescription> : null}
         </Field>
 
-        {status.capabilities.physicalSwitching ? (
+        {status.capabilities.physicalSwitching || (launchOnly && displays.length > 0) ? (
           <Field orientation="horizontal" data-invalid={validation.target !== null}>
             <FieldLabel>Monitor</FieldLabel>
-            <Select value={draft.targetDisplayId} onValueChange={selectDisplay}>
+            <Select value={display?.id ?? ""} onValueChange={selectDisplay}>
               <SelectTrigger aria-label="Monitor" aria-invalid={validation.target !== null} aria-describedby={validation.target ? "target-display-error" : undefined}><SelectValue placeholder="Select a monitor" /></SelectTrigger>
               <SelectContent><SelectGroup>{displays.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
@@ -516,21 +505,29 @@ type ModeFieldProps = {
   resolutions: Resolution[];
   disabled: boolean;
   description: string;
+  problem: string | null;
   onChange: (value: string) => void;
 };
 
-function ModeField({ label, value, resolutions, disabled, description, onChange }: ModeFieldProps) {
+function ModeField({
+  label, value, resolutions, disabled, description, problem, onChange,
+}: ModeFieldProps) {
   const descriptionId = `${label.toLowerCase().replaceAll(" ", "-")}-help`;
+  const problemId = `${label.toLowerCase().replaceAll(" ", "-")}-problem`;
   return (
-    <Field orientation="horizontal" data-disabled={disabled}>
+    <Field orientation="horizontal" data-disabled={disabled} data-invalid={problem !== null}>
       <FieldLabel>{label}</FieldLabel>
       <Select value={resolutionKey(value)} onValueChange={onChange} disabled={disabled}>
-        <SelectTrigger aria-label={label} aria-describedby={disabled ? descriptionId : undefined}><SelectValue /></SelectTrigger>
+        <SelectTrigger
+          aria-label={label} aria-invalid={problem !== null}
+          aria-describedby={disabled ? descriptionId : problem ? problemId : undefined}
+        ><SelectValue /></SelectTrigger>
         <SelectContent><SelectGroup>{resolutions.map((resolution) => (
           <SelectItem key={resolutionKey(resolution)} value={resolutionKey(resolution)}>{resolution.width} × {resolution.height}</SelectItem>
         ))}</SelectGroup></SelectContent>
       </Select>
       {disabled ? <FieldDescription id={descriptionId}>{description}</FieldDescription> : null}
+      {!disabled && problem ? <FieldError id={problemId}>{problem}</FieldError> : null}
     </Field>
   );
 }

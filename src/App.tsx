@@ -2,6 +2,7 @@ import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { AddGameDialog } from "@/components/add-game-dialog";
 import { AppErrorDetails } from "@/components/app-error-details";
 import { AppShell } from "@/components/app-shell";
 import type { AppPage } from "@/components/game-sidebar";
@@ -14,9 +15,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   getGameResXApi, normalizeAppError, type AppError, type AppSettings, type AppStatus,
   type AutomationEventPayload, type Display, type GameProfile, type GameResXApi,
-  type ScalingMode, type SteamGame, type TestCountdownPayload,
+  type TestCountdownPayload,
 } from "@/lib/tauri";
-import { DiscoverPage } from "@/pages/discover-page";
+import { runsInBackground } from "@/lib/displays";
+import { newGameProfile, type NewGame } from "@/lib/new-game";
 import { DisplaysPage } from "@/pages/displays-page";
 import { GamesPage } from "@/pages/games-page";
 import { SettingsPage } from "@/pages/settings-page";
@@ -31,21 +33,10 @@ const defaultSettings: AppSettings = {
   watcherPollIntervalMs: 500,
 };
 const emptyReady: ResourceReady = { status: false, profiles: false, displays: false, settings: false };
-const scalingPreference = [
-  ["native", "scalingNative"],
-  ["stretch", "scalingStretch"],
-  ["fit", "scalingFit"],
-  ["fill", "scalingFill"],
-  ["integer", "scalingInteger"],
-] as const satisfies ReadonlyArray<readonly [ScalingMode, keyof AppStatus["capabilities"]]>;
-const preferredScalingMode = (appStatus: AppStatus | null): ScalingMode | null =>
-  scalingPreference.find(([, capability]) => appStatus?.capabilities[capability])?.[0] ?? null;
-const newId = () => typeof crypto.randomUUID === "function"
-  ? crypto.randomUUID()
-  : `00000000-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`;
 
 export function App({ api = getGameResXApi() }: AppProps) {
   const [page, setPage] = useState<AppPage>("games");
+  const [addingGame, setAddingGame] = useState(false);
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [profileDrafts, setProfileDrafts] = useState<Record<string, GameProfile>>({});
@@ -57,7 +48,7 @@ export function App({ api = getGameResXApi() }: AppProps) {
   const [testCountdown, setTestCountdown] = useState<TestCountdownPayload | null>(null);
   const [ready, setReady] = useState<ResourceReady>(emptyReady);
   const [loadError, setLoadError] = useState<AppError | null>(null);
-  const [displayNotice, setDisplayNotice] = useState<string | null>(null);
+  const [displaysUndetected, setDisplaysUndetected] = useState(false);
   const [reloadVersion, setReloadVersion] = useState(0);
   const loadVersion = useRef(0);
   const operationVersion = useRef(0);
@@ -78,14 +69,14 @@ export function App({ api = getGameResXApi() }: AppProps) {
     const acceptDisplays = (nextDisplays: Display[]) => {
       if (!current()) return;
       setDisplays(nextDisplays);
-      setDisplayNotice(null);
+      setDisplaysUndetected(false);
     };
     const rejectDisplays = (error: unknown) => {
       if (!current()) return;
       const displayError = normalizeAppError(error);
       if (displayError.code === "unsupported_display_enumeration") {
         setDisplays([]);
-        setDisplayNotice("Gamescope does not enumerate physical displays.");
+        setDisplaysUndetected(true);
       } else {
         setLoadError(displayError);
       }
@@ -100,12 +91,12 @@ export function App({ api = getGameResXApi() }: AppProps) {
       else setLoadError(normalizeAppError(statusResult.reason));
       if (displaysResult.status === "fulfilled") {
         setDisplays(displaysResult.value);
-        setDisplayNotice(null);
+        setDisplaysUndetected(false);
       } else {
         const error = normalizeAppError(displaysResult.reason);
         if (error.code === "unsupported_display_enumeration") {
           setDisplays([]);
-          setDisplayNotice("Gamescope does not enumerate physical displays.");
+          setDisplaysUndetected(true);
         } else setLoadError(error);
       }
     };
@@ -171,12 +162,7 @@ export function App({ api = getGameResXApi() }: AppProps) {
   const selectedProfile = profiles.find((profile) => profile.id === selectedProfileId) ?? null;
   const selectedDraft = selectedProfileId ? profileDrafts[selectedProfileId] ?? null : null;
   const canRestore = Boolean(status?.capabilities.snapshotRestoration && status.capabilities.physicalSwitching);
-  const profileCreationError: AppError | null = status && preferredScalingMode(status) === null ? {
-    category: "unsupported",
-    code: "unsupported_scaling_mode",
-    message: "No supported scaling mode is available.",
-    platformCode: null,
-  } : null;
+  const canAddGame = status !== null && ready.profiles && ready.displays;
 
   const restoreDesktop = async () => {
     if (!canRestore) throw {
@@ -193,6 +179,13 @@ export function App({ api = getGameResXApi() }: AppProps) {
       const normalized = normalizeAppError(error);
       setCriticalError(normalized);
       throw normalized;
+    }
+  };
+  const setAutomationPaused = async (paused: boolean) => {
+    try {
+      await api.setAutomationPaused(paused);
+    } catch (error) {
+      toast.error(normalizeAppError(error).message);
     }
   };
   const saveProfile = async (profile: GameProfile) => {
@@ -217,37 +210,26 @@ export function App({ api = getGameResXApi() }: AppProps) {
     await api.testProfile(profileId);
     setTestCountdown((current) => current ?? { profileId, secondsRemaining: 15 });
   };
-  const createSteamProfile = async (game: SteamGame) => {
-    const scalingMode = preferredScalingMode(status);
-    if (scalingMode === null) throw profileCreationError ?? {
-      category: "unsupported", code: "backend_unavailable",
-      message: "The display backend is unavailable.", platformCode: null,
-    } satisfies AppError;
-    const physical = Boolean(status?.capabilities.physicalSwitching);
-    if (physical && displays.length === 0) throw {
-      category: "validation", code: "display_required",
-      message: "Connect and select a display before creating a native profile.", platformCode: null,
-    } satisfies AppError;
-    const nativeResolution = displays[0]?.currentMode.resolution ?? { width: 1920, height: 1080 };
-    const profile: GameProfile = {
-      schemaVersion: 1, id: newId(),
-      game: { id: newId(), name: game.name, steamAppId: game.appId, executableMatchers: [], artwork: null },
-      targetDisplayId: physical ? displays[0]?.id ?? "" : "",
-      displaySettings: {
-        gameResolution: { ...nativeResolution }, outputResolution: { ...nativeResolution },
-        refreshRateMillihertz: displays[0]?.currentMode.refreshRateMillihertz ?? null,
-        scalingMode, fullscreen: true,
-      },
-      automationRules: { applyOnProcessStart: false, restoreOnFinalProcessExit: false },
-      enabled: false,
-    };
+  const openProfile = (profileId: string) => {
+    setSelectedProfileId(profileId);
+    setPage("games");
+    setAddingGame(false);
+  };
+  const addGame = async (game: NewGame) => {
+    if (!status) return;
+    const profile = newGameProfile(game, status, displays);
     await api.saveProfile(profile);
     setProfiles((current) => [...current, profile]);
     profileBaselines.current = [...profileBaselines.current, structuredClone(profile)];
     setProfileDrafts((current) => ({ ...current, [profile.id]: structuredClone(profile) }));
-    setSelectedProfileId(profile.id);
-    setPage("games");
-    toast.success(status?.capabilities.launchWrapping ? "Launch-only profile created." : "Profile created. Add its executable to enable automation.");
+    openProfile(profile.id);
+    toast.success(`${profile.game.name} added.`);
+  };
+  const browseForProgram = async (profile: GameProfile) => {
+    const { steamAppId } = profile.game;
+    const installed = steamAppId === null ? undefined
+      : (await api.findGames()).steam.find((game) => game.appId === steamAppId);
+    return api.chooseProgram(installed?.installDir ?? null);
   };
   const saveSettings = async (next: AppSettings) => {
     await api.saveSettings(next);
@@ -258,13 +240,6 @@ export function App({ api = getGameResXApi() }: AppProps) {
 
   const pageContent = (() => {
     switch (page) {
-      case "discover":
-        return ready.status && ready.profiles && ready.displays
-          ? <DiscoverPage
-              api={api} profiles={profiles} creationError={profileCreationError}
-              onCreate={createSteamProfile}
-            />
-          : <div className="page-loading" aria-label="Loading Steam discovery" />;
       case "displays":
         return ready.status && ready.profiles && ready.displays && status
           ? <DisplaysPage
@@ -273,8 +248,9 @@ export function App({ api = getGameResXApi() }: AppProps) {
             />
           : <div className="page-loading" aria-label="Loading displays" />;
       case "settings":
-        return ready.settings
+        return ready.settings && ready.status
           ? <SettingsPage
+              runsInBackground={status === null || runsInBackground(status)}
               settings={settings} draft={settingsDraft}
               onDraftChange={(next) => {
                 const dirty = JSON.stringify(next) !== JSON.stringify(settings);
@@ -288,12 +264,13 @@ export function App({ api = getGameResXApi() }: AppProps) {
         return <GamesPage
           loading={!ready.status || !ready.profiles}
           profiles={profiles} selectedProfile={selectedProfile} selectedDraft={selectedDraft}
-          displays={displays} status={status} onDiscover={() => setPage("discover")}
+          displays={displays} status={status} onAddGame={canAddGame ? () => setAddingGame(true) : null}
           onDraftChange={(next) => setProfileDrafts((current) => ({ ...current, [next.id]: next }))}
           onSave={saveProfile} onDelete={deleteProfile}
           onApply={(profileId) => api.applyProfile(profileId)} onTest={testProfile}
           onGamescopeLaunchOptions={(displaySettings) => api.gamescopeLaunchOptions(displaySettings)}
           onLaunchSteamGame={(appId) => api.launchSteamGame(appId)}
+          onBrowseForProgram={browseForProgram}
         />;
     }
   })();
@@ -302,12 +279,13 @@ export function App({ api = getGameResXApi() }: AppProps) {
     <TooltipProvider>
       <AppShell
         page={page} profiles={profiles} selectedProfileId={selectedProfileId}
-        onPageChange={setPage} onProfileChange={setSelectedProfileId}
+        onPageChange={setPage} onProfileChange={openProfile}
+        onAddGame={canAddGame ? () => setAddingGame(true) : null}
         onRestore={restoreDesktop} canRestore={canRestore}
       >
         <div className="main-scroll">
-          <StatusBanner status={status} criticalError={criticalError} onRestore={restoreDesktop} canRestore={canRestore} />
-          {displayNotice ? <Alert><Info aria-hidden="true" /><AlertTitle>Display-independent launch</AlertTitle><AlertDescription>{displayNotice}</AlertDescription></Alert> : null}
+          <StatusBanner status={status} criticalError={criticalError} onRestore={restoreDesktop} onPausedChange={setAutomationPaused} canRestore={canRestore} />
+          {displaysUndetected && status?.capabilities.launchWrapping ? <Alert><Info aria-hidden="true" /><AlertTitle>Monitor not detected</AlertTitle><AlertDescription>Choose your monitor&apos;s resolution and refresh rate in each profile.</AlertDescription></Alert> : null}
           {loadError ? (
             <Alert variant="destructive" className="load-error">
               <AlertTriangle aria-hidden="true" /><AlertTitle>GameResX could not load</AlertTitle>
@@ -321,6 +299,12 @@ export function App({ api = getGameResXApi() }: AppProps) {
           {pageContent}
         </div>
       </AppShell>
+      {addingGame && status ? (
+        <AddGameDialog
+          api={api} status={status} displays={displays} profiles={profiles}
+          onAdd={addGame} onOpenProfile={openProfile} onClose={() => setAddingGame(false)}
+        />
+      ) : null}
       {testCountdown ? (
         <TestCountdown
           secondsRemaining={testCountdown.secondsRemaining}

@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::error::AppError;
+
+const SCALING_IDENTITY: u32 = 1;
+const SCAN_LINE_PROGRESSIVE: u32 = 1;
+const VIDEO_STANDARD_OTHER: u32 = 255;
+const PATH_ACTIVE: u32 = 0x0000_0001;
+const ROTATE_90: u32 = 2;
+const ROTATE_270: u32 = 4;
 const PATH_SUPPORT_VIRTUAL_MODE: u32 = 0x0000_0008;
 const VIRTUAL_MODE_INDEX_INVALID: u32 = 0xffff;
 
@@ -262,6 +270,8 @@ pub enum ConversionError {
     SourceModeNotFound,
     #[error("the selected source mode is shared by a cloned display path")]
     SharedSourceMode,
+    #[error("the selected monitor is turned to portrait, which GameResX cannot switch yet")]
+    PortraitTarget,
     #[error("the selected display mode is invalid")]
     InvalidMode,
     #[error("the connected monitor set differs from the saved snapshot")]
@@ -328,6 +338,53 @@ pub fn mode_refresh_matches(expected: ModeCandidate, actual: Rational) -> bool {
             rounded_hertz(expected_millihertz) == rounded_hertz(actual_millihertz)
         }
     }
+}
+
+/// Swaps a listed whole-number rate for the monitor's own one, such as 119.998 Hz for 120 Hz.
+/// Windows lists the first and only accepts the second.
+pub fn with_exact_refresh(
+    mode: ModeCandidate,
+    requested_millihertz: Option<u32>,
+    exact_modes: &[ModeCandidate],
+) -> ModeCandidate {
+    if mode.refresh_precision == RefreshPrecision::Exact {
+        return mode;
+    }
+    let Some(wanted) = requested_millihertz.or_else(|| millihertz(mode.refresh_rate)) else {
+        return mode;
+    };
+
+    exact_modes
+        .iter()
+        .filter(|exact| exact.size == mode.size)
+        .filter_map(|exact| Some((millihertz(exact.refresh_rate)?.abs_diff(wanted), *exact)))
+        .filter(|(distance, _)| *distance < 1_000)
+        .min_by_key(|(distance, _)| *distance)
+        .map_or(mode, |(_, exact)| exact)
+}
+
+/// Windows drops the scaling by itself when the picture already fits, so it is not asked for.
+pub fn scaling_for_sizes(requested: u32, source_size: Size, output_size: Size) -> u32 {
+    if source_size == output_size {
+        SCALING_IDENTITY
+    } else {
+        requested
+    }
+}
+
+/// The error for settings that Windows turned down before anything was changed.
+pub fn refused_switch(game_size: Size, output: ModeCandidate, platform_code: i64) -> AppError {
+    let rate = millihertz(output.refresh_rate)
+        .map(|rate| format!(" at {} Hz", rounded_hertz(rate)))
+        .unwrap_or_default();
+    AppError::backend(
+        "windows_refused_display_mode",
+        format!(
+            "Windows does not accept a {} × {} game on a {} × {} signal{rate} for this monitor. The screen was not changed.",
+            game_size.width, game_size.height, output.size.width, output.size.height,
+        ),
+        Some(platform_code),
+    )
 }
 
 fn rounded_hertz(millihertz: u32) -> u32 {
@@ -640,6 +697,11 @@ pub fn apply_mode_to_target(
         .iter()
         .position(|path| path.target_key() == target.key)
         .ok_or(ConversionError::TargetNotFound)?;
+    // Windows describes a portrait desktop and the panel's own signal with width and height
+    // swapped. Mixing the two would ask for the wrong picture.
+    if matches!(snapshot.paths[path_index].rotation, ROTATE_90 | ROTATE_270) {
+        return Err(ConversionError::PortraitTarget);
+    }
     let source_mode_index = snapshot.paths[path_index]
         .source_mode_index()
         .ok_or(ConversionError::SourceModeNotFound)?;
@@ -715,55 +777,94 @@ pub fn apply_mode_to_target(
         desktop_mode.desktop_image_clip = full_surface;
     }
 
-    let selected_target_mode = TargetMode {
-        pixel_rate: 0,
-        horizontal_sync_frequency: Rational::new(0, 0),
-        vertical_sync_frequency: selected_output_mode.refresh_rate,
-        active_size: selected_output_mode.size,
-        total_size: Size::new(0, 0),
-        video_standard: 0,
-        scan_line_ordering: 0,
-    };
-    let target_mode_index = if let Some(index) = changed.paths[path_index].target_mode_index() {
-        let target_mode = changed
-            .modes
-            .get_mut(index)
-            .ok_or(ConversionError::InvalidMode)?;
-        if target_mode.adapter_id != target_adapter_id || target_mode.id != target_id {
-            return Err(ConversionError::InvalidMode);
-        }
-        let ModeRecordKind::Target(target_mode) = &mut target_mode.kind else {
-            return Err(ConversionError::InvalidMode);
-        };
-        *target_mode = selected_target_mode;
-        index
-    } else {
-        if let Some((index, target_mode)) =
-            changed.modes.iter_mut().enumerate().find(|(_, mode)| {
+    let target_mode_index = changed.paths[path_index]
+        .target_mode_index()
+        .or_else(|| {
+            changed.modes.iter().position(|mode| {
                 mode.adapter_id == target_adapter_id
                     && mode.id == target_id
                     && matches!(mode.kind, ModeRecordKind::Target(_))
             })
-        {
-            target_mode.kind = ModeRecordKind::Target(selected_target_mode);
-            index
-        } else {
-            let index = changed.modes.len();
-            changed.modes.push(ModeRecord {
-                adapter_id: target_adapter_id,
-                id: target_id,
-                kind: ModeRecordKind::Target(selected_target_mode),
-            });
-            index
-        }
+        })
+        .ok_or(ConversionError::InvalidMode)?;
+    let target_mode = changed
+        .modes
+        .get_mut(target_mode_index)
+        .ok_or(ConversionError::InvalidMode)?;
+    if target_mode.adapter_id != target_adapter_id || target_mode.id != target_id {
+        return Err(ConversionError::InvalidMode);
+    }
+    let ModeRecordKind::Target(signal) = &mut target_mode.kind else {
+        return Err(ConversionError::InvalidMode);
     };
+    *signal = signal_for_output(signal, selected_output_mode)?;
+    let signal = *signal;
 
     let path = &mut changed.paths[path_index];
-    path.refresh_rate = selected_output_mode.refresh_rate;
-    path.scan_line_ordering = 0;
+    path.refresh_rate = signal.vertical_sync_frequency;
+    path.scan_line_ordering = signal.scan_line_ordering;
     path.set_target_mode_index(target_mode_index)?;
 
     Ok(changed)
+}
+
+/// Describes the wanted output to Windows, which refuses a signal with fields left empty.
+///
+/// The current signal is kept when it already is the wanted one. Otherwise its blanking is reused:
+/// Windows goes by the visible size and the exact refresh rate, and picks the timing itself.
+fn signal_for_output(
+    current: &TargetMode,
+    output: ModeCandidate,
+) -> Result<TargetMode, ConversionError> {
+    let rate = output.refresh_rate;
+    if current.active_size == output.size
+        && millihertz(current.vertical_sync_frequency) == millihertz(rate)
+    {
+        return Ok(*current);
+    }
+
+    let total = |total: u32, active: u32, wanted: u32| {
+        total
+            .checked_sub(active)
+            .and_then(|blanking| blanking.checked_add(wanted))
+            .ok_or(ConversionError::InvalidMode)
+    };
+    let total_size = Size::new(
+        total(
+            current.total_size.width,
+            current.active_size.width,
+            output.size.width,
+        )?,
+        total(
+            current.total_size.height,
+            current.active_size.height,
+            output.size.height,
+        )?,
+    );
+    let lines = u64::from(rate.numerator) * u64::from(total_size.height);
+    let pixel_rate = lines
+        .checked_mul(u64::from(total_size.width))
+        .ok_or(ConversionError::InvalidMode)?
+        / u64::from(rate.denominator);
+
+    Ok(TargetMode {
+        pixel_rate,
+        horizontal_sync_frequency: rational_from(lines, u64::from(rate.denominator)),
+        vertical_sync_frequency: rate,
+        active_size: output.size,
+        total_size,
+        video_standard: VIDEO_STANDARD_OTHER,
+        scan_line_ordering: SCAN_LINE_PROGRESSIVE,
+    })
+}
+
+/// Fits a fraction into the 32-bit halves Windows uses, giving up precision only when it must.
+fn rational_from(mut numerator: u64, mut denominator: u64) -> Rational {
+    while numerator > u64::from(u32::MAX) {
+        numerator >>= 1;
+        denominator >>= 1;
+    }
+    Rational::new(numerator as u32, denominator.max(1) as u32)
 }
 
 fn mode_identifiers_unique(modes: &[ModeRecord]) -> bool {
@@ -784,14 +885,20 @@ fn mode_kind_discriminant(kind: &ModeRecordKind) -> u8 {
     }
 }
 
-/// Compares a post-apply query with the desired topology, allowing only the requested target
-/// timing normalization while requiring every other path and desktop semantic to remain exact.
-pub fn applied_topology_matches(
+/// Compares the screens after a switch with what was asked for, and names the first difference
+/// that somebody in front of them would see.
+///
+/// Positions may differ: Windows allows no gaps between monitors, so it moves the others when one
+/// becomes smaller. Which monitor is the main one may not. Scaling may differ too, because Windows
+/// treats it as a wish that the graphics driver can overrule.
+pub fn applied_topology_difference(
     expected: &WindowsDisplaySnapshot,
     actual: &WindowsDisplaySnapshot,
     selected_stable_id: &str,
     selected_output_mode: ModeCandidate,
-) -> bool {
+) -> Option<&'static str> {
+    const ACTIVE_MONITORS: &str = "the active monitors";
+
     if expected.virtual_refresh_rate_aware != actual.virtual_refresh_rate_aware
         || expected.paths.len() != actual.paths.len()
         || expected.modes.len() != actual.modes.len()
@@ -801,102 +908,165 @@ pub fn applied_topology_matches(
         || !all_modes_referenced(expected)
         || !all_modes_referenced(actual)
     {
-        return false;
+        return Some(ACTIVE_MONITORS);
     }
     let Some(selected_target) = expected
         .targets
         .iter()
         .find(|target| target.stable_id.eq_ignore_ascii_case(selected_stable_id))
     else {
-        return false;
+        return Some(ACTIVE_MONITORS);
     };
 
     expected
         .paths
         .iter()
         .zip(&actual.paths)
-        .all(|(expected_path, actual_path)| {
+        .find_map(|(expected_path, actual_path)| {
             if expected_path.target_key() != actual_path.target_key() {
-                return false;
+                return Some(ACTIVE_MONITORS);
             }
+
+            let expected_source = referenced_mode(expected, expected_path.source_mode_index());
+            let actual_source = referenced_mode(actual, actual_path.source_mode_index());
+            if !is_active(expected_path) || !is_active(actual_path) {
+                return Some(ACTIVE_MONITORS);
+            }
+
             let selected = expected_path.target_key() == selected_target.key;
-            let path_matches = if selected {
-                selected_path_fields_equal(expected_path, actual_path, selected_output_mode)
-            } else {
-                path_fields_equal(expected_path, actual_path)
-            };
-            if !path_matches {
-                return false;
+            let same_picture = same_mode_ignoring_position(expected_source, actual_source)
+                && referenced_mode(expected, expected_path.desktop_image_index())
+                    == referenced_mode(actual, actual_path.desktop_image_index());
+            let same_output = same_output(
+                referenced_mode(expected, expected_path.target_mode_index()),
+                referenced_mode(actual, actual_path.target_mode_index()),
+                selected.then_some(selected_output_mode),
+            );
+            let same_rotation = expected_path.rotation == actual_path.rotation;
+
+            if !selected && !(same_picture && same_output && same_rotation) {
+                return Some("another monitor");
+            }
+            if !same_picture {
+                return Some("the game resolution");
+            }
+            if !same_output {
+                return Some("the output resolution or refresh rate");
+            }
+            if !same_rotation {
+                return Some("the rotation");
             }
 
-            let source_matches = referenced_mode(expected, expected_path.source_mode_index())
-                == referenced_mode(actual, actual_path.source_mode_index());
-            let desktop_matches = referenced_mode(expected, expected_path.desktop_image_index())
-                == referenced_mode(actual, actual_path.desktop_image_index());
-            let target_matches = if selected {
-                selected_target_modes_equal(
-                    referenced_mode(expected, expected_path.target_mode_index()),
-                    referenced_mode(actual, actual_path.target_mode_index()),
-                    selected_output_mode,
-                )
-            } else {
-                referenced_mode(expected, expected_path.target_mode_index())
-                    == referenced_mode(actual, actual_path.target_mode_index())
-            };
-
-            source_matches && desktop_matches && target_matches
+            (is_main_monitor(expected_source) != is_main_monitor(actual_source))
+                .then_some("which monitor is the main one")
         })
 }
 
-fn selected_path_fields_equal(
-    expected: &PathRecord,
-    actual: &PathRecord,
-    selected_output_mode: ModeCandidate,
-) -> bool {
-    expected.source_adapter_id == actual.source_adapter_id
-        && expected.source_id == actual.source_id
-        && expected.source_status_flags == actual.source_status_flags
-        && expected.target_adapter_id == actual.target_adapter_id
-        && expected.target_id == actual.target_id
-        && expected.output_technology == actual.output_technology
-        && expected.rotation == actual.rotation
-        && expected.scaling == actual.scaling
-        && mode_refresh_matches(selected_output_mode, actual.refresh_rate)
-        && expected.target_available == actual.target_available
-        && expected.target_status_flags == actual.target_status_flags
-        && expected.flags == actual.flags
-        && expected.clone_group_id() == actual.clone_group_id()
-        && expected.source_mode_index().is_some() == actual.source_mode_index().is_some()
-        && expected.target_mode_index().is_some() == actual.target_mode_index().is_some()
-        && expected.desktop_image_index().is_some() == actual.desktop_image_index().is_some()
+fn same_mode_ignoring_position(expected: Option<&ModeRecord>, actual: Option<&ModeRecord>) -> bool {
+    let (Some(expected), Some(actual)) = (expected, actual) else {
+        return expected == actual;
+    };
+    let (ModeRecordKind::Source(expected_mode), ModeRecordKind::Source(actual_mode)) =
+        (&expected.kind, &actual.kind)
+    else {
+        return false;
+    };
+
+    expected.adapter_id == actual.adapter_id
+        && expected.id == actual.id
+        && SourceMode {
+            position: actual_mode.position,
+            ..*expected_mode
+        } == *actual_mode
 }
 
-fn selected_target_modes_equal(
+/// Windows places the main monitor at the origin of the desktop.
+fn is_main_monitor(source: Option<&ModeRecord>) -> bool {
+    matches!(
+        source.map(|mode| &mode.kind),
+        Some(ModeRecordKind::Source(SourceMode {
+            position: Point { x: 0, y: 0 },
+            ..
+        }))
+    )
+}
+
+fn is_active(path: &PathRecord) -> bool {
+    path.target_available && path.flags & PATH_ACTIVE != 0
+}
+
+/// Compares what two signals show, not how their timing is described. `requested` replaces the
+/// expected rate where only a rounded one was known.
+fn same_output(
     expected: Option<&ModeRecord>,
     actual: Option<&ModeRecord>,
-    selected_output_mode: ModeCandidate,
+    requested: Option<ModeCandidate>,
 ) -> bool {
     let (
         Some(ModeRecord {
-            adapter_id: expected_adapter,
-            id: expected_id,
-            kind: ModeRecordKind::Target(expected_mode),
+            kind: ModeRecordKind::Target(expected),
+            ..
         }),
         Some(ModeRecord {
-            adapter_id: actual_adapter,
-            id: actual_id,
-            kind: ModeRecordKind::Target(actual_mode),
+            kind: ModeRecordKind::Target(actual),
+            ..
         }),
     ) = (expected, actual)
     else {
-        return expected == actual;
+        return false;
     };
+    let wanted = requested.unwrap_or(ModeCandidate {
+        size: expected.active_size,
+        refresh_rate: expected.vertical_sync_frequency,
+        refresh_precision: RefreshPrecision::Exact,
+    });
 
-    expected_adapter == actual_adapter
-        && expected_id == actual_id
-        && expected_mode.active_size == selected_output_mode.size
-        && actual_mode.active_size == selected_output_mode.size
-        && mode_refresh_matches(selected_output_mode, actual_mode.vertical_sync_frequency)
+    expected.active_size == wanted.size
+        && actual.active_size == wanted.size
+        && mode_refresh_matches(wanted, actual.vertical_sync_frequency)
+}
+
+/// One line for the log with what every monitor shows, in Windows' own numbers.
+pub fn describe_topology(snapshot: &WindowsDisplaySnapshot) -> String {
+    let monitors = snapshot.paths.iter().map(|path| {
+        let name = snapshot
+            .targets
+            .iter()
+            .find(|target| target.key == path.target_key())
+            .map_or("unknown", |target| target.source_device_name.as_str());
+        let picture = match referenced_mode(snapshot, path.source_mode_index()) {
+            Some(ModeRecord {
+                kind: ModeRecordKind::Source(source),
+                ..
+            }) => format!(
+                "{}x{} at {},{}",
+                source.width, source.height, source.position.x, source.position.y
+            ),
+            _ => "no picture".into(),
+        };
+        let signal = match referenced_mode(snapshot, path.target_mode_index()) {
+            Some(ModeRecord {
+                kind: ModeRecordKind::Target(signal),
+                ..
+            }) => format!(
+                "{}x{} {}/{} Hz",
+                signal.active_size.width,
+                signal.active_size.height,
+                signal.vertical_sync_frequency.numerator,
+                signal.vertical_sync_frequency.denominator
+            ),
+            _ => "no signal".into(),
+        };
+        format!(
+            "{name} {picture} on {signal} scaling={} rotation={} flags={:#x} status={}/{}",
+            path.scaling,
+            path.rotation,
+            path.flags,
+            path.source_status_flags,
+            path.target_status_flags
+        )
+    });
+    monitors.collect::<Vec<_>>().join("; ")
 }
 
 /// Confirms that applying one target did not semantically alter any other active target.

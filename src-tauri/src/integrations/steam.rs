@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
 };
@@ -29,38 +29,68 @@ impl SteamDiscovery {
         Self::scan(&Self::standard_roots())
     }
 
+    /// Lists installed games. A damaged file is skipped and logged so it cannot hide the rest; the
+    /// first problem is only returned when it left nothing to show.
     pub fn scan(roots: &[PathBuf]) -> Result<Vec<SteamGame>, AppError> {
-        let libraries = discover_libraries(roots)?;
-        let mut manifest_paths = BTreeSet::new();
-        for library in libraries {
-            let steamapps = library.join("steamapps");
-            let entries = match fs::read_dir(&steamapps) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(read_error("read_steamapps_failed", &steamapps, error)),
-            };
-
-            for entry in entries {
-                let entry = entry
-                    .map_err(|error| read_error("read_steamapps_failed", &steamapps, error))?;
-                let path = entry.path();
-                if is_manifest(&path) {
-                    manifest_paths.insert(path);
+        let mut problems = Vec::new();
+        let mut games = BTreeMap::new();
+        for library in discover_libraries(roots, &mut problems) {
+            for manifest_path in manifest_paths(&library.join("steamapps"), &mut problems) {
+                match game_from_manifest(&manifest_path) {
+                    Ok(game) if is_steam_tool(game.app_id, &game.name) => {}
+                    Ok(game) => {
+                        games.entry(game.app_id).or_insert(game);
+                    }
+                    Err(error) => problems.push(error),
                 }
             }
         }
 
-        let mut games = manifest_paths
-            .into_iter()
-            .map(|manifest_path| game_from_manifest(&manifest_path))
-            .collect::<Result<Vec<_>, _>>()?;
-        games.sort_by(|left, right| {
-            left.app_id
-                .cmp(&right.app_id)
-                .then_with(|| left.name.cmp(&right.name))
-        });
-        Ok(games)
+        for problem in &problems {
+            tracing::warn!(code = problem.code(), message = %problem.message, "skipped Steam data");
+        }
+        match problems.into_iter().next() {
+            Some(problem) if games.is_empty() => Err(problem),
+            _ => Ok(games.into_values().collect()),
+        }
     }
+}
+
+fn manifest_paths(steamapps: &Path, problems: &mut Vec<AppError>) -> Vec<PathBuf> {
+    let entries = match fs::read_dir(steamapps) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            problems.push(read_error("read_steamapps_failed", steamapps, error));
+            return Vec::new();
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) if is_manifest(&entry.path()) => paths.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => problems.push(read_error("read_steamapps_failed", steamapps, error)),
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// Steam installs its own tools as ordinary apps and the manifest does not say which is which.
+fn is_steam_tool(app_id: u32, name: &str) -> bool {
+    const STEAMWORKS_REDISTRIBUTABLES: u32 = 228_980;
+    const STEAM_VR: u32 = 250_820;
+
+    let is_proton = name.strip_prefix("Proton ").is_some_and(|variant| {
+        variant.starts_with(|character: char| character.is_ascii_digit())
+            || matches!(variant, "Experimental" | "Hotfix" | "Next")
+            || variant.ends_with(" Runtime")
+    });
+    matches!(app_id, STEAMWORKS_REDISTRIBUTABLES | STEAM_VR)
+        || is_proton
+        || name.starts_with("Steam Linux Runtime")
+        || name.ends_with("Dedicated Server")
 }
 
 fn standard_roots_from(
@@ -80,7 +110,7 @@ fn standard_roots_from(
         );
     }
 
-    deduplicate_paths(roots)
+    roots
 }
 
 fn home_directory() -> Option<PathBuf> {
@@ -90,11 +120,13 @@ fn home_directory() -> Option<PathBuf> {
 }
 
 fn windows_steam_roots() -> Vec<PathBuf> {
-    let mut roots = ["PROGRAMFILES(X86)", "ProgramFiles"]
-        .into_iter()
-        .filter_map(env::var_os)
-        .map(|program_files| PathBuf::from(program_files).join("Steam"))
-        .collect::<Vec<_>>();
+    let mut roots = registered_steam_roots();
+    roots.extend(
+        ["PROGRAMFILES(X86)", "ProgramFiles"]
+            .into_iter()
+            .filter_map(env::var_os)
+            .map(|program_files| PathBuf::from(program_files).join("Steam")),
+    );
     if let Some(user_profile) = env::var_os("USERPROFILE") {
         roots.push(
             PathBuf::from(user_profile)
@@ -106,7 +138,38 @@ fn windows_steam_roots() -> Vec<PathBuf> {
     roots
 }
 
-fn discover_libraries(roots: &[PathBuf]) -> Result<Vec<PathBuf>, AppError> {
+/// Where the Steam installer says it put Steam, which covers installs outside Program Files.
+#[cfg(windows)]
+fn registered_steam_roots() -> Vec<PathBuf> {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    };
+
+    [
+        (HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Valve\Steam",
+            "InstallPath",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(hive, key, value)| {
+        let key = RegKey::predef(hive).open_subkey(key).ok()?;
+        key.get_value::<String, _>(value).ok()
+    })
+    .filter(|path| !path.trim().is_empty())
+    .map(PathBuf::from)
+    .collect()
+}
+
+#[cfg(not(windows))]
+fn registered_steam_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn discover_libraries(roots: &[PathBuf], problems: &mut Vec<AppError>) -> Vec<PathBuf> {
     let mut libraries = roots.to_vec();
     for root in roots {
         let libraryfolders_path = root.join("steamapps").join("libraryfolders.vdf");
@@ -114,15 +177,17 @@ fn discover_libraries(roots: &[PathBuf]) -> Result<Vec<PathBuf>, AppError> {
             Ok(contents) => contents,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                return Err(read_error(
+                problems.push(read_error(
                     "read_steam_libraryfolders_failed",
                     &libraryfolders_path,
                     error,
                 ));
+                continue;
             }
         };
-        let document = parse(&contents).map_err(|error| {
-            AppError::backend(
+        match parse(&contents) {
+            Ok(document) => libraries.extend(library_paths(root, &document)),
+            Err(error) => problems.push(AppError::backend(
                 "invalid_steam_libraryfolders",
                 format!(
                     "Could not parse {}: {}",
@@ -130,12 +195,21 @@ fn discover_libraries(roots: &[PathBuf]) -> Result<Vec<PathBuf>, AppError> {
                     error.message
                 ),
                 None,
-            )
-        })?;
-        libraries.extend(library_paths(root, &document));
+            )),
+        }
     }
 
-    Ok(deduplicate_paths(libraries))
+    distinct_directories(libraries)
+}
+
+/// Keeps the first spelling of each real directory. Steam links `~/.steam/steam` to its data
+/// folder, and Windows reports the same path with different casing in different places.
+fn distinct_directories(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone())))
+        .collect()
 }
 
 fn library_paths(root: &Path, document: &VdfValue) -> Vec<PathBuf> {
@@ -219,14 +293,6 @@ fn is_manifest(path: &Path) -> bool {
             let lower = name.to_ascii_lowercase();
             lower.starts_with("appmanifest_") && lower.ends_with(".acf")
         })
-}
-
-fn deduplicate_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    paths
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 fn read_error(code: &str, path: &Path, error: std::io::Error) -> AppError {
