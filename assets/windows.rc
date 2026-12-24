@@ -1,5 +1,5 @@
-// GPUI takes the window's icon from number 1.
-1 ICON "icon.ico"
+// A template, filled in by build.rs. GPUI takes the window's icon from number 1.
+1 ICON "ICON_PATH"
 
 1 VERSIONINFO
 FILEVERSION VERSION_NUMBERS
@@ -13,11 +13,11 @@ FILETYPE 0x1
     {
       VALUE "CompanyName", "Stretched X contributors"
       VALUE "FileDescription", "Stretched X"
-      VALUE "FileVersion", VERSION_TEXT
+      VALUE "FileVersion", "VERSION_TEXT"
       VALUE "InternalName", "stretchedx"
       VALUE "OriginalFilename", "stretchedx.exe"
       VALUE "ProductName", "Stretched X"
-      VALUE "ProductVersion", VERSION_TEXT
+      VALUE "ProductVersion", "VERSION_TEXT"
     }
   }
   BLOCK "VarFileInfo"
