@@ -3,7 +3,7 @@
 //! This outlives the window, which is destroyed whenever it is closed. Edits show at once and are
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
-use std::{collections::BTreeSet, future::Future, rc::Rc, sync::Arc};
+use std::{collections::BTreeSet, future::Future, path::Path, rc::Rc, sync::Arc};
 
 use futures::{
     FutureExt as _,
@@ -260,6 +260,14 @@ impl Model {
     }
 
     /// `None` while still looking.
+    pub fn runs_in_background(&self) -> bool {
+        self.service.runs_in_background()
+    }
+
+    pub fn logs_path(&self) -> &Path {
+        self.service.logs_path()
+    }
+
     pub fn send(&self, command: Command) {
         let _ = self.commands.unbounded_send(command);
     }

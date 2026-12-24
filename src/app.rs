@@ -22,6 +22,7 @@ use crate::{
     domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
     error::AppError,
     integrations::steam::{SteamDiscovery, SteamGame},
+    observability,
     process::{ProcessSnapshot, ProcessSource, ProcessWatcher},
     programs::{self, Program},
     settings::{AppSettings, SettingsStore},
@@ -37,6 +38,7 @@ pub struct AppPaths {
     profiles: PathBuf,
     recovery: PathBuf,
     settings: PathBuf,
+    logs: PathBuf,
 }
 
 impl AppPaths {
@@ -59,6 +61,7 @@ impl AppPaths {
             profiles: directory.join("profiles.json"),
             recovery: directory.join("recovery.json"),
             settings: directory.join("settings.json"),
+            logs: observability::log_directory(directory),
         }
     }
 
@@ -72,6 +75,10 @@ impl AppPaths {
 
     pub fn settings_path(&self) -> &Path {
         &self.settings
+    }
+
+    pub fn logs_path(&self) -> &Path {
+        &self.logs
     }
 }
 
@@ -1173,6 +1180,11 @@ impl AppService {
         let _ = task.cancel.send(true);
         let _ = task.handle.await;
         Some(task.source)
+    }
+
+    /// The folder with the log files.
+    pub fn logs_path(&self) -> &Path {
+        self.inner.paths.logs_path()
     }
 
     /// Whether Stretched X does anything useful without its window. Launch wrapping does not: the

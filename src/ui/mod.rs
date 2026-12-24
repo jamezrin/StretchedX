@@ -8,6 +8,7 @@ mod editor;
 mod games;
 pub mod model;
 mod programs;
+mod settings;
 pub mod shell;
 pub mod text_field;
 mod theme;

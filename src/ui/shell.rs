@@ -10,7 +10,7 @@ use super::{
     add_game::{AddGame, AddGameEvent},
     controls::{
         Dismiss, LIST, NextControl, NextItem, Press, PreviousControl, PreviousItem, backdrop,
-        button, heading, menu_list, move_focus,
+        button, menu_list, move_focus,
     },
     dialogs::{About, Question, problem, veil},
     model::{Command, Model},
@@ -73,6 +73,9 @@ pub struct Shell {
     chosen: Option<Uuid>,
     pub(super) games_scroll: ScrollHandle,
     pub(super) page_scroll: ScrollHandle,
+    pub(super) settings_scroll: ScrollHandle,
+    /// The report is on the clipboard.
+    pub(super) copied: bool,
     focus: FocusHandle,
     /// The open list.
     list: FocusHandle,
@@ -121,6 +124,8 @@ impl Shell {
             chosen: None,
             games_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
+            copied: false,
             focus,
             list: cx.focus_handle(),
             opener: None,
@@ -158,6 +163,7 @@ impl Shell {
             self.close_dialog(window, cx);
         }
         self.page = page;
+        self.copied = false;
         cx.notify();
     }
 
@@ -323,11 +329,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.page {
             Page::Game => self.game_page(window, cx),
-            Page::Settings => div()
-                .px(px(20.))
-                .py(px(12.))
-                .child(heading("Settings"))
-                .into_any_element(),
+            Page::Settings => self.settings_page(window, cx),
         };
         let games = self.game_list(window, cx).into_any_element();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {

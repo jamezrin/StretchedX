@@ -10,7 +10,7 @@ use super::{
     controls::{Press, button, cross, heading, outlined, primary, strip},
     model::Model,
     shell::Shell,
-    theme::{BAD, LINE, PANEL, SOFT},
+    theme::{BAD, LINE, PANEL, SOFT, STRONG},
     title_bar,
 };
 use crate::words::test_question;
@@ -77,6 +77,7 @@ pub enum About {
     Test,
     Removal(Uuid),
     Stretching,
+    Licences,
 }
 
 impl Question {
@@ -103,6 +104,7 @@ impl Shell {
             About::Test => self.test_question(question, cx).into_any_element(),
             About::Removal(id) => self.removal(question, id, cx).into_any_element(),
             About::Stretching => stretching(question, cx).into_any_element(),
+            About::Licences => licences(question, cx).into_any_element(),
         }
     }
 
@@ -169,12 +171,50 @@ fn stretching(question: &Question, cx: &Context<Shell>) -> impl IntoElement + us
     ];
     let lines = HELP.into_iter().enumerate();
     let lines = lines.map(|(index, line)| div().child(text!(id = ("help", index), line)));
-    let close = question.first(answer("close-help", "Close"), true).press(
+    let lines = div().flex().flex_col().gap(px(8.)).children(lines);
+    ask(
+        question,
+        "Turn on full-screen scaling",
+        lines,
+        [close(question, cx)],
+    )
+}
+
+fn licences(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    const FILE: &str = include_str!("../../THIRD-PARTY-LICENCES.md");
+    let paragraphs = FILE.split("\n\n").filter(|text| !text.trim().is_empty());
+    let paragraphs = paragraphs.enumerate().map(|(index, text)| {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let text = lines.join(" ");
+        let text = text.trim();
+        let title = text.strip_prefix("# ");
+        div()
+            .when(title.is_some(), |part| part.font_weight(STRONG))
+            .child(text!(
+                id = ("licence", index),
+                title.unwrap_or(text).to_owned()
+            ))
+    });
+    // The first title is the dialog's own.
+    let paragraphs = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .children(paragraphs.skip(1));
+    ask(
+        question,
+        "Third-party licences",
+        paragraphs,
+        [close(question, cx)],
+    )
+}
+
+fn close(question: &Question, cx: &Context<Shell>) -> Stateful<Div> {
+    question.first(answer("close", "Close"), true).press(
         true,
         cx.listener(|shell, _, window, cx| shell.close_dialog(window, cx)),
-    );
-    let lines = div().flex().flex_col().gap(px(8.)).children(lines);
-    ask(question, "Turn on full-screen scaling", lines, [close])
+    )
 }
 
 fn answer(id: &'static str, label: &'static str) -> Stateful<Div> {

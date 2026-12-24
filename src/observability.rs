@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use tracing_appender::{
     non_blocking::{NonBlocking, WorkerGuard},
@@ -15,8 +18,12 @@ pub struct LogGuard {
     _worker: WorkerGuard,
 }
 
+pub fn log_directory(app_config_directory: &Path) -> PathBuf {
+    app_config_directory.join("logs")
+}
+
 pub fn initialize(app_config_directory: &Path) -> Result<LogGuard, AppError> {
-    let log_directory = app_config_directory.join("logs");
+    let log_directory = log_directory(app_config_directory);
     fs::create_dir_all(&log_directory).map_err(|error| {
         AppError::storage(
             "create_log_directory_failed",

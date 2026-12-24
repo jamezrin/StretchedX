@@ -1,0 +1,178 @@
+//! The settings page.
+
+mod support;
+
+use std::sync::Mutex;
+
+use gpui::TestAppContext;
+use stretchedx_lib::{
+    domain::BackendCapabilities, error::AppError, ui::model::System, words::diagnostics,
+};
+use support::{
+    FakeBackend, profile,
+    screen::{Screen, View, open, open_with},
+};
+use uuid::Uuid;
+
+fn settings(screen: &Screen, cx: &mut TestAppContext) -> View {
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+    view.press("settings");
+    assert_eq!(view.the("Heading"), "Settings");
+    view
+}
+
+fn on(view: &mut View, switch: &str) -> bool {
+    let nodes = view.nodes().into_iter();
+    let mut switches = nodes.filter(|node| node.role == "Switch" && node.text == switch);
+    switches.next().expect("there is no such switch").on
+}
+
+fn saved(screen: &Screen) -> serde_json::Value {
+    let file = screen.folder.path().join("settings.json");
+    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
+#[gpui::test]
+async fn start_with_windows_is_saved_and_registered(cx: &mut TestAppContext) {
+    static REGISTERED: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    let system = System {
+        set_autostart: |on| {
+            REGISTERED.lock().unwrap().push(on);
+            Ok(())
+        },
+        ..System::default()
+    };
+    let screen = open_with(system, FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    assert!(view.says("Opens in the background when you sign in."));
+    assert!(!on(&mut view, "Start with Windows"));
+
+    view.press("start-with-windows");
+
+    assert!(on(&mut view, "Start with Windows"));
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(saved(&screen)["startWithOs"], true);
+    assert_eq!(*REGISTERED.lock().unwrap(), [true]);
+}
+
+#[gpui::test]
+async fn a_refused_registration_turns_the_switch_back_and_says_so(cx: &mut TestAppContext) {
+    let system = System {
+        set_autostart: |_| Err(AppError::backend("autostart_failed", "It broke.", Some(5))),
+        ..System::default()
+    };
+    let screen = open_with(system, FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+
+    view.press("start-with-windows");
+
+    let mut view = screen.see(cx, |view| view.has("problem")).await;
+    assert!(view.the("Alert").contains("It broke."));
+    assert!(!on(&mut view, "Start with Windows"));
+}
+
+#[gpui::test]
+async fn keep_running_when_closed_is_saved(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    let about = "Stretched X stays in the tray and goes on watching for your games.";
+    assert!(view.says(about));
+    assert!(on(&mut view, "Keep running when I close the window"));
+
+    view.press("keep-running");
+
+    assert!(!on(&mut view, "Keep running when I close the window"));
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(saved(&screen)["closeToTray"], false);
+    assert!(!screen.service.close_to_tray());
+}
+
+#[gpui::test]
+async fn diagnostics_go_to_the_clipboard(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    screen.model.update(cx, |model, cx| {
+        model.complain(AppError::backend("odd_failure", "It broke.", None), cx);
+    });
+    let mut view = settings(&screen, cx);
+    assert!(!view.says("Copied"));
+    let button = view.place("copy-diagnostics");
+
+    view.press("copy-diagnostics");
+
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
+    let expected = screen.model.read_with(cx, |model, _| {
+        diagnostics(model.status().unwrap(), model.displays(), model.problems())
+    });
+    assert_eq!(copied, expected);
+    assert!(copied.contains("odd_failure"));
+    let mut view = screen.window(cx);
+    assert!(view.says("Copied"));
+    assert_eq!(view.place("copy-diagnostics"), button);
+}
+
+#[gpui::test]
+async fn the_logs_folder_opens(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+
+    settings(&screen, cx).press("open-logs");
+
+    assert_eq!(cx.opened_path(), Some(screen.folder.path().join("logs")));
+}
+
+#[gpui::test]
+async fn the_version_and_the_licences_can_be_read(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    assert!(view.says_exactly(&format!("Stretched X {}", env!("CARGO_PKG_VERSION"))));
+
+    view.press("licences");
+
+    assert_eq!(view.the("Dialog"), "Third-party licences");
+    // Lines that belong together are one paragraph, however wide the file is.
+    let archivo = "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is copied below";
+    for text in [
+        archivo,
+        "Zed Industries, Inc.",
+        "Tauri Programme",
+        "END OF TERMS AND CONDITIONS",
+    ] {
+        assert!(view.says(text), "{text}");
+    }
+    view.keys("enter");
+    assert!(!view.has("dialog"));
+}
+
+#[gpui::test]
+async fn linux_shows_only_what_works_there(cx: &mut TestAppContext) {
+    let backend = FakeBackend {
+        capabilities: Some(BackendCapabilities {
+            physical_switching: false,
+            snapshot_restoration: false,
+            ..BackendCapabilities::all()
+        }),
+        ..FakeBackend::default()
+    };
+    let screen = open(backend, Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+
+    assert_eq!(view.all("Switch"), [""; 0]);
+    assert!(!view.says("Opens in the background"));
+    assert!(view.says_exactly("If something goes wrong"));
+    assert!(view.has("copy-diagnostics") && view.has("licences"));
+}
+
+#[gpui::test]
+async fn choosing_a_game_leaves_the_settings(cx: &mut TestAppContext) {
+    let rust = profile(Uuid::new_v4(), "RustClient.exe");
+    let screen = open(FakeBackend::default(), vec![rust], cx).await;
+    let mut view = settings(&screen, cx);
+
+    view.cx.update(|window, _| window.activate_window());
+    view.press("game-0");
+
+    assert_eq!(view.the("Heading"), "Example Game");
+}
