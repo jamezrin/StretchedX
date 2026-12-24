@@ -13,6 +13,7 @@ pub mod rules;
 pub mod settings;
 pub mod storage;
 pub mod tray;
+pub mod words;
 
 use std::sync::Arc;
 

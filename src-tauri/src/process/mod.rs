@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-pub use system::SystemProcessSource;
+pub use system::{SystemProcessSource, system_name};
 pub use watcher::{ProcessSource, ProcessWatcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

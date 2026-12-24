@@ -76,6 +76,12 @@ impl AppError {
         &self.code
     }
 
+    /// The message as it may be shown or copied: the home folder, and with it the person's user
+    /// name, becomes `~`.
+    pub fn shown_message(&self) -> String {
+        redact_home_prefixes(&self.message)
+    }
+
     fn new(
         category: ErrorCategory,
         code: impl Into<String>,

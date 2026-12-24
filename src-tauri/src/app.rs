@@ -136,6 +136,8 @@ pub struct AppStatus {
     pub automation_paused: bool,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
+    /// Putting the desktop back was tried and did not work, so the screen may still be changed.
+    pub restore_failed: bool,
     pub startup_errors: Vec<AppError>,
     pub test_seconds_remaining: Option<u8>,
     pub shutting_down: bool,
@@ -276,6 +278,7 @@ struct RuntimeStatus {
     automation_paused: bool,
     active_profile_ids: BTreeSet<Uuid>,
     recovery: RecoveryState,
+    restore_failed: bool,
     startup_errors: Vec<AppError>,
     test_seconds_remaining: Option<u8>,
 }
@@ -495,6 +498,7 @@ impl AppService {
                     automation_paused,
                     active_profile_ids: BTreeSet::new(),
                     recovery: recovery_state,
+                    restore_failed: false,
                     startup_errors: startup_errors.clone(),
                     test_seconds_remaining: None,
                 }),
@@ -530,6 +534,7 @@ impl AppService {
             automation_paused: status.automation_paused,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
+            restore_failed: status.restore_failed,
             startup_errors: status.startup_errors.clone(),
             test_seconds_remaining: status.test_seconds_remaining,
             shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
@@ -655,6 +660,7 @@ impl AppService {
             {
                 let mut status = self.inner.status.write().await;
                 status.automation_paused = true;
+                status.restore_failed = true;
                 status.recovery = RecoveryState::Active {
                     summary: baseline.summary,
                 };
@@ -937,7 +943,7 @@ impl AppService {
         let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
         if let Some(snapshot) = journal.load()? {
             if let Err(error) = self.inner.backend.restore(&snapshot).await {
-                self.inner.events.emit(AppEvent::Critical(error.clone()));
+                self.report_failed_restore(&error).await;
                 return Err(error);
             }
         } else if reason == RestoreReason::Shutdown
@@ -961,7 +967,7 @@ impl AppService {
     ) -> Result<(), AppError> {
         if let Err(error) = self.inner.backend.restore(&change.baseline).await {
             *self.inner.active_change.lock().await = Some(change);
-            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            self.report_failed_restore(&error).await;
             return Err(error);
         }
         if let Err(error) = RecoveryJournal::new(self.inner.paths.recovery_path()).clear() {
@@ -979,6 +985,7 @@ impl AppService {
             let mut status = self.inner.status.write().await;
             status.active_profile_ids.clear();
             status.recovery = RecoveryState::None;
+            status.restore_failed = false;
             status.test_seconds_remaining = None;
             status.automation_paused = false;
         }
@@ -992,6 +999,12 @@ impl AppService {
             }
         }
         Ok(())
+    }
+
+    async fn report_failed_restore(&self, error: &AppError) {
+        self.inner.status.write().await.restore_failed = true;
+        self.inner.events.emit(AppEvent::Critical(error.clone()));
+        self.emit_status().await;
     }
 
     async fn set_paused(&self, paused: bool) {
@@ -1102,6 +1115,7 @@ impl AppService {
                 for event in events {
                     if let AutomationEvent::Critical { error, .. } = &event {
                         service.set_paused(true).await;
+                        service.inner.status.write().await.restore_failed = true;
                         service.inner.events.emit(AppEvent::Critical(error.clone()));
                     }
                     service

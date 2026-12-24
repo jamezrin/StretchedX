@@ -40,6 +40,7 @@ fn command_status_and_countdown_contracts_are_camel_case() {
         automation_paused: true,
         active_profile_ids: BTreeSet::from([profile_id]),
         recovery: RecoveryState::None,
+        restore_failed: false,
         startup_errors: Vec::new(),
         test_seconds_remaining: Some(15),
         shutting_down: false,

@@ -36,6 +36,15 @@ impl RecoveryJournal {
             .map_err(|error| invalid_recovery_journal(&self.path, &contents, error))
     }
 
+    /// Whether loading failed because the saved desktop itself is damaged, so that trying again
+    /// cannot help.
+    pub fn is_unreadable(error: &AppError) -> bool {
+        matches!(
+            error.code(),
+            "invalid_recovery_journal" | "invalid_recovery_journal_preservation_failed"
+        )
+    }
+
     pub fn write(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
         snapshot.validate()?;
         let contents = serde_json::to_vec_pretty(snapshot).map_err(|error| {

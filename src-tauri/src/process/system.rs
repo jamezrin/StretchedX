@@ -3,6 +3,30 @@ use async_trait::async_trait;
 use super::{ProcessSnapshot, ProcessSource};
 use crate::error::AppError;
 
+/// The system's name and version, for a problem report.
+#[cfg(windows)]
+pub fn system_name() -> String {
+    let version = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let read = |name: &str| {
+        version
+            .as_ref()
+            .ok()
+            .and_then(|key| key.get_value::<String, _>(name).ok())
+            .unwrap_or_else(|| "unknown".into())
+    };
+    format!(
+        "Windows {}, build {}",
+        read("DisplayVersion"),
+        read("CurrentBuildNumber")
+    )
+}
+
+#[cfg(not(windows))]
+pub fn system_name() -> String {
+    sysinfo::System::long_os_version().unwrap_or_else(|| "an unknown system".into())
+}
+
 /// Lists the programs running on this computer.
 ///
 /// This runs a few times a second next to games, so it asks only for file names. On Windows that

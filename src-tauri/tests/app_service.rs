@@ -761,6 +761,7 @@ async fn restore_failure_retains_critical_recovery_state() {
         service.restore_desktop().await.unwrap_err().code(),
         "fake_restore_failed"
     );
+    assert!(service.get_status().await.restore_failed);
     assert!(service.get_status().await.automation_paused);
     assert_eq!(
         service.get_status().await.active_profile_ids,
@@ -1291,4 +1292,36 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
     };
     service.save_settings(settings.clone()).await.unwrap();
     assert_eq!(service.get_settings().await, settings);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_restore_is_part_of_the_status_until_one_works() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, _) = watching(&temp, &backend, &["game.exe"]).await;
+    assert!(!service.get_status().await.restore_failed);
+
+    backend.fail_restore();
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    assert!(service.get_status().await.restore_failed);
+
+    backend.allow_restore();
+    service.restore_desktop().await.unwrap();
+    assert!(!service.get_status().await.restore_failed);
+}
+
+#[tokio::test]
+async fn a_change_that_could_not_be_undone_counts_as_a_failed_restore() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    backend.fail_apply.store(true, Ordering::Release);
+    backend.fail_restore();
+
+    service.apply_profile(id).await.unwrap_err();
+
+    assert!(service.get_status().await.restore_failed);
 }
