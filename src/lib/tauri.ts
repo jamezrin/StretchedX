@@ -143,7 +143,7 @@ export type AppEventHandlers = {
   onCritical: (error: AppError) => void;
 };
 
-export interface GameResXApi {
+export interface StretchedXApi {
   getStatus(): Promise<AppStatus>;
   listProfiles(): Promise<GameProfile[]>;
   listDisplays(): Promise<Display[]>;
@@ -182,7 +182,7 @@ export async function settleEventListeners(
   return () => unlisteners.forEach((unlistenEvent) => unlistenEvent());
 }
 
-class TauriGameResXApi implements GameResXApi {
+class TauriStretchedXApi implements StretchedXApi {
   getStatus = () => invoke<AppStatus>("get_status");
   listProfiles = () => invoke<GameProfile[]>("list_profiles");
   listDisplays = () => invoke<Display[]>("list_displays");
@@ -274,7 +274,7 @@ const createPreviewProfile = (
   enabled: false,
 });
 
-class WebPreviewGameResXApi implements GameResXApi {
+class WebPreviewStretchedXApi implements StretchedXApi {
   private profiles = previewGames.map(createPreviewProfile);
   private settings: AppSettings = {
     schemaVersion: 1,
@@ -413,12 +413,12 @@ class WebPreviewGameResXApi implements GameResXApi {
 const isTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-let api: GameResXApi | undefined;
+let api: StretchedXApi | undefined;
 
-export function getGameResXApi(): GameResXApi {
+export function getStretchedXApi(): StretchedXApi {
   api ??= isTauriRuntime()
-    ? new TauriGameResXApi()
-    : new WebPreviewGameResXApi();
+    ? new TauriStretchedXApi()
+    : new WebPreviewStretchedXApi();
   return api;
 }
 

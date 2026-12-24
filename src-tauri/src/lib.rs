@@ -131,7 +131,7 @@ pub fn run() {
             let log_guard = observability::initialize(&data_directory)?;
             tracing::info!(
                 app_config_directory = %data_directory.display(),
-                "starting GameResX"
+                "starting Stretched X"
             );
             app.manage(log_guard);
             let service = tauri::async_runtime::block_on(AppService::from_platform(
@@ -199,7 +199,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building GameResX");
+        .expect("error while building Stretched X");
 
     app.run(|app, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {

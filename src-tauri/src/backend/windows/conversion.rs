@@ -270,7 +270,7 @@ pub enum ConversionError {
     SourceModeNotFound,
     #[error("the selected source mode is shared by a cloned display path")]
     SharedSourceMode,
-    #[error("the selected monitor is turned to portrait, which GameResX cannot switch yet")]
+    #[error("the selected monitor is turned to portrait, which Stretched X cannot switch yet")]
     PortraitTarget,
     #[error("the selected display mode is invalid")]
     InvalidMode,

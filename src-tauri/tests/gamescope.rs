@@ -1,6 +1,6 @@
 use std::fs;
 
-use gameresx_lib::{
+use stretchedx_lib::{
     backend::{
         DisplayBackend,
         gamescope::{GamescopeBackend, GamescopeCommand, GamescopeHelpOutput},

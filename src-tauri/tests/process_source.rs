@@ -3,10 +3,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use gameresx_lib::process::{ExecutableCaseSensitivity, ProcessSource, SystemProcessSource};
+use stretchedx_lib::process::{ExecutableCaseSensitivity, ProcessSource, SystemProcessSource};
 
 // Longer than the 15 characters Linux keeps in a process's short name.
-const PROGRAM: &str = "gameresx-watched-program.exe";
+const PROGRAM: &str = "stretchedx-watched-program.exe";
 
 #[tokio::test]
 async fn a_program_is_listed_by_its_file_name_only_while_it_runs() {

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use gameresx_lib::{
+use serde_json::json;
+use stretchedx_lib::{
     app::{
         AppStatus, AutomationEventPayload, BackendDescriptor, RecoveryState, TestCountdownPayload,
     },
@@ -8,7 +9,6 @@ use gameresx_lib::{
     domain::BackendCapabilities,
     error::AppError,
 };
-use serde_json::json;
 use uuid::Uuid;
 
 #[test]

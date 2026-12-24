@@ -12,8 +12,8 @@ pnpm install --frozen-lockfile
 pnpm qa:e2e
 ```
 
-Set `GAMERESX_CHROMIUM=/path/to/chromium` when Playwright's browser is not installed and the
-system browser is not `/usr/bin/chromium`. Set `GAMERESX_QA_URL` only to target an already-running
+Set `STRETCHEDX_CHROMIUM=/path/to/chromium` when Playwright's browser is not installed and the
+system browser is not `/usr/bin/chromium`. Set `STRETCHEDX_QA_URL` only to target an already-running
 Vite production preview.
 
 The required 1440×900 and 900×600 captures are separate, first-render (`scrollTop === 0`) files.

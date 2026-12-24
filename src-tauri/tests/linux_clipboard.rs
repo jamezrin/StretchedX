@@ -2,11 +2,11 @@
 
 #[test]
 fn native_clipboard_round_trip_when_explicitly_requested() {
-    if std::env::var_os("GAMERESX_NATIVE_CLIPBOARD_SMOKE").is_none() {
+    if std::env::var_os("STRETCHEDX_NATIVE_CLIPBOARD_SMOKE").is_none() {
         return;
     }
 
-    let expected = "GameResX native clipboard smoke";
+    let expected = "Stretched X native clipboard smoke";
     let mut clipboard = arboard::Clipboard::new().expect("connect to the native clipboard");
     clipboard
         .set_text(expected)

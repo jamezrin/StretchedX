@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use gameresx_lib::backend::windows::conversion::{
+use stretchedx_lib::backend::windows::conversion::{
     AdapterLuid, ConversionError, DesktopImageMode, ModeCandidate, ModeRecord, ModeRecordKind,
     PathRecord, Point, Rational, Rect, RestorePreparation, Size, SourceMode, TargetKey, TargetMode,
     TargetRecord, WindowsDisplaySnapshot, applied_topology_difference, apply_mode_to_target,

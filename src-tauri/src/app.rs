@@ -387,7 +387,7 @@ impl AppService {
         {
             let error = AppError::unsupported(
                 "unsupported_platform",
-                "GameResX v0.1 supports Windows display switching and Linux Gamescope launch wrapping.",
+                "Stretched X v0.1 supports Windows display switching and Linux Gamescope launch wrapping.",
             );
             Self::new(
                 paths,
@@ -1183,7 +1183,7 @@ impl AppService {
         Some(task.source)
     }
 
-    /// Whether GameResX does anything useful without its window. Launch wrapping does not: the
+    /// Whether Stretched X does anything useful without its window. Launch wrapping does not: the
     /// game carries its own settings, so there is nothing to watch or restore.
     pub fn runs_in_background(&self) -> bool {
         self.inner.capabilities.physical_switching && self.inner.capabilities.snapshot_restoration
@@ -1320,7 +1320,7 @@ impl AppService {
         if self.inner.shutting_down.load(Ordering::Acquire) {
             Err(AppError::validation(
                 "app_shutting_down",
-                "GameResX is shutting down and cannot start another display operation.",
+                "Stretched X is shutting down and cannot start another display operation.",
             ))
         } else {
             Ok(())

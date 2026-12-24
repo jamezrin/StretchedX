@@ -18,7 +18,7 @@ async function replaceProgram(user: UserEvent, current: string, next: string) {
   await user.type(screen.getByRole("textbox", { name: "Program name" }), `${next}{Enter}`);
 }
 
-describe("GameResX app", () => {
+describe("Stretched X app", () => {
   it("labels recovery safety with the actual fifteen-second test timeout", async () => {
     render(<App api={new MemoryApi()} />);
 
@@ -124,13 +124,13 @@ describe("GameResX app", () => {
   it("reports a failure to pause", async () => {
     const api = new MemoryApi();
     api.pauseError = {
-      category: "internal", code: "shutting_down", message: "GameResX is closing.", platformCode: null,
+      category: "internal", code: "shutting_down", message: "Stretched X is closing.", platformCode: null,
     };
     const { user } = await renderLoaded(api);
 
     await user.click(screen.getByRole("button", { name: "Pause automation" }));
 
-    expect(await screen.findByText("GameResX is closing.")).toBeInTheDocument();
+    expect(await screen.findByText("Stretched X is closing.")).toBeInTheDocument();
     expect(screen.getByText("Automation active")).toBeInTheDocument();
   });
 

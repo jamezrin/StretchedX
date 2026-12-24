@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>GameResX app window</title>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Stretched X app window</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..700&display=swap">
 <style>
 .pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px;color:var(--muted-foreground,#666);font:13px var(--font-sans,system-ui,sans-serif)}
@@ -90,10 +90,10 @@
 </style></head><body>
 <div class="pick" role="group" aria-label="State">Show <button data-st="watch">Watching</button><button data-st="live">Game running</button><button data-st="fail">Restore failed</button><button data-st="new">First start</button><button data-st="lin">Linux</button></div>
 <div class="win" id="win">
- <div class="tl"><button class="appm" id="appm" aria-haspopup="menu" aria-expanded="false">GameResX <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg></button></div>
+ <div class="tl"><button class="appm" id="appm" aria-haspopup="menu" aria-expanded="false">Stretched X <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg></button></div>
  <div class="tr"><div class="stat" id="stat" role="status"></div><button class="tb rest" id="rest" data-a="restore">Restore desktop</button><button class="tb pause" id="pause" data-a="pause"></button>
   <div class="wc" id="wc"><button aria-label="Minimise"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M0 5.5h10"/></svg></button><button aria-label="Maximise"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M.5.5h9v9h-9z"/></svg></button><button class="x" aria-label="Close"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></button></div></div>
- <div class="menu" id="menu" role="menu" aria-label="GameResX" hidden></div>
+ <div class="menu" id="menu" role="menu" aria-label="Stretched X" hidden></div>
  <nav class="rail" aria-label="Your games"><div class="games" id="games"></div><button class="add" data-a="add">Add game</button><button class="link">Settings</button></nav>
  <section class="main" id="main"><div class="body">
   <div class="head"><h1 id="name"></h1><button class="link" id="remove" data-a="remove">Remove game</button></div>
@@ -128,12 +128,12 @@ function draw(){const key=document.activeElement&&document.activeElement.dataset
  $("stat").innerHTML=L?"":`<i class="dot"></i><span>${run?esc(games[live].n)+" is running":bad?"Desktop not restored":paused?"Paused":n?`Watching for ${n} game${n>1?"s":""}`:"No games to watch"}</span>`;
  $("rest").hidden=!(run||bad);$("pause").hidden=L;$("pause").disabled=bad;$("pause").title=bad?"Restore your desktop first":"";
  $("pause").innerHTML=paused||bad?PLAY+"Resume":PAUSE+"Pause";$("wc").className="wc"+(L?" lin":"");
- $("menu").innerHTML=(L?"":`<button role="menuitem" data-a="restore" ${run||bad?"":"disabled"}>Restore desktop</button><button role="menuitem" data-a="pause" ${bad?"disabled":""}>${paused||bad?"Resume":"Pause"} watching</button><hr>`)+`<button role="menuitem">Settings <kbd>Ctrl+,</kbd></button><button role="menuitem">About GameResX</button><hr><button role="menuitem">Quit <kbd>Ctrl+Q</kbd></button>`;
+ $("menu").innerHTML=(L?"":`<button role="menuitem" data-a="restore" ${run||bad?"":"disabled"}>Restore desktop</button><button role="menuitem" data-a="pause" ${bad?"disabled":""}>${paused||bad?"Resume":"Pause"} watching</button><hr>`)+`<button role="menuitem">Settings <kbd>Ctrl+,</kbd></button><button role="menuitem">About Stretched X</button><hr><button role="menuitem">Quit <kbd>Ctrl+Q</kbd></button>`;
  $("games").innerHTML=games.map((x,i)=>`<button class="game" data-a="open" data-i="${i}" data-k="g${i}" ${i==cur?'aria-current="page"':""}>${art(x.n,x.c)}<span><b>${esc(x.n)}</b><small class="${run&&i==live?"now":""}">${run&&i==live?"Running":x.on||L?size(x):"Off"}</small></span></button>`).join("");
- $("main").hidden=!g;$("empty").hidden=!!g;$("emptyp").textContent=L?"Add a Steam game to choose its shape and get the launch options for it.":"Add a game from any launcher. GameResX changes your screen when it starts and puts it back when it closes.";
+ $("main").hidden=!g;$("empty").hidden=!!g;$("emptyp").textContent=L?"Add a Steam game to choose its shape and get the launch options for it.":"Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes.";
  if(g){const lock=run&&cur==live,d=lock?"disabled":"",[,w,h]=S[g.s];if(!M[L?"lin":"win"].includes(g.m))g.m="Stretch";const m=g.m,same=w==O[0]&&h==O[1];
   $("name").textContent=g.n;$("remove").disabled=lock;$("tell").hidden=!(lock||bad);$("tell").className="tell"+(bad?" bad":"");
-  $("tell").textContent=bad?"GameResX couldn’t put your desktop back, so automatic switching is off. Restore your desktop before you turn it on again.":`Close ${g.n} or restore your desktop to change these settings.`;
+  $("tell").textContent=bad?"Stretched X couldn’t put your desktop back, so automatic switching is off. Restore your desktop before you turn it on again.":`Close ${g.n} or restore your desktop to change these settings.`;
   let fw=100,fh=100;const a=O[0]/w,b=O[1]/h;if(!same&&m!="Stretch"){const k=m=="Fit"?Math.min(a,b):m=="Fill"?Math.max(a,b):Math.floor(Math.min(a,b));fw=w*k/O[0]*100;fh=h*k/O[1]*100}
   $("frame").style.width=fw+"%";$("frame").style.height=fh+"%";$("frame").innerHTML=card(w,h);
   const r=`${w} × ${h}`,t=(O[0]/O[1])/(w/h),p=Math.round((1-w*h/(O[0]*O[1]))*100);

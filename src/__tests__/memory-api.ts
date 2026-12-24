@@ -5,7 +5,7 @@ import type {
   Display,
   FoundGames,
   GameProfile,
-  GameResXApi,
+  StretchedXApi,
   Program,
 } from "@/lib/tauri";
 
@@ -93,7 +93,7 @@ const settings: AppSettings = {
 };
 
 /** A Windows machine that remembers what the app asked it to do. */
-export class MemoryApi implements GameResXApi {
+export class MemoryApi implements StretchedXApi {
   status = structuredClone(status);
   profiles = [structuredClone(profile)];
   displays = [structuredClone(display)];

@@ -1,7 +1,8 @@
 use std::{fs, path::Path};
 
 use chrono::Utc;
-use gameresx_lib::{
+use serde_json::{json, to_vec, to_vec_pretty};
+use stretchedx_lib::{
     domain::{
         AutomationRules, DisplaySettings, DisplaySnapshot, ExecutableMatcher, Game, GameProfile,
         Resolution, SCHEMA_VERSION, ScalingMode,
@@ -9,7 +10,6 @@ use gameresx_lib::{
     settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
-use serde_json::{json, to_vec, to_vec_pretty};
 use tempfile::tempdir;
 use uuid::Uuid;
 

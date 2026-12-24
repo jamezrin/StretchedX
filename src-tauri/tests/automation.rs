@@ -6,7 +6,8 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
-use gameresx_lib::{
+use serde_json::json;
+use stretchedx_lib::{
     automation::{AutomationClock, AutomationEngine, AutomationEvent},
     backend::DisplayBackend,
     domain::{
@@ -19,7 +20,6 @@ use gameresx_lib::{
     },
     storage::RecoveryJournal,
 };
-use serde_json::json;
 use tempfile::tempdir;
 use uuid::Uuid;
 

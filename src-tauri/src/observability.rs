@@ -29,7 +29,7 @@ pub fn initialize(app_config_directory: &Path) -> Result<LogGuard, AppError> {
 
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("gameresx.log")
+        .filename_prefix("stretchedx.log")
         .max_log_files(MAX_LOG_FILES)
         .build(&log_directory)
         .map_err(|error| {

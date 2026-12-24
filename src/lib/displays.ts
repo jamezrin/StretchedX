@@ -11,6 +11,6 @@ export const commonRefreshRates = [60, 75, 120, 144, 165, 180, 240, 360].map((ra
 export const defaultDisplay = (displays: Display[]): Display | undefined =>
   displays.find((display) => display.primary) ?? displays[0];
 
-/** Whether GameResX watches for games itself, rather than only preparing launch options. */
+/** Whether Stretched X watches for games itself, rather than only preparing launch options. */
 export const runsInBackground = ({ capabilities }: AppStatus) =>
   capabilities.physicalSwitching && capabilities.snapshotRestoration;

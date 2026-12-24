@@ -46,7 +46,7 @@ export function SettingsPage({ runsInBackground, settings, draft, onDraftChange,
     return (
       <section className="standard-page" aria-labelledby="settings-heading">
         <header className="page-header"><div><h1 id="settings-heading">Application settings</h1><p>There is nothing to set up here.</p></div></header>
-        <p>GameResX only prepares launch options on this computer, so it does no background work. Closing the window quits the app.</p>
+        <p>Stretched X only prepares launch options on this computer, so it does no background work. Closing the window quits the app.</p>
       </section>
     );
   }
@@ -58,7 +58,7 @@ export function SettingsPage({ runsInBackground, settings, draft, onDraftChange,
       <Card className="settings-card">
         <CardHeader><CardTitle>Application settings</CardTitle><CardDescription>Changes are stored locally on this device.</CardDescription></CardHeader>
         <CardContent><FieldGroup>
-          <Field orientation="horizontal"><div><FieldLabel htmlFor="start-with-os">Start with OS</FieldLabel><FieldDescription>Launch GameResX in the background after sign-in.</FieldDescription></div><Switch id="start-with-os" checked={draft.startWithOs} onCheckedChange={(checked) => onDraftChange({ ...draft, startWithOs: checked })} /></Field>
+          <Field orientation="horizontal"><div><FieldLabel htmlFor="start-with-os">Start with OS</FieldLabel><FieldDescription>Launch Stretched X in the background after sign-in.</FieldDescription></div><Switch id="start-with-os" checked={draft.startWithOs} onCheckedChange={(checked) => onDraftChange({ ...draft, startWithOs: checked })} /></Field>
           <Field orientation="horizontal"><div><FieldLabel htmlFor="close-to-tray">Close to tray</FieldLabel><FieldDescription>Keep automation running when this window closes.</FieldDescription></div><Switch id="close-to-tray" checked={draft.closeToTray} onCheckedChange={(checked) => onDraftChange({ ...draft, closeToTray: checked })} /></Field>
           <Field orientation="horizontal" data-invalid={pollingInvalid}>
             <div><FieldLabel htmlFor="watcher-polling">Watcher polling</FieldLabel><FieldDescription>Process scan interval in milliseconds (100–60000).</FieldDescription>{pollingInvalid ? <FieldError id="watcher-polling-error">Enter a value from 100 through 60000.</FieldError> : null}</div>

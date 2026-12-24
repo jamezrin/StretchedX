@@ -127,7 +127,7 @@ export function DisplaysPage({
           <CardContent>
             <p id="display-test-help" className="display-test-help">
               The selected profile applies immediately and auto-reverts after 15 seconds unless
-              you choose Keep. GameResX captures the current desktop state first.
+              you choose Keep. Stretched X captures the current desktop state first.
             </p>
             {!safeRestoration ? (
               <p className="capability-help">
@@ -191,7 +191,7 @@ export function DisplaysPage({
             <EmptyTitle>{status.capabilities.physicalSwitching ? "No displays found" : "No monitor detected"}</EmptyTitle>
             <EmptyDescription>
               {status.capabilities.physicalSwitching
-                ? "Connect a display, then reopen GameResX to inspect its modes."
+                ? "Connect a display, then reopen Stretched X to inspect its modes."
                 : "Choose your monitor's resolution and refresh rate in each profile."}
             </EmptyDescription>
           </EmptyHeader>

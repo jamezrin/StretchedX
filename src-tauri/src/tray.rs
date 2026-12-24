@@ -23,7 +23,7 @@ pub struct TrayMenuState {
 pub struct ExitCoordinator(AtomicBool);
 
 pub fn setup(app: &App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, SHOW_ID, "Show GameResX", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, SHOW_ID, "Show Stretched X", true, None::<&str>)?;
     let status = MenuItem::with_id(app, STATUS_ID, "No active profile", false, None::<&str>)?;
     let restore = MenuItem::with_id(app, RESTORE_ID, "Restore Desktop", true, None::<&str>)?;
     let pause = MenuItem::with_id(app, PAUSE_ID, "Pause Automation", true, None::<&str>)?;
@@ -32,7 +32,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
-        .tooltip("GameResX")
+        .tooltip("Stretched X")
         .on_menu_event(|app, event| match event.id().as_ref() {
             SHOW_ID => show_window(app),
             RESTORE_ID => restore_desktop(app.clone()),

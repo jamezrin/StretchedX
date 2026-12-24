@@ -45,7 +45,7 @@ describe("adding a game", () => {
 
     expect(await screen.findByRole("heading", { name: "No games yet" })).toBeInTheDocument();
     expect(screen.getByText(
-      "Add a game from any launcher. GameResX changes your screen when it starts and puts it back when it closes.",
+      "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes.",
     )).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Discover" })).not.toBeInTheDocument();
   });

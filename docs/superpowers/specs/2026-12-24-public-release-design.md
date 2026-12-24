@@ -1,11 +1,12 @@
-# GameResX public release: gaps and plan
+# Stretched X public release: gaps and plan
 
 **Status:** Direction approved on 2026-12-24. Phase 1 is implemented on `feat/public-release-phase-1`, waiting for CI. Automatic switching and restoring work on the one Windows PC tested. **Add game**, from phase 2, is also implemented there. The rest of phases 2 to 4 has not started.
 **Audited:** `606716a` on 2026-12-24.
+**Name:** renamed from GameResX to Stretched X on 2026-12-24. Tests recorded here before that ran under the old name.
 
 ## Summary
 
-GameResX is not ready to publish. The storage, recovery and Windows topology code is careful and well tested, but automatic switching, the main feature, does not work on a normally busy PC. The Windows backend has never run on a real display. The interface has visible defects and explains the backend instead of the result.
+Stretched X is not ready to publish. The storage, recovery and Windows topology code is careful and well tested, but automatic switching, the main feature, does not work on a normally busy PC. The Windows backend has never run on a real display. The interface has visible defects and explains the backend instead of the result.
 
 There are four pieces of work, in this order:
 
@@ -148,8 +149,8 @@ First run, no games found, Gamescope missing, game running, profile applied, tes
 
 | What | Today's design |
 | --- | --- |
-| Windows test PC, window open, Rust running | 111 MB private memory: 14 MB for GameResX, 97 MB for its WebView2 processes |
-| Same, processor use | 2.4% of one core, nearly all of it in GameResX itself, with the old game watcher |
+| Windows test PC, window open, Rust running | 111 MB private memory: 14 MB for Stretched X, 97 MB for its WebView2 processes |
+| Same, processor use | 2.4% of one core, nearly all of it in Stretched X itself, with the old game watcher |
 | Linux, headless, window open | 289 MB |
 | Linux, headless, hidden in the tray | 253 MB |
 | Linux, headless, never opened a window | 73 MB |
@@ -208,7 +209,7 @@ How it will be run:
 
 How to read this:
 
-- The trial has no game watching or switching. `gameresx.exe` without its web page uses 8.3 MB and causes nearly all of the Tauri app's processor use, so a real GPUI version would need several MB more, and that processor time, on top of the trial's figures.
+- The trial has no game watching or switching. `stretchedx.exe` without its web page uses 8.3 MB and causes nearly all of the Tauri app's processor use, so a real GPUI version would need several MB more, and that processor time, on top of the trial's figures.
 - Most of the difference is the web page, which the Tauri app keeps loaded when hidden. Closing it when hidden should also bring the Tauri app down a lot, but not below those 8.3 MB. That is not measured.
 - GPUI's processor use with the window open comes from waking up on every refresh of the monitor (240 Hz here). It stops when the window is hidden.
 - On Linux with the window open: 285 MB for the Tauri app and 71 MB for the trial (PSS, same GNOME session).
@@ -251,11 +252,11 @@ If the user approves a rewrite, the Rust code outside `lib.rs`, `commands.rs` an
 **First real switches (2026-12-24).** The first two failed, for different reasons. The third worked:
 
 1. Windows refused the request with status 87, and it would have refused every other one too. The cause was a target signal sent with empty fields. The request is now built from the monitor's real signal and exact refresh rates, and Windows accepted it for every listed size and rate tried on the test PC.
-2. Windows then did switch, but reported another scaling than the one requested, so GameResX undid it. Putting the old settings back worked. A switch is now undone only for a difference the user would see, and the log records what was asked for and what Windows shows.
+2. Windows then did switch, but reported another scaling than the one requested, so Stretched X undid it. Putting the old settings back worked. A switch is now undone only for a difference the user would see, and the log records what was asked for and what Windows shows.
 
-3. Rust was started twice. Each time GameResX switched to 1920x1440 on the 2560x1440 monitor at 239.97 Hz and put the desktop back when Rust closed. The user confirmed that it works, and has improvements in mind that they have not described yet.
+3. Rust was started twice. Each time Stretched X switched to 1920x1440 on the 2560x1440 monitor at 239.97 Hz and put the desktop back when Rust closed. The user confirmed that it works, and has improvements in mind that they have not described yet.
 
-GameResX asked for Stretch (3) and Windows reports Identity (1). It is still open whether the picture filled the screen. Windows also moved the second monitor to close the gap beside the smaller desktop, and restoring moved it back. What Windows accepts and refuses is recorded in `docs/testing/windows-displayconfig.md`.
+Stretched X asked for Stretch (3) and Windows reports Identity (1). It is still open whether the picture filled the screen. Windows also moved the second monitor to close the gap beside the smaller desktop, and restoring moved it back. What Windows accepts and refuses is recorded in `docs/testing/windows-displayconfig.md`.
 
 **Not yet verified:** CI on either platform, a crash, quit or reboot during a switch, a second Windows PC, and monitor detection on a Linux PC with a monitor attached.
 
@@ -298,7 +299,7 @@ Choices made while building the first piece:
 1. Run the Windows checklist on at least one NVIDIA and one AMD machine, single and dual monitor, on Windows 10 and 11 (B2).
 2. Test killing the app mid-game, sleeping, unplugging a monitor, and shutting Windows down during a game.
 3. Test Linux on KDE and GNOME, with native and Flatpak Steam.
-4. Test alongside common anti-cheat software, and document that GameResX only lists processes.
+4. Test alongside common anti-cheat software, and document that Stretched X only lists processes.
 5. Release a public beta, then 1.0 once no display-recovery bugs remain open.
 
 **Start step 1 now, on the current build.** If Windows stretch cannot be made dependable without vendor APIs, the product promise changes.

@@ -67,7 +67,7 @@ export function GamesPage({
           <EmptyMedia variant="icon"><Gamepad2 /></EmptyMedia>
           <EmptyTitle>Backend unavailable</EmptyTitle>
           <EmptyDescription>
-            Review the load error above, then try loading GameResX again.
+            Review the load error above, then try loading Stretched X again.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -82,7 +82,7 @@ export function GamesPage({
           <EmptyTitle role="heading" aria-level={1}>No games yet</EmptyTitle>
           <EmptyDescription>
             {status.capabilities.physicalSwitching
-              ? "Add a game from any launcher. GameResX changes your screen when it starts and puts it back when it closes."
+              ? "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
               : "Add a Steam game to choose its shape and get the launch options for it."}
           </EmptyDescription>
         </EmptyHeader>

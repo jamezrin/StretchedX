@@ -14,23 +14,23 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
         AppEvent::Automation(payload) => match payload.event {
             AutomationEvent::ApplyFailed { .. } => (
                 format!("Couldn't switch for {}", game.unwrap_or("your game")),
-                "Your display has its normal settings. Open GameResX to see what went wrong.",
+                "Your display has its normal settings. Open Stretched X to see what went wrong.",
             ),
             AutomationEvent::Applied { .. }
             | AutomationEvent::Restored { .. }
             | AutomationEvent::Critical { .. } => return None,
         },
         AppEvent::Critical(error) if error.category == ErrorCategory::Storage => (
-            "GameResX had a problem with its saved data".to_owned(),
-            "Open GameResX to see what was affected.",
+            "Stretched X had a problem with its saved data".to_owned(),
+            "Open Stretched X to see what was affected.",
         ),
         AppEvent::Critical(_) => (
             "Automatic switching is paused".to_owned(),
-            "Something went wrong with your display. Open GameResX to restore your desktop.",
+            "Something went wrong with your display. Open Stretched X to restore your desktop.",
         ),
         AppEvent::DesktopRecovered => (
             "Your desktop is back to normal".to_owned(),
-            "GameResX closed while a game profile was active, so it restored your display.",
+            "Stretched X closed while a game profile was active, so it restored your display.",
         ),
         AppEvent::Status(_) | AppEvent::TestCountdown(_) => return None,
     };
@@ -79,7 +79,7 @@ mod tests {
 
         let notice = for_event(&event, None).unwrap();
         assert_eq!(notice.title, "Automatic switching is paused");
-        assert!(notice.body.contains("Open GameResX"));
+        assert!(notice.body.contains("Open Stretched X"));
         assert!(!notice.body.contains("status 5"));
     }
 
@@ -89,7 +89,7 @@ mod tests {
 
         assert_eq!(
             for_event(&event, None).unwrap().title,
-            "GameResX had a problem with its saved data"
+            "Stretched X had a problem with its saved data"
         );
     }
 

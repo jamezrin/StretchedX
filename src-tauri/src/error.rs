@@ -112,14 +112,14 @@ mod tests {
         let home = home.to_string_lossy();
         let error = AppError::storage(
             "read_failed",
-            format!("Could not access {home}/.config/gameresx/profiles.json"),
+            format!("Could not access {home}/.config/stretchedx/profiles.json"),
         );
 
         let json = serde_json::to_value(error).unwrap();
 
         assert_eq!(
             json["message"],
-            "Could not access ~/.config/gameresx/profiles.json"
+            "Could not access ~/.config/stretchedx/profiles.json"
         );
         assert!(!json["message"].as_str().unwrap().contains(home.as_ref()));
     }

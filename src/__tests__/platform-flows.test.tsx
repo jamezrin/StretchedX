@@ -17,7 +17,7 @@ import type {
   Display,
   FoundGames,
   GameProfile,
-  GameResXApi,
+  StretchedXApi,
   SteamGame,
 } from "@/lib/tauri";
 
@@ -91,7 +91,7 @@ const monitor = (
   ],
 });
 
-class GamescopeApi implements GameResXApi {
+class GamescopeApi implements StretchedXApi {
   status = structuredClone(gamescopeStatus);
   handlers: AppEventHandlers | null = null;
   saveCalls: GameProfile[] = [];

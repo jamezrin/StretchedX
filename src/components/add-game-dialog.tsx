@@ -19,11 +19,11 @@ import { sameProgram } from "@/lib/programs";
 import type { ProfileShape } from "@/lib/shapes";
 import {
   normalizeAppError, type AppError, type AppStatus, type Display, type FoundGames,
-  type GameProfile, type GameResXApi, type Program, type SteamGame,
+  type GameProfile, type StretchedXApi, type Program, type SteamGame,
 } from "@/lib/tauri";
 
 type AddGameDialogProps = {
-  api: GameResXApi;
+  api: StretchedXApi;
   status: AppStatus;
   displays: Display[];
   profiles: GameProfile[];

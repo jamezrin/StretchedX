@@ -1,10 +1,10 @@
-# GameResX
+# Stretched X
 
-GameResX is a local-first display profile manager for PC games from any launcher. It keeps a profile for each game, applies native display settings on Windows when a matching process starts, and restores the exact previous desktop state after the final matching process exits. On Linux it produces transparent Gamescope launch options instead of changing the desktop mode.
+Stretched X is a local-first display profile manager for PC games from any launcher. It keeps a profile for each game, applies native display settings on Windows when a matching process starts, and restores the exact previous desktop state after the final matching process exits. On Linux it produces transparent Gamescope launch options instead of changing the desktop mode.
 
-![GameResX v0.1 interface concept](docs/design/gameresx-v0.1-concept.png)
+![The v0.1 interface concept, drawn under the earlier name GameResX](docs/design/gameresx-v0.1-concept.png)
 
-The image is the v0.1 design concept; current release QA screenshots and evidence are linked from [the v0.1 verification record](docs/testing/v0.1-verification.md).
+The image is the v0.1 design concept, drawn when the app was called GameResX; current release QA screenshots and evidence are linked from [the v0.1 verification record](docs/testing/v0.1-verification.md).
 
 ## Platform support
 
@@ -14,7 +14,7 @@ The image is the v0.1 design concept; current release QA screenshots and evidenc
 | Contemporary Linux | Release target | Steam discovery and Gamescope launch wrapping. The physical desktop mode is never changed. |
 | macOS | Not a release target | The web UI may run for development, but there is no supported display backend. |
 
-GameResX v0.1 deliberately excludes vendor GPU scaling APIs, native Linux compositor switching, HDR, VRR, custom modes, and automatic Steam `localconfig.vdf` editing.
+Stretched X v0.1 deliberately excludes vendor GPU scaling APIs, native Linux compositor switching, HDR, VRR, custom modes, and automatic Steam `localconfig.vdf` editing.
 
 ## Prerequisites
 
@@ -77,39 +77,39 @@ cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 The GitHub Actions workflow repeats the non-browser gates on Linux and on the actual Windows MSVC
 host. `pnpm qa:e2e` builds the UI, starts the repository's production preview, runs the tracked
 Playwright state/interaction harness, and refreshes [the browser QA artifacts](docs/testing/artifacts/README.md).
-Set `GAMERESX_QA_ARTIFACT_DIR` to write them somewhere else.
+Set `STRETCHEDX_QA_ARTIFACT_DIR` to write them somewhere else.
 
 ## Windows: adding a game
 
 1. Select **Add game**. The list shows the programs that are running now and your installed Steam games; type to search it.
 2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
-3. Check the name, the program GameResX watches for, and the shape, then select **Add game**. A game can have several programs, such as a launcher and the game itself.
+3. Check the name, the program Stretched X watches for, and the shape, then select **Add game**. A game can have several programs, such as a launcher and the game itself.
 
-The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and GameResX are left out of the list. To build it, GameResX reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
+The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
 ## Linux: Gamescope and Steam
 
-1. Install Steam and Gamescope, then confirm `gamescope --help` works in the same environment that launches GameResX.
+1. Install Steam and Gamescope, then confirm `gamescope --help` works in the same environment that launches Stretched X.
 2. Select **Add game** and pick an installed Steam game.
-3. On the game's page, choose a shape such as 4:3, or set the game size, output size, refresh rate, and scaler yourself. GameResX reads your monitor's resolution and refresh rates; if it cannot detect the monitor, choose them from the common values. Unsupported choices remain disabled.
+3. On the game's page, choose a shape such as 4:3, or set the game size, output size, refresh rate, and scaler yourself. Stretched X reads your monitor's resolution and refresh rates; if it cannot detect the monitor, choose them from the common values. Unsupported choices remain disabled.
 4. Select **Generate launch options**, then **Copy launch options**.
 5. In Steam, open the game's **Properties → General → Launch Options** and paste the complete `gamescope … -- %command%` value.
-6. Return to GameResX and select **Open in Steam**, or launch the game normally from Steam.
+6. Return to Stretched X and select **Open in Steam**, or launch the game normally from Steam.
 
-GameResX never writes `localconfig.vdf`. The profile is the local per-game configuration record, and the Steam edit stays explicit and reversible: remove the pasted text from Launch Options to return to Steam's normal launch. See [Linux Gamescope testing and troubleshooting](docs/testing/linux-gamescope.md) for exact probes and recovery steps.
+Stretched X never writes `localconfig.vdf`. The profile is the local per-game configuration record, and the Steam edit stays explicit and reversible: remove the pasted text from Launch Options to return to Steam's normal launch. See [Linux Gamescope testing and troubleshooting](docs/testing/linux-gamescope.md) for exact probes and recovery steps.
 
 ## Windows behavior and scaling limitation
 
 The Windows backend snapshots the complete active DisplayConfig topology before a physical change, writes the recovery journal, validates the requested enumerated mode, and only then submits the change. Restoration retains unrelated display positions, rotation, active state, and primary arrangement.
 
-**Stretch does not configure the GPU or monitor scaling policy.** Windows DisplayConfig can request scaling intent but cannot guarantee vendor stretch behavior. Configure scaling in the existing GPU control panel or monitor before using a Stretch profile; GameResX's UI discloses this whenever native physical switching is selected.
+**Stretch does not configure the GPU or monitor scaling policy.** Windows DisplayConfig can request scaling intent but cannot guarantee vendor stretch behavior. Configure scaling in the existing GPU control panel or monitor before using a Stretch profile; Stretched X's UI discloses this whenever native physical switching is selected.
 
 Switching for a game and restoring afterwards have been confirmed on one Windows 11 PC. Crashes, quitting, reboots and other hardware have not. Use the exact [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md), leave every scenario marked **Not run** until it is exercised on real Windows display hardware, and record the build SHA, driver, monitors, and observed topology.
 
 ## Tray, startup, testing, and recovery
 
-- Only one copy of GameResX runs at a time. Opening it again shows the existing window.
-- On Windows, closing the window hides it when **Close to tray** is enabled. The tray provides **Show GameResX**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
+- Only one copy of Stretched X runs at a time. Opening it again shows the existing window.
+- On Windows, closing the window hides it when **Close to tray** is enabled. The tray provides **Show Stretched X**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
 - On Linux there is no background work, so there is no tray icon, closing the window quits, and the background settings are hidden.
 - **Start with OS** is opt-in and uses the official Tauri autostart plugin. A startup launch opens minimized.
 - **Pause automation** in the status line stops automatic switching until you resume it.

@@ -1,16 +1,16 @@
 use std::path::PathBuf;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gameresx_lib::{
+use serde_json::json;
+use stretchedx_lib::{
     app::FoundGames,
     error::AppError,
     integrations::steam::SteamGame,
     programs::{Program, icon_data_uri, installed_steam_game, listable_programs, program_name},
 };
-use serde_json::json;
 
 const WINDOWS: &str = r"C:\Windows";
-const OWN: &str = r"C:\Users\player\GameResX\gameresx.exe";
+const OWN: &str = r"C:\Users\player\Stretched X\stretchedx.exe";
 
 fn steam_game(app_id: u32, name: &str, install_dir: &str) -> SteamGame {
     SteamGame {
@@ -56,9 +56,9 @@ fn a_folder_that_only_starts_like_the_windows_folder_is_kept() {
 }
 
 #[test]
-fn gameresx_never_offers_itself() {
+fn stretchedx_never_offers_itself() {
     assert_eq!(
-        listable(&[r"C:\Users\Player\GameResX\GameResX.exe"]),
+        listable(&[r"C:\Users\Player\Stretched X\StretchedX.exe"]),
         Vec::<String>::new()
     );
 }

@@ -10,7 +10,8 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
-use gameresx_lib::{
+use serde_json::json;
+use stretchedx_lib::{
     app::{
         AppEvent, AppPaths, AppService, BackendDescriptor, EventSink, RecoveryState, TEST_DURATION,
     },
@@ -25,7 +26,6 @@ use gameresx_lib::{
     settings::AppSettings,
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
-use serde_json::json;
 use tempfile::TempDir;
 use tokio::{sync::Notify, task::yield_now};
 use uuid::Uuid;
@@ -78,7 +78,7 @@ impl DisplayBackend for FakeBackend {
 
     async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
         self.calls.lock().unwrap().push("snapshot".into());
-        Ok(snapshot("Desktop before GameResX"))
+        Ok(snapshot("Desktop before Stretched X"))
     }
 
     async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
@@ -376,7 +376,7 @@ async fn command_shaped_operations_persist_validate_and_restore_profiles() {
         vec![
             "snapshot",
             &format!("apply:{id}"),
-            "restore:Desktop before GameResX"
+            "restore:Desktop before Stretched X"
         ]
     );
 
@@ -554,7 +554,7 @@ async fn safe_test_timeout_reverts_after_exactly_fifteen_seconds() {
     assert!(service.get_status().await.active_profile_ids.is_empty());
     assert_eq!(
         backend.calls().last().unwrap(),
-        "restore:Desktop before GameResX"
+        "restore:Desktop before Stretched X"
     );
     assert!(events.events().iter().any(
         |event| matches!(event, AppEvent::TestCountdown(payload) if payload.seconds_remaining == 0)
@@ -895,7 +895,7 @@ async fn keep_commits_the_active_test_until_graceful_quit_restores_it() {
     service.shutdown().await.unwrap();
     assert_eq!(
         backend.calls().last().unwrap(),
-        "restore:Desktop before GameResX"
+        "restore:Desktop before Stretched X"
     );
 }
 
@@ -964,7 +964,7 @@ async fn automation_applies_and_restores_while_unrelated_processes_churn() {
     source.stop("game.exe");
     let_watcher_poll(4).await;
     assert!(service.get_status().await.active_profile_ids.is_empty());
-    assert_eq!(backend.count("restore:Desktop before GameResX"), 1);
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
     service.shutdown().await.unwrap();
 }
 
@@ -1037,11 +1037,11 @@ async fn pausing_during_a_game_can_be_undone_and_the_desktop_is_still_restored()
     assert!(service.get_status().await.can_resume_automation);
     source.stop("game.exe");
     let_watcher_poll(4).await;
-    assert_eq!(backend.count("restore:Desktop before GameResX"), 0);
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 0);
 
     service.set_automation_paused(false).await.unwrap();
     let_watcher_poll(4).await;
-    assert_eq!(backend.count("restore:Desktop before GameResX"), 1);
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
     assert!(service.get_status().await.active_profile_ids.is_empty());
     service.shutdown().await.unwrap();
 }
@@ -1096,7 +1096,7 @@ async fn other_profiles_stay_editable_while_a_game_is_running() {
     source.stop("game.exe");
     let_watcher_poll(4).await;
     assert!(service.get_status().await.active_profile_ids.is_empty());
-    assert_eq!(backend.count("restore:Desktop before GameResX"), 2);
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 2);
     service.shutdown().await.unwrap();
 }
 

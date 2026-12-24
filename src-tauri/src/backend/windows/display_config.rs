@@ -261,7 +261,7 @@ impl Switch {
             .map_err(|error| match error {
                 ConversionError::PortraitTarget => AppError::unsupported(
                     "portrait_monitor",
-                    "GameResX cannot switch a monitor that is turned to portrait yet. Choose another monitor.",
+                    "Stretched X cannot switch a monitor that is turned to portrait yet. Choose another monitor.",
                 ),
                 error => AppError::validation(
                     "invalid_display_topology",

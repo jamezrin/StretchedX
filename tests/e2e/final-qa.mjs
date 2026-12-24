@@ -8,12 +8,12 @@ import { preview } from "vite";
 
 const root = process.cwd();
 const artifactDir = path.resolve(
-  root, process.env.GAMERESX_QA_ARTIFACT_DIR ?? "docs/testing/artifacts",
+  root, process.env.STRETCHEDX_QA_ARTIFACT_DIR ?? "docs/testing/artifacts",
 );
-const port = Number(process.env.GAMERESX_QA_PORT ?? 1420);
-const externalUrl = process.env.GAMERESX_QA_URL;
+const port = Number(process.env.STRETCHEDX_QA_PORT ?? 1420);
+const externalUrl = process.env.STRETCHEDX_QA_URL;
 const baseUrl = externalUrl ?? `http://127.0.0.1:${port}`;
-const systemChromium = process.env.GAMERESX_CHROMIUM
+const systemChromium = process.env.STRETCHEDX_CHROMIUM
   ?? (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
 const launchOptions =
   "gamescope -w 1920 -h 1440 -W 2560 -H 1440 -r 144 -S stretch -f -- %command%";
@@ -254,7 +254,7 @@ function assertNoOverflow(measurements) {
 }
 
 async function assertApplicationIdentity(page) {
-  assert.equal(await page.title(), "GameResX");
+  assert.equal(await page.title(), "Stretched X");
   const rootTextLength = await page.locator("#root").innerText()
     .then((text) => text.trim().length);
   assert(rootTextLength > 20, "application root was blank or incomplete");
@@ -306,7 +306,7 @@ async function assertFirstView(page) {
 }
 
 async function assertVisibleKeyboardFocus(page) {
-  await page.getByRole("button", { name: "GameResX home" }).focus();
+  await page.getByRole("button", { name: "Stretched X home" }).focus();
   await page.keyboard.press("Tab");
   const focus = await page.evaluate(() => {
     const active = document.activeElement;
@@ -435,7 +435,7 @@ try {
     await finishScenario(emptyRun, viewport, "empty");
 
     const errorRun = await createScenario(browser, viewport, "error");
-    await errorRun.page.getByText("GameResX could not load", { exact: true }).waitFor();
+    await errorRun.page.getByText("Stretched X could not load", { exact: true }).waitFor();
     await errorRun.page.getByText("backend_probe_failed · platform 5", { exact: true }).waitFor();
     await errorRun.page.screenshot({
       path: path.join(artifactDir, `final-error-${viewport.width}x${viewport.height}.png`),

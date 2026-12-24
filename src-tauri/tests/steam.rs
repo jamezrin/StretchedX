@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use gameresx_lib::integrations::steam::{SteamDiscovery, SteamGame};
+use stretchedx_lib::integrations::steam::{SteamDiscovery, SteamGame};
 use tempfile::tempdir;
 
 fn install(library: &Path, app_id: u32, name: &str) {

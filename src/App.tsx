@@ -13,8 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
-  getGameResXApi, normalizeAppError, type AppError, type AppSettings, type AppStatus,
-  type AutomationEventPayload, type Display, type GameProfile, type GameResXApi,
+  getStretchedXApi, normalizeAppError, type AppError, type AppSettings, type AppStatus,
+  type AutomationEventPayload, type Display, type GameProfile, type StretchedXApi,
   type TestCountdownPayload,
 } from "@/lib/tauri";
 import { runsInBackground } from "@/lib/displays";
@@ -23,7 +23,7 @@ import { DisplaysPage } from "@/pages/displays-page";
 import { GamesPage } from "@/pages/games-page";
 import { SettingsPage } from "@/pages/settings-page";
 
-type AppProps = { api?: GameResXApi };
+type AppProps = { api?: StretchedXApi };
 type ResourceReady = { status: boolean; profiles: boolean; displays: boolean; settings: boolean };
 
 const defaultSettings: AppSettings = {
@@ -34,7 +34,7 @@ const defaultSettings: AppSettings = {
 };
 const emptyReady: ResourceReady = { status: false, profiles: false, displays: false, settings: false };
 
-export function App({ api = getGameResXApi() }: AppProps) {
+export function App({ api = getStretchedXApi() }: AppProps) {
   const [page, setPage] = useState<AppPage>("games");
   const [addingGame, setAddingGame] = useState(false);
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -288,7 +288,7 @@ export function App({ api = getGameResXApi() }: AppProps) {
           {displaysUndetected && status?.capabilities.launchWrapping ? <Alert><Info aria-hidden="true" /><AlertTitle>Monitor not detected</AlertTitle><AlertDescription>Choose your monitor&apos;s resolution and refresh rate in each profile.</AlertDescription></Alert> : null}
           {loadError ? (
             <Alert variant="destructive" className="load-error">
-              <AlertTriangle aria-hidden="true" /><AlertTitle>GameResX could not load</AlertTitle>
+              <AlertTriangle aria-hidden="true" /><AlertTitle>Stretched X could not load</AlertTitle>
               <AlertDescription><AppErrorDetails error={loadError} /></AlertDescription>
               <Button
                 variant="outline" size="sm"

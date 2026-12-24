@@ -325,7 +325,7 @@ export function ProfileEditor({
           ) : null}
           {status.capabilities.physicalSwitching && draft.displaySettings.scalingMode === "stretch" ? (
             <FieldDescription id="windows-stretch-help">
-              Stretch uses your existing GPU or monitor scaling configuration; GameResX does not control vendor scaling policy.
+              Stretch uses your existing GPU or monitor scaling configuration; Stretched X does not control vendor scaling policy.
             </FieldDescription>
           ) : null}
         </Field>

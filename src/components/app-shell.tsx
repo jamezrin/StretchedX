@@ -10,7 +10,7 @@ type AppShellProps = {
   selectedProfileId: string | null;
   onPageChange: (page: AppPage) => void;
   onProfileChange: (profileId: string) => void;
-  /** Null until GameResX has loaded what adding a game needs. */
+  /** Null until Stretched X has loaded what adding a game needs. */
   onAddGame: (() => void) | null;
   onRestore: () => Promise<void>;
   canRestore: boolean;

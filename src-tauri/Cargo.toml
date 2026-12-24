@@ -1,13 +1,13 @@
 [package]
-name = "gameresx"
+name = "stretchedx"
 version = "0.1.0"
 description = "A gaming-first desktop display profile manager"
-authors = ["GameResX contributors"]
+authors = ["Stretched X contributors"]
 edition = "2024"
 rust-version = "1.88"
 
 [lib]
-name = "gameresx_lib"
+name = "stretchedx_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]

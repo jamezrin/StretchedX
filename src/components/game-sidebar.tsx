@@ -24,7 +24,7 @@ type GameSidebarProps = {
   selectedProfileId: string | null;
   onPageChange: (page: AppPage) => void;
   onProfileChange: (profileId: string) => void;
-  /** Null until GameResX has loaded what adding a game needs. */
+  /** Null until Stretched X has loaded what adding a game needs. */
   onAddGame: (() => void) | null;
   onRestore: () => Promise<void>;
   canRestore: boolean;
@@ -55,9 +55,9 @@ export function GameSidebar({
           type="button"
           variant="ghost"
           onClick={() => onPageChange("games")}
-          aria-label="GameResX home"
+          aria-label="Stretched X home"
         >
-          GameRes<span>X</span>
+          Stretched <span>X</span>
         </Button>
         <Button
           className="add-game-button" disabled={onAddGame === null}

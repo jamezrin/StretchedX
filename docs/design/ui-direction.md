@@ -1,8 +1,8 @@
-# GameResX v0.1 UI direction
+# Stretched X v0.1 UI direction
 
 ## Source of truth
 
-The accepted production concept is `docs/design/gameresx-v0.1-concept.png` at 1586 × 992. It defines a compact, dark-neutral desktop utility with a game rail, one focused editor, bright blue interactive emphasis, and restrained green safety status. All controls and text remain code-native.
+The accepted production concept is `docs/design/gameresx-v0.1-concept.png` at 1586 × 992, drawn when the app was called GameResX. It defines a compact, dark-neutral desktop utility with a game rail, one focused editor, bright blue interactive emphasis, and restrained green safety status. All controls and text remain code-native.
 
 ## Color and elevation tokens
 
@@ -46,7 +46,7 @@ The app uses a subtle radial blue-black wash rather than a decorative glow. Bord
 
 - App shell: `Sidebar` composition with direct Lucide imports; no barrel imports.
 - Main navigation: Gamepad2 / Compass / Monitor / Settings icons, 1.75–2 px outline stroke; blue leading rail for the selected page.
-- Brand: code-native `GameResX`, with only the final `X` in primary blue.
+- Brand: code-native `Stretched X`, with only the final `X` in primary blue.
 - Status: Circle status glyph plus text; HelpCircle explains backend limitations.
 - Game rows: square artwork/fallback tile, title, selected outline and blue leading rail.
 - Forms: `Field`, `Select`, `ToggleGroup`, `Switch`, `Input`, and `Button` source components.
@@ -85,7 +85,7 @@ Gamescope launch copy is constrained to `Generate launch options`, `Copy launch 
 
 The native Games viewport may use only the following product/navigation/editor strings, plus values returned by the backend and explicit validation/error text:
 
-- `GameResX`
+- `Stretched X`
 - `Automation active`, `Automation paused`
 - `Capability:`, backend name, `Backend unavailable`
 - `Games`, `Discover`, `Displays`, `Settings`
