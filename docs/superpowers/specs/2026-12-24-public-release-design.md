@@ -1,6 +1,6 @@
 # Stretched X public release: gaps and plan
 
-**Status:** Direction approved on 2026-12-24. Phase 1 is implemented on `feat/public-release-phase-1`, waiting for CI. Automatic switching and restoring work on the one Windows PC tested. **Add game**, from phase 2, is also implemented there. The rest of phases 2 to 4 has not started.
+**Status:** Direction approved on 2026-12-24. Phase 1 is implemented on `feat/public-release-phase-1`, waiting for CI. Automatic switching and restoring work on the one Windows PC tested. **Add game**, from phase 2, is also implemented there. The interface moves from Tauri to GPUI ([plan](../plans/2026-12-24-gpui-app.md)); that work has not started, and neither has the rest of phases 2 to 4.
 **Audited:** `606716a` on 2026-12-24.
 **Name:** renamed from GameResX to Stretched X on 2026-12-24. Tests recorded here before that ran under the old name.
 
@@ -94,8 +94,8 @@ Stated on 2026-12-24. Everything else in this document is a proposal unless it s
 1. **Extremely light on resources.**
 2. **Its own title bar, well integrated in the app**, instead of the default Windows one.
 3. **The mockup's style and colours**, which they prefer to the original blue look.
-4. **Pause and Resume stay in one place**, whatever the status text beside them says.
-5. **The GPUI design must fit the features added since the first mockup.** They call it "our GPUI design" and raised the toolkit themselves. They approved the trial below, to start once the screen switch works. A rewrite is not approved.
+4. **No Pause or Resume.** "If the app is running it should work." This replaces an earlier request to keep the button in one place. Controls still must not move when the text beside them changes.
+5. **The GPUI design must fit the features added since the first mockup.** They call it "our GPUI design" and raised the toolkit themselves. They approved the trial below and, after using it on their PC on 2026-12-24, the switch to GPUI: "we should definitely switch to it. goodbye Tauri".
 
 ## Interface redesign
 
@@ -120,7 +120,7 @@ This is the one bold element. Everything around it stays quiet.
 | Unsupported options disabled, with an apology | Unsupported options hidden |
 | Separate Apply and Restore switches | One switch: "Switch when Rust starts" |
 | Save, Test and Apply | Edits save themselves. Test is the main action and is always visible |
-| "Automation active" and "Capability" | "Watching for 2 games", with Pause and Resume |
+| "Automation active" and "Capability" | "Watching for 2 games" |
 | Same editor on Linux with parts disabled | Linux shows the launch options, updated live, with a Copy button |
 
 ### Look
@@ -136,8 +136,8 @@ Requested by the user; the details are proposals.
 
 - The app's commands sit in one menu under its name.
 - **Restore desktop** shows only while a game is running or after a failed restore. Dialogs open below the bar, so it stays reachable.
-- Pause and Resume share a fixed-width slot beside the window buttons.
-- It must still drag, snap, maximise on double-click, and show the Windows 11 layout picker. In Tauri the picker is lost when the native bar is removed ([tauri#4531](https://github.com/tauri-apps/tauri/issues/4531)).
+- There is no Pause button. **Restore desktop** has a fixed place beside the window buttons.
+- It must still drag, snap, maximise on double-click, and show the Windows 11 layout picker.
 
 ### States to design before building
 
@@ -159,18 +159,18 @@ The Linux memory figures are from a release build of `606716a` with software ren
 
 The game watcher now asks only for program names. On this Linux machine one check took 7 to 10 ms instead of 79 to 130 ms, and used about 18 MB less memory. On the Windows test PC the check itself costs about the same processor time as before (0.75 to 0.83% of one core at two checks a second), but no extra handles and almost no memory. The whole app now uses 0.8 to 0.9% of one core there.
 
-### Proposed structure
+### Structure
 
-Not approved yet.
+One program, decided by the switch to GPUI. An earlier proposal split it into a background program and a separate settings window. GPUI makes that unnecessary, because closing its window frees nearly all of its memory.
 
-- **Windows:** a small background program without any interface (tray, game watching, switching, recovery, notifications), and a settings window that starts on demand and exits fully when closed.
+- **Windows:** the tray, game watching, switching, recovery and notifications go on after the window is closed.
 - **Linux:** nothing in the background, as now.
 - **Later, if reliable:** Windows events instead of polling.
-- **Targets:** under 15 MB and close to 0% CPU for the background program, and under 100 MB for the settings window.
+- **Targets** on the Windows test PC, private working set: at most 15 MB hidden and 30 MB with the window open. Proposed, not measured yet.
 
 ### GPUI trial
 
-**Approved by the user on 2026-12-24, to start once the screen switch works.** They confirmed the switch the same day and asked to go on with the trial. **Status:** built and measured; three checks on the Windows test PC are left, see the results below.
+**Approved by the user on 2026-12-24, to start once the screen switch works.** They confirmed the switch the same day and asked to go on with the trial. **Status:** built and measured. On the Windows test PC, the title bar and tray by hand and a resolution change with the window open are left, see the results below.
 
 It is a throwaway build, kept outside the app's code, that has to pass all five:
 
@@ -185,7 +185,7 @@ How it will be run:
 - It uses the look of `docs/design/app-window-mockup.html`.
 - Memory is compared on the Windows test PC, with the window open and with it hidden.
 - The user is asked before anything is installed on that PC, which the third condition needs.
-- The user gets a result for each condition, including any that could not be tested, and decides what happens next. Replacing the Tauri frontend needs their separate approval.
+- The user gets a result for each condition, including any that could not be tested, and decides what happens next. **They chose to switch to GPUI on 2026-12-24.**
 
 **Results so far (2026-12-24)**, with GPUI 0.3.0:
 
@@ -193,9 +193,9 @@ How it will be run:
 | --- | --- |
 | 1. Tray, hiding, reopening | GNOME 51 and KDE Plasma: passed, with a simulated mouse. Windows 11: ten of ten rounds passed, controlled by commands. Clicking the tray icon by hand is still to do. |
 | 2. Resolution change with the window open | GNOME and KDE: passed, also maximised, hidden and with another scale. Windows: still to do. |
-| 3. Installs and updates itself on Windows | Passed under Wine with Velopack: install without administrator rights, a 36 KB update, restart, uninstall. On the real PC: waits for the user's permission to install. |
+| 3. Installs and updates itself on Windows | Passed on the Windows test PC (2026-12-24) with Velopack: installed without administrator rights in 0.8 s, updated from 0.0.1 to 0.0.2 with a 40 KB package and restarted in 2.0 s. It says when it is up to date, and keeps running when the update website cannot be reached. Uninstalling passed under Wine only. |
 | 4. Clearly less memory | Passed; see the next table. |
-| 5. Title bar | GNOME and KDE: dragging, snapping, double click and buttons passed. Windows: draws correctly without the Windows bar. Dragging, snapping and the layout picker are still to do by hand. |
+| 5. Title bar | GNOME and KDE: dragging, snapping, double click and buttons passed. Windows: draws correctly without the Windows bar. Its log shows the user moving, maximising, restoring and closing it to the tray by hand. Snapping to a side and the layout picker are not confirmed. |
 
 | Windows test PC | Tauri app | GPUI trial |
 | --- | --- | --- |
@@ -218,14 +218,17 @@ What a GPUI version would have to handle:
 
 - GPUI cannot hide a window. It has to be closed and opened again (about 95 ms on the test PC), so everything must be kept outside the window.
 - On Wayland an open window cannot be brought to the front from the tray. Reopening it works.
-- GPUI has no text field. gpui-kit 1.1.0 has one, which worked here on GNOME.
+- GPUI has no text field. gpui-kit 1.1.0 has one, which worked here on GNOME but adds 118 packages and 8 MB to the program. GPUI ships an example to build one from.
+- Tests: clicks, the clipboard and waiting for work on another runtime all worked in a small test project.
 - Controls are only usable by assistive tools when an action is attached. Nine of the trial's controls lack one, including the window buttons.
 - GPUI 0.3 came out on 2026-12-09 and needs a recent Rust (1.96 is too old), while the app promises 1.88.
 - Velopack checks a download only against the checksum in its own feed, and sends a random installation id to the update website. The release files would need signing.
+- During the update on the test PC, Velopack's updater could not open the old copy to wait for it (`Failed to wait for process ... Acceso denegado`) and went on. The update worked, probably because the old copy was already closing. This is not confirmed, and it has to be tested with a slow exit.
+- Update errors need our own wording. The trial shows Velopack's raw text, cut off and partly in the language of Windows.
 
 The trial is outside this repository, in `~/.cache/gameresx-winbuild/gpui-trial` on the development machine.
 
-If the user approves a rewrite, the Rust code outside `lib.rs`, `commands.rs` and `tray.rs` carries over, and the rules in `src/lib/{shapes,new-game,programs,displays,profile-math}.ts` move to Rust. Until the user decides, steps 2, 3 and 5 of phase 2 wait, because GPUI would replace that work, and new rules are written in Rust.
+The Rust code outside `lib.rs`, `commands.rs` and `tray.rs` carries over, and the rules in `src/lib/{shapes,new-game,programs,displays,profile-math}.ts` move to Rust. The steps are in the [GPUI plan](../plans/2026-12-24-gpui-app.md), which replaces steps 2, 3, 5, 6 and 7 of phase 2.
 
 ## Plan
 
@@ -236,7 +239,7 @@ If the user approves a rewrite, the Rust code outside `lib.rs`, `commands.rs` an
 3. Calculate shapes from the monitor's real modes (B4). Test 1080p, 1440p, 4K, ultrawide and 16:10.
 4. Fix Steam discovery: resolve symlinks, skip bad manifests with a warning, read the registry, filter out tools (H1 to H4).
 5. Restore automatically at startup when a saved desktop is pending, and notify the user (H9, H10).
-6. Expose pause and resume to the interface, and allow edits to profiles that are not active (H8, H11).
+6. Never leave automation off without a way back, and allow edits to profiles that are not active (H8, H11). Pause and Resume were first added to the interface, then removed everywhere at the user's request.
 7. On Linux, detect monitors and refresh rates, and make closing the window quit (H5, H12, H13).
 8. Add the `windows_subsystem` attribute, a content security policy, log retention and a pinned toolchain (B5, M1 to M3).
 
@@ -261,6 +264,8 @@ Stretched X asked for Stretch (3) and Windows reports Identity (1). It is still 
 **Not yet verified:** CI on either platform, a crash, quit or reboot during a switch, a second Windows PC, and monitor detection on a Linux PC with a monitor attached.
 
 ### Phase 2: interface
+
+**Now done through the [GPUI plan](../plans/2026-12-24-gpui-app.md).** The list below is the original one.
 
 1. Agree the direction using the mockup, then design the states listed above.
 2. Replace the tokens and base controls, which fixes the switch and contrast defects.
@@ -311,7 +316,7 @@ HDR, VRR, custom modes, vendor scaling APIs, switching Linux desktop modes, clou
 ## Decisions needed
 
 1. **Windows hardware.** What real Windows machines are available, and with which graphics cards?
-2. **Design direction.** Is the test card with neutral greys and yellow right, or should the blue identity stay?
+2. ~~Design direction~~ Decided: the mockup's greys and yellow.
 3. **Launch platforms.** Both together, or one first?
 4. **Licence.** The project's notes say no code was copied from the GPL reference projects, so the choice is open.
 5. **Signing.** Is there a budget for a Windows certificate? Without one, users see a SmartScreen warning.
