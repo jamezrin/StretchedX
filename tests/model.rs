@@ -13,7 +13,7 @@ use stretchedx_lib::{
     domain::{ExecutableMatcher, GameProfile},
     error::AppError,
     rules::{new_game::NewGame, shapes::Shape},
-    ui::model::Model,
+    ui::model::{Model, System},
 };
 use support::{FakeBackend, app, app_in, display, profile, size};
 use uuid::Uuid;
@@ -30,6 +30,13 @@ fn name(model: &Model) -> &str {
 
 fn set_rate(rate: u32) -> impl FnOnce(&mut GameProfile) {
     move |profile| profile.display_settings.refresh_rate_millihertz = Some(rate)
+}
+
+fn with_autostart(set_autostart: fn(bool) -> Result<(), AppError>) -> System {
+    System {
+        set_autostart,
+        ..System::default()
+    }
 }
 
 #[gpui::test]
@@ -376,7 +383,13 @@ async fn a_setting_that_cannot_be_saved_goes_back(cx: &mut TestAppContext) {
         Ok(())
     };
     let folder = tempfile::TempDir::new().unwrap();
-    let app = app_in(folder, FakeBackend::default(), Vec::new(), record, cx);
+    let app = app_in(
+        folder,
+        FakeBackend::default(),
+        Vec::new(),
+        with_autostart(record),
+        cx,
+    );
     app.ready(cx).await;
     // Nothing can be written over a folder.
     let file = app.folder.path().join("settings.json");
@@ -400,7 +413,13 @@ async fn a_setting_that_cannot_be_saved_goes_back(cx: &mut TestAppContext) {
 async fn autostart_that_windows_refuses_is_not_saved(cx: &mut TestAppContext) {
     let refuse = |_| Err(AppError::backend("autostart_update_failed", "No.", Some(5)));
     let folder = tempfile::TempDir::new().unwrap();
-    let app = app_in(folder, FakeBackend::default(), Vec::new(), refuse, cx);
+    let app = app_in(
+        folder,
+        FakeBackend::default(),
+        Vec::new(),
+        with_autostart(refuse),
+        cx,
+    );
     app.ready(cx).await;
 
     app.model.update(cx, |model, cx| {

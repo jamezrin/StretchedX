@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -28,7 +28,7 @@ use stretchedx_lib::{
     error::AppError,
     process::{ProcessInfo, ProcessSnapshot, ProcessSource},
     storage::{AppConfigV1, ProfileStore},
-    ui::model::{Command, CommandSink, Model},
+    ui::model::{Command, CommandSink, Model, System},
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -243,18 +243,26 @@ pub struct TestApp {
     pub runtime: tokio::runtime::Runtime,
 }
 
+/// A system that starts the app whenever it is asked to.
+pub fn system() -> System {
+    System {
+        set_autostart: |_| Ok(()),
+        ..System::default()
+    }
+}
+
 pub fn app(backend: FakeBackend, profiles: Vec<GameProfile>, cx: &mut TestAppContext) -> TestApp {
-    app_in(TempDir::new().unwrap(), backend, profiles, |_| Ok(()), cx)
+    app_in(TempDir::new().unwrap(), backend, profiles, system(), cx)
 }
 
 pub fn app_in(
     folder: TempDir,
     backend: FakeBackend,
     profiles: Vec<GameProfile>,
-    set_autostart: fn(bool) -> Result<(), AppError>,
+    system: System,
     cx: &mut TestAppContext,
 ) -> TestApp {
-    let (app, mut commands) = start(folder, backend, profiles, set_autostart, cx);
+    let (app, mut commands) = start(folder, backend, profiles, system, cx);
     // The window's loop, without a window.
     let model = app.model.downgrade();
     cx.spawn(async move |mut cx| {
@@ -276,7 +284,7 @@ fn start(
     folder: TempDir,
     backend: FakeBackend,
     profiles: Vec<GameProfile>,
-    set_autostart: fn(bool) -> Result<(), AppError>,
+    system: System,
     cx: &mut TestAppContext,
 ) -> (TestApp, mpsc::UnboundedReceiver<Command>) {
     cx.executor().allow_parking();
@@ -311,7 +319,7 @@ fn start(
             service.clone(),
             runtime.handle().clone(),
             sender,
-            set_autostart,
+            system,
             cx,
         )
     });
@@ -338,7 +346,8 @@ impl TestApp {
         cx: &mut TestAppContext,
         mut what: impl FnMut(&mut TestAppContext) -> bool,
     ) {
-        for _ in 0..5000 {
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(5) {
             if what(cx) {
                 return;
             }
@@ -351,8 +360,7 @@ impl TestApp {
     }
 
     pub async fn ready(&self, cx: &mut TestAppContext) {
-        self.until(cx, |model| model.ready() && !model.displays().is_empty())
-            .await;
+        self.until(cx, |model| model.ready()).await;
     }
 
     /// Starts watching for games. `programs` are the ones that run.

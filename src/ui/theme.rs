@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, FontWeight, Rgba, rgb};
+use gpui::{App, FontWeight, Pixels, Rgba, px, rgb};
 
 use crate::words::Tone;
 
@@ -12,6 +12,8 @@ pub const RAISE: u32 = 0x373b3c;
 pub const LINE: u32 = 0x4a4f50;
 pub const EDGE: u32 = 0x7d8584;
 pub const INK: u32 = 0xf3f4f0;
+/// Text on a surface in the colour of text.
+pub const ON_INK: u32 = 0x1b1d1e;
 pub const SOFT: u32 = 0xb4bbb9;
 pub const SIGNAL: u32 = 0xf0c93a;
 pub const SIGNAL_INK: u32 = 0x221c05;
@@ -23,6 +25,7 @@ pub const CLOSE: u32 = 0xc42b1c;
 
 pub const FONT: &str = "Archivo";
 pub const STRONG: FontWeight = FontWeight::SEMIBOLD;
+pub const TEXT_SIZE: Pixels = px(13.);
 
 pub fn tone(tone: Tone) -> Rgba {
     rgb(match tone {

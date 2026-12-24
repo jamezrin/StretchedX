@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::{
-    model::{Command, Model},
+    model::{Command, Model, System},
     shell::{self, Page, Shell},
     title_bar,
 };
@@ -93,8 +93,7 @@ pub fn run(start: Start) {
             listener.listen(move |token| {
                 let _ = starts.unbounded_send(Command::Show(token));
             });
-            let model =
-                cx.new(|cx| Model::new(service.clone(), runtime, sender, set_autostart, cx));
+            let model = cx.new(|cx| Model::new(service.clone(), runtime, sender, system(), cx));
             let mut windows = Windows::new(model, service, add_tray);
             windows.frees_graphics = true;
             cx.spawn(async move |cx| windows.run(commands, cx).await)
@@ -103,16 +102,26 @@ pub fn run(start: Start) {
 }
 
 #[cfg(windows)]
-fn set_autostart(enabled: bool) -> Result<(), AppError> {
-    crate::system::autostart::set(enabled)
+fn system() -> System {
+    use futures::FutureExt as _;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+
+    System {
+        set_autostart: crate::system::autostart::set,
+        choose_program: Some(Rc::new(|window, steam_app_id| {
+            let owner = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut _),
+                _ => HWND::default(),
+            };
+            crate::programs::choose(owner, steam_app_id).boxed()
+        })),
+    }
 }
 
 #[cfg(not(windows))]
-fn set_autostart(_: bool) -> Result<(), AppError> {
-    Err(AppError::unsupported(
-        "autostart_unsupported",
-        "Stretched X only starts by itself with Windows.",
-    ))
+fn system() -> System {
+    System::default()
 }
 
 #[cfg(windows)]

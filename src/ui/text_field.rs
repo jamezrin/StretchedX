@@ -109,7 +109,7 @@ impl TextField {
         Self {
             label: label.into(),
             placeholder: placeholder.into(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: SharedString::default(),
             selected: 0..0,
             reversed: false,
@@ -536,9 +536,12 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus.clone();
         self._left.get_or_insert_with(|| {
-            cx.on_blur(&focus, window, |field, _, cx| {
+            cx.on_blur(&focus, window, |field, window, cx| {
                 field.selecting = false;
-                cx.emit(TextFieldEvent::Left);
+                // Behind another window it still has the focus.
+                if window.is_window_active() {
+                    cx.emit(TextFieldEvent::Left);
+                }
             })
         });
         let field = cx.entity();
@@ -565,7 +568,6 @@ impl Render for TextField {
             })
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .tab_index(0)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))

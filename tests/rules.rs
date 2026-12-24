@@ -15,7 +15,7 @@ use stretchedx_lib::{
         shapes::{
             AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
-            shape_resolution,
+            shape_resolution, with_sizes,
         },
     },
 };
@@ -459,6 +459,45 @@ fn another_monitor_keeps_the_custom_sizes_it_supports() {
 }
 
 #[test]
+fn two_different_sizes_always_get_a_scaling() {
+    let native = DisplaySettings {
+        scaling_mode: ScalingMode::Native,
+        ..native_settings("2560x1440", Some(60))
+    };
+    let sizes = |game, output| {
+        with_sizes(
+            &native,
+            size(game),
+            size(output),
+            &quad_hd().modes,
+            &windows(),
+        )
+    };
+
+    let smaller = sizes("1280x960", "2560x1440");
+    assert_eq!(smaller.game_resolution, size("1280x960"));
+    // Windows refuses to show two sizes without one.
+    assert_eq!(smaller.scaling_mode, ScalingMode::Stretch);
+    let same = sizes("1920x1080", "1920x1080");
+    assert_eq!(same.scaling_mode, ScalingMode::Native);
+
+    // A monitor that cannot show the old size gets its own instead.
+    let moved = move_to_screen(Shape::Custom, &same, &quad_hd(), &windows());
+    assert_eq!(moved.scaling_mode, ScalingMode::Native);
+    let moved = move_to_screen(
+        Shape::Custom,
+        &sizes("1280x960", "1280x960"),
+        &Screen {
+            modes: vec![mode("1280x960", 60_000)],
+            native: size("1920x1200"),
+            any_game_size: true,
+        },
+        &windows(),
+    );
+    assert_eq!(moved.game_resolution, moved.output_resolution);
+}
+
+#[test]
 fn a_launch_wrapper_keeps_any_custom_game_size() {
     let settings = DisplaySettings {
         game_resolution: size("1111x999"),
@@ -573,7 +612,22 @@ fn a_game_whose_monitor_is_gone_is_measured_by_what_it_was_set_to() {
     let screen = screen_for(&profile, &[other], false);
 
     assert_eq!(screen.native, size("2560x1440"));
+    let sizes: Vec<Resolution> = screen.modes.iter().map(|mode| mode.resolution).collect();
+    let settings = &profile.display_settings;
+    assert_eq!(
+        sizes,
+        [settings.game_resolution, settings.output_resolution]
+    );
+}
+
+#[test]
+fn a_launch_profile_without_any_monitor_may_use_every_common_size() {
+    let profile = profile("Rust", None, &[]);
+
+    let screen = screen_for(&profile, &[], true);
+
     assert!(screen.modes.is_empty());
+    assert!(size_choices(size("1280x960"), &screen).contains(&size("3440x1440")));
 }
 
 #[test]

@@ -6,12 +6,17 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle, KeyDownEvent,
-    MouseButton, PathBuilder, Pixels, Role, ScrollHandle, SharedString, Stateful, Window, actions,
-    anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, relative, rgb, size,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle, Font,
+    FontWeight, KeyDownEvent, MouseButton, PathBuilder, Pixels, Role, ScrollHandle, SharedString,
+    Stateful, TextRun, Window, actions, anchored, canvas, deferred, div, fill, font, hsla, point,
+    prelude::*, px, relative, rgb, size,
 };
 
-use super::theme::{EDGE, INK, LINE, RAISE, SIGNAL, SIGNAL_INK, STRONG};
+use unicode_segmentation::UnicodeSegmentation as _;
+
+use super::theme::{
+    EDGE, FONT, INK, LINE, ON_INK, RAISE, SIGNAL, SIGNAL_INK, SOFT, STRONG, TEXT_SIZE,
+};
 
 actions!(
     controls,
@@ -39,10 +44,212 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .items_center()
         .occlude()
         .tab_index(0)
+        .focus_visible(|style| style.shadow(vec![focus_ring()]))
+}
+
+fn focus_ring() -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), rgb(SIGNAL).into()).spread_radius(px(2.))
+}
+
+/// A button as wide as the list it is in, which would cut off a ring around it.
+pub fn row(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    button(id, label)
+        .w_full()
+        .rounded(px(5.))
         .focus_visible(|style| {
-            let ring = BoxShadow::new(px(0.), px(0.), rgb(SIGNAL).into());
-            style.shadow(vec![ring.spread_radius(px(2.))])
+            let mut ring = focus_ring();
+            ring.inset = true;
+            style.shadow(vec![ring])
         })
+}
+
+/// A button that does something less important.
+pub fn outlined(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    button(id, label.clone())
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(EDGE))
+        .text_color(rgb(INK))
+        .hover(|style| style.bg(rgb(RAISE)))
+        .child(label)
+}
+
+/// A button that looks like a part of the text.
+pub fn link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    colour: u32,
+) -> Stateful<Div> {
+    let label = label.into();
+    button(id, label.clone())
+        .flex_none()
+        .rounded(px(2.))
+        .text_color(rgb(colour))
+        .underline()
+        .child(label)
+}
+
+/// One of a few choices next to each other. It is always as wide as when it is chosen and bold, so
+/// that the others stay where they are.
+pub fn segment(
+    group: &str,
+    label: &'static str,
+    chosen: bool,
+    usable: bool,
+    window: &Window,
+) -> Stateful<Div> {
+    let id = SharedString::from(format!("{group}-{label}"));
+    button(id, label)
+        .aria_toggled(chosen.into())
+        .w(bold_width(label, window) + px(24.))
+        .justify_center()
+        .py(px(6.))
+        .rounded(px(5.))
+        .border_1()
+        .map(|segment| {
+            if chosen {
+                segment
+                    .bg(rgb(INK))
+                    .border_color(rgb(INK))
+                    .text_color(rgb(ON_INK))
+                    .font_weight(STRONG)
+            } else {
+                segment
+                    .bg(rgb(RAISE))
+                    .border_color(rgb(RAISE))
+                    .when(usable, |segment| {
+                        segment.hover(|style| style.border_color(rgb(EDGE)))
+                    })
+            }
+        })
+        .child(label)
+}
+
+fn bold_width(text: &'static str, window: &Window) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight: STRONG,
+            ..font(FONT)
+        },
+        color: rgb(INK).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), TEXT_SIZE, &[run], None);
+    line.width().ceil()
+}
+
+/// Something that is on or off. The text belongs to it.
+pub fn switch(id: &'static str, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let label = label.into();
+    let (ground, knob, left) = if on {
+        (SIGNAL, SIGNAL_INK, px(19.))
+    } else {
+        (EDGE, 0xffffff, px(3.))
+    };
+    button(id, label.clone())
+        .role(Role::Switch)
+        .aria_toggled(on.into())
+        .gap(px(10.))
+        .rounded(px(11.))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(38.))
+                .h(px(22.))
+                .rounded_full()
+                .bg(rgb(ground))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .left(left)
+                        .size(px(16.))
+                        .rounded_full()
+                        .bg(rgb(knob)),
+                ),
+        )
+        .child(div().min_w_0().child(label))
+}
+
+/// The first letter of a name on a tile, which stands for a picture.
+pub fn tile(name: &str, colour: gpui::Rgba) -> Div {
+    let first = name.trim().graphemes(true).next().unwrap_or("?");
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(4.))
+        .bg(colour)
+        .text_color(rgb(0xffffff))
+        .font_weight(FontWeight::BOLD)
+        .child(first.to_uppercase())
+}
+
+/// Things below each other that scroll when there are too many. It moves to the one that gets the
+/// focus from the keyboard. `style` is for what scrolls.
+pub fn scroll_area(
+    id: &'static str,
+    scroll: &ScrollHandle,
+    parts: Vec<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+    style: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> Div {
+    #[derive(Default)]
+    struct Seen {
+        parts: Vec<FocusHandle>,
+        focus: Option<FocusHandle>,
+    }
+    let seen = window.use_keyed_state(id, cx, |_, _| Seen::default());
+    let focused = window.focused(cx);
+    let handles = seen.update(cx, |seen, cx| {
+        while seen.parts.len() < parts.len() {
+            seen.parts.push(cx.focus_handle());
+        }
+        if seen.focus != focused {
+            let part = seen
+                .parts
+                .iter()
+                .position(|part| part.contains_focused(window, cx));
+            if let Some(part) = part
+                && window.last_input_was_keyboard()
+            {
+                scroll.scroll_to_item(part);
+            }
+            seen.focus = focused;
+        }
+        seen.parts.clone()
+    });
+    let parts = parts.into_iter().zip(handles);
+    let area = div()
+        .id(id)
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .children(parts.map(|(part, focus)| {
+            div()
+                .flex_none()
+                .track_focus(&focus.tab_stop(false))
+                .child(part)
+        }));
+    div()
+        .relative()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(style(area))
+        .child(scroll_mark(scroll))
 }
 
 pub trait Press: Sized {
@@ -167,7 +374,11 @@ pub struct Select {
     id: &'static str,
     label: SharedString,
     options: Vec<SharedString>,
-    chosen: usize,
+    chosen: Option<usize>,
+    /// What the button says instead while nothing is chosen.
+    ask: &'static str,
+    /// What the choice is for, on the button itself.
+    prefix: Option<&'static str>,
     width: Pixels,
     usable: bool,
     choose: Choose,
@@ -177,7 +388,7 @@ pub fn select(
     id: &'static str,
     label: impl Into<SharedString>,
     options: Vec<SharedString>,
-    chosen: usize,
+    chosen: impl Into<Option<usize>>,
     width: Pixels,
     usable: bool,
     choose: impl Fn(&usize, &mut Window, &mut App) + 'static,
@@ -186,10 +397,24 @@ pub fn select(
         id,
         label: label.into(),
         options,
-        chosen,
+        chosen: chosen.into(),
+        ask: "",
+        prefix: None,
         width,
         usable,
         choose: Rc::new(choose),
+    }
+}
+
+impl Select {
+    pub fn ask(mut self, text: &'static str) -> Self {
+        self.ask = text;
+        self
+    }
+
+    pub fn prefix(mut self, text: &'static str) -> Self {
+        self.prefix = Some(text);
+        self
     }
 }
 
@@ -230,25 +455,29 @@ impl RenderOnce for Select {
             label,
             options,
             chosen,
+            ask,
+            prefix,
             width,
             usable,
             choose,
         } = self;
+        let first = chosen.unwrap_or(0);
         let state = window.use_keyed_state(id, cx, |_, cx| SelectState {
             open: false,
-            at: chosen,
+            at: first,
             list: cx.focus_handle(),
             button: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         });
         let open = usable && state.read(cx).open;
-        let shown = options.get(chosen).cloned().unwrap_or_default();
+        let shown = chosen.and_then(|index| options.get(index).cloned());
+        let shown = shown.unwrap_or_else(|| ask.into());
         let [on_press, on_arrow] = [state.clone(), state.clone()];
         let button = button(id, label.clone())
             .role(Role::ComboBox)
             .aria_value(shown.clone())
             .aria_expanded(open)
-            .track_focus(&state.read(cx).button)
+            .track_focus(&state.read(cx).button.clone().tab_stop(usable))
             .w(width)
             .justify_between()
             .gap(px(8.))
@@ -257,15 +486,22 @@ impl RenderOnce for Select {
             .rounded(px(5.))
             .border_1()
             .border_color(rgb(EDGE))
-            .child(div().min_w_0().truncate().child(shown))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .gap(px(5.))
+                    .children(prefix.map(|text| div().text_color(rgb(SOFT)).child(text)))
+                    .child(div().min_w_0().truncate().child(shown)),
+            )
             .child(chevron(INK))
             .press(usable, move |_, window, cx| {
-                on_press.update(cx, |state, cx| state.open(chosen, window, cx));
+                on_press.update(cx, |state, cx| state.open(first, window, cx));
             })
             .when(usable, |button| {
                 button.on_key_down(move |event, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "down" | "up") {
-                        on_arrow.update(cx, |state, cx| state.open(chosen, window, cx));
+                        on_arrow.update(cx, |state, cx| state.open(first, window, cx));
                         cx.stop_propagation();
                     }
                 })
@@ -307,7 +543,7 @@ fn select_list(
     id: &'static str,
     label: SharedString,
     options: &[SharedString],
-    chosen: usize,
+    chosen: Option<usize>,
     width: Pixels,
     state: &gpui::Entity<SelectState>,
     choose: Choose,
@@ -332,7 +568,7 @@ fn select_list(
             .id((id, index))
             .role(Role::ListBoxOption)
             .aria_label(option.clone())
-            .aria_selected(index == chosen)
+            .aria_selected(Some(index) == chosen)
             .flex_none()
             .px(px(9.))
             .py(px(6.))
@@ -341,7 +577,7 @@ fn select_list(
             .when(index == at, |row| {
                 row.aria_active_descendant().bg(rgb(LINE))
             })
-            .when(index == chosen, |row| row.font_weight(STRONG))
+            .when(Some(index) == chosen, |row| row.font_weight(STRONG))
             .child(option.clone())
             .on_mouse_move(move |_, _, cx| {
                 pointed.update(cx, |state, cx| {
@@ -389,7 +625,7 @@ fn select_list(
                 })
                 .on_action(move |_: &NextControl, window, cx| {
                     on_tab.update(cx, |state, cx| state.close(window, cx));
-                    window.focus_next(cx);
+                    cx.propagate();
                 })
                 .children(rows),
         )

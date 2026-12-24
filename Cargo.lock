@@ -5189,6 +5189,7 @@ dependencies = [
  "gpui_platform",
  "interprocess",
  "png",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sysinfo 0.35.2",

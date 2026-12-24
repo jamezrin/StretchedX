@@ -49,13 +49,34 @@ pub fn target_display<'a>(
         .find(|display| display.id == profile.target_display_id)
 }
 
-pub fn screen_for(profile: &GameProfile, displays: &[Display], launch_only: bool) -> Screen {
-    let display = target_display(profile, displays, launch_only);
+/// What a connected monitor can show.
+pub fn screen_of(display: &Display, launch_only: bool) -> Screen {
     Screen {
-        native: display.map_or(profile.display_settings.output_resolution, |display| {
-            display.native_resolution
-        }),
-        modes: display.map_or_else(Vec::new, |display| display.available_modes.clone()),
+        native: display.native_resolution,
+        modes: display.available_modes.clone(),
+        any_game_size: launch_only,
+    }
+}
+
+pub fn screen_for(profile: &GameProfile, displays: &[Display], launch_only: bool) -> Screen {
+    if let Some(display) = target_display(profile, displays, launch_only) {
+        return screen_of(display, launch_only);
+    }
+    let settings = &profile.display_settings;
+    let sizes = [settings.game_resolution, settings.output_resolution];
+    // Its monitor is gone, so what the game was set to is all there is to go by. Gamescope is not
+    // bound to any list.
+    let modes = sizes.map(|resolution| DisplayMode {
+        resolution,
+        refresh_rate_millihertz: settings.refresh_rate_millihertz.unwrap_or(60_000),
+    });
+    Screen {
+        native: settings.output_resolution,
+        modes: if launch_only {
+            Vec::new()
+        } else {
+            modes.into()
+        },
         any_game_size: launch_only,
     }
 }

@@ -1,0 +1,717 @@
+//! The list of games, and the page of the one that is chosen.
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use futures::FutureExt as _;
+use gpui::{Pixels, TestAppContext, px, size as area};
+use stretchedx_lib::{
+    domain::{BackendCapabilities, Display, GameProfile, Resolution, ScalingMode},
+    error::AppError,
+    programs::Program,
+    ui::model::System,
+};
+use support::{
+    FakeBackend, display, profile,
+    screen::{Screen, View, open, open_with},
+    size,
+};
+use uuid::Uuid;
+
+/// A 1440p monitor with a 4:3 and a 16:10 size, and one small 4:3 size more.
+fn main_monitor() -> Display {
+    let sizes = [
+        (2560, 1440),
+        (2304, 1440),
+        (1920, 1440),
+        (1920, 1080),
+        (1280, 960),
+    ];
+    display("display-1", "LG UltraGear", &sizes)
+}
+
+fn side_monitor() -> Display {
+    display("display-2", "Dell U2422H", &[(1920, 1080), (1440, 1080)])
+}
+
+/// What the app can do on Windows.
+fn windows() -> BackendCapabilities {
+    BackendCapabilities {
+        scaling_fill: false,
+        scaling_integer: false,
+        launch_wrapping: false,
+        ..BackendCapabilities::all()
+    }
+}
+
+fn backend(displays: Vec<Display>) -> FakeBackend {
+    FakeBackend {
+        capabilities: Some(windows()),
+        ..FakeBackend::with_displays(displays)
+    }
+}
+
+/// A game in 4:3 on the main monitor.
+fn game(name: &str) -> GameProfile {
+    let mut game = profile(Uuid::new_v4(), "game.exe");
+    game.game.name = name.into();
+    game.display_settings.refresh_rate_millihertz = Some(144_000);
+    game
+}
+
+fn native_game(name: &str) -> GameProfile {
+    let mut game = game(name);
+    game.display_settings.game_resolution = size(2560, 1440);
+    game.display_settings.scaling_mode = ScalingMode::Native;
+    game
+}
+
+/// What the only game is saved as.
+async fn saved(screen: &Screen, cx: &mut TestAppContext) -> GameProfile {
+    cx.run_until_parked();
+    screen.until(cx, |model| !model.saving()).await;
+    let [game] = screen.on_disk().try_into().unwrap();
+    game
+}
+
+fn sizes(game: &GameProfile) -> [Resolution; 2] {
+    let settings = &game.display_settings;
+    [settings.game_resolution, settings.output_resolution]
+}
+
+/// The choices that are pressed, of a page with 4:3 and Stretch for example.
+fn chosen(view: &mut View) -> Vec<String> {
+    let nodes = view.nodes().into_iter();
+    nodes
+        .filter(|node| node.role == "Button" && node.on)
+        .map(|node| node.text)
+        .collect()
+}
+
+fn usable(view: &mut View, text: &str) -> bool {
+    let nodes = view.nodes();
+    let node = nodes.iter().find(|node| node.text == text);
+    node.unwrap_or_else(|| panic!("nothing is called {text}"))
+        .pressable
+}
+
+#[gpui::test]
+async fn choosing_a_shape_changes_the_picture_the_words_and_the_file(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![native_game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("2560 × 1440, the same as your monitor"));
+
+    view.press("shape-4:3");
+
+    assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+    assert!(view.says("1920 × 1440, stretched to fill 2560 × 1440"));
+    assert!(view.says("Everything looks 1.33× wider"));
+    let game = saved(&screen, cx).await;
+    assert_eq!(sizes(&game), [size(1920, 1440), size(2560, 1440)]);
+    assert_eq!(game.display_settings.scaling_mode, ScalingMode::Stretch);
+
+    view.press("shape-Native");
+    assert_eq!(
+        sizes(&saved(&screen, cx).await),
+        [size(2560, 1440), size(2560, 1440)]
+    );
+}
+
+#[gpui::test]
+async fn only_shapes_that_the_monitor_can_show_are_offered(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+
+    let shapes = ["Native", "16:9", "16:10", "4:3", "5:4", "Custom"];
+    let offered = shapes.map(|shape| view.says_exactly(shape));
+
+    assert_eq!(offered, [true, false, true, true, false, true]);
+}
+
+#[gpui::test]
+async fn choosing_custom_changes_nothing_by_itself(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let before = screen.on_disk();
+    let mut view = screen.window(cx);
+    assert!(!view.has("game-size"));
+
+    view.press("shape-Custom");
+
+    assert_eq!(chosen(&mut view), ["Custom", "Stretch"]);
+    assert!(view.has("game-size") && view.has("screen-size"));
+    saved(&screen, cx).await;
+    assert_eq!(screen.on_disk(), before);
+
+    view.press("shape-4:3");
+    assert!(!view.has("game-size") && !view.has("screen-size"));
+}
+
+#[gpui::test]
+async fn sizes_can_be_chosen_one_by_one(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![native_game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Custom");
+
+    view.press("game-size");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        [
+            "1280 × 960",
+            "1920 × 1080",
+            "1920 × 1440",
+            "2304 × 1440",
+            "2560 × 1440"
+        ]
+    );
+    view.press("game-size-0");
+    view.press("screen-size");
+    view.press("screen-size-1");
+
+    let game = saved(&screen, cx).await;
+    assert_eq!(sizes(&game), [size(1280, 960), size(1920, 1080)]);
+    // Windows refuses two sizes without scaling.
+    assert_eq!(game.display_settings.scaling_mode, ScalingMode::Stretch);
+}
+
+#[gpui::test]
+async fn custom_sizes_of_one_game_stay_out_of_the_next(cx: &mut TestAppContext) {
+    let games = vec![game("Rust"), game("Apex Legends")];
+    let screen = open(backend(vec![main_monitor()]), games, cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Custom");
+
+    view.press("game-1");
+
+    assert_eq!(view.the("Heading"), "Apex Legends");
+    assert!(!view.has("game-size"));
+}
+
+#[gpui::test]
+async fn only_supported_scaling_is_offered(cx: &mut TestAppContext) {
+    let offered =
+        |view: &mut View| ["Stretch", "Fit", "Fill", "Integer"].map(|mode| view.says_exactly(mode));
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert_eq!(offered(&mut view), [true, true, false, false]);
+
+    view.press("scaling-Fit");
+
+    assert_eq!(chosen(&mut view), ["4:3", "Fit"]);
+    let game_saved = saved(&screen, cx).await;
+    assert_eq!(game_saved.display_settings.scaling_mode, ScalingMode::Fit);
+    view.cx.update(|window, _| window.remove_window());
+
+    let everything = FakeBackend::with_displays(vec![main_monitor()]);
+    let screen = open(everything, vec![game("Rust")], cx).await;
+    assert_eq!(offered(&mut screen.window(cx)), [true; 4]);
+}
+
+#[gpui::test]
+async fn moving_to_another_monitor_keeps_the_shape(cx: &mut TestAppContext) {
+    let displays = vec![main_monitor(), side_monitor()];
+    let screen = open(backend(displays), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert_eq!(view.value("Monitor"), "LG UltraGear");
+
+    view.press("monitor");
+    assert_eq!(view.all("ListBoxOption"), ["LG UltraGear", "Dell U2422H"]);
+    view.press("monitor-1");
+
+    assert_eq!(view.value("Monitor"), "Dell U2422H");
+    assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+    let game = saved(&screen, cx).await;
+    assert_eq!(game.target_display_id, "display-2");
+    assert_eq!(sizes(&game), [size(1440, 1080), size(1920, 1080)]);
+}
+
+#[gpui::test]
+async fn the_refresh_rate_is_saved(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert_eq!(view.value("Refresh rate"), "144 Hz");
+
+    view.press("rate");
+    assert_eq!(view.all("ListBoxOption"), ["144 Hz", "System default"]);
+    view.press("rate-1");
+
+    let game = saved(&screen, cx).await;
+    assert_eq!(game.display_settings.refresh_rate_millihertz, None);
+}
+
+#[gpui::test]
+async fn an_unplugged_monitor_can_be_replaced(cx: &mut TestAppContext) {
+    let gone = "This game’s monitor isn’t connected. Connect it, or choose another one below.";
+    let screen = open(backend(vec![side_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says(gone));
+    assert_eq!(view.value("Monitor"), "Choose a monitor");
+    assert!(!usable(&mut view, "Apply now"));
+    assert!(!usable(&mut view, "Test for 15 seconds"));
+    // What it is set to is still there to see.
+    assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+
+    view.press("monitor");
+    view.press("monitor-0");
+
+    assert!(!view.says(gone));
+    assert!(usable(&mut view, "Apply now"));
+    let game = saved(&screen, cx).await;
+    assert_eq!(game.target_display_id, "display-2");
+    assert_eq!(sizes(&game), [size(1440, 1080), size(1920, 1080)]);
+}
+
+#[gpui::test]
+async fn no_monitor_at_all_does_not_break_the_page(cx: &mut TestAppContext) {
+    let backend = backend(Vec::new());
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("This game’s monitor isn’t connected."));
+
+    for id in ["monitor", "rate", "shape-Custom", "game-size", "apply"] {
+        view.press(id);
+        view.keys("escape");
+    }
+    assert_eq!(backend.calls(), [""; 0]);
+
+    // Coming back to the window looks again.
+    backend.connect(vec![main_monitor()]);
+    view.cx.deactivate_window();
+    view.cx.update(|window, _| window.activate_window());
+    let connected = |view: &mut View| !view.says("isn’t connected") && view.has("apply");
+    let mut view = screen.see(cx, connected).await;
+    assert_eq!(view.value("Monitor"), "LG UltraGear");
+}
+
+#[gpui::test]
+async fn the_switches_are_saved(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    let switches = [
+        "Switch when Rust starts",
+        "Put my desktop back when it closes",
+    ];
+    assert_eq!(view.all("Switch"), switches);
+    let on = |view: &mut View| -> Vec<bool> {
+        let nodes = view.nodes().into_iter();
+        nodes
+            .filter(|node| node.role == "Switch")
+            .map(|node| node.on)
+            .collect()
+    };
+    assert_eq!(on(&mut view), [true, true]);
+
+    view.press("switch-on-start");
+    assert_eq!(on(&mut view), [false, true]);
+    assert_eq!(view.the("Status"), "No games to watch");
+    view.press("restore-on-close");
+
+    let rules = saved(&screen, cx).await.automation_rules;
+    assert!(!rules.apply_on_process_start && !rules.restore_on_final_process_exit);
+}
+
+fn program(name: &str) -> Program {
+    Program {
+        name: name.into(),
+        executable_name: name.into(),
+        icon: None,
+        steam_app_id: None,
+    }
+}
+
+fn programs(game: &GameProfile) -> Vec<&str> {
+    let programs = game.game.executable_matchers.iter();
+    programs
+        .map(|program| program.executable_name.as_str())
+        .collect()
+}
+
+#[gpui::test]
+async fn a_program_can_be_typed_browsed_and_removed(cx: &mut TestAppContext) {
+    let picks = Arc::new(Mutex::new(vec![
+        Ok(Some(program("Launcher.exe"))),
+        // Changed their mind.
+        Ok(None),
+    ]));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (answers, questions) = (picks.clone(), asked.clone());
+    let system = System {
+        choose_program: Some(std::rc::Rc::new(move |_, steam_app_id| {
+            questions.lock().unwrap().push(steam_app_id);
+            let answer = answers.lock().unwrap().pop().unwrap();
+            async move { answer }.boxed()
+        })),
+        ..System::default()
+    };
+    let backend = backend(vec![main_monitor()]);
+    let screen = open_with(system, backend, vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(!view.has("Program name"));
+
+    view.press("add-program");
+    assert_eq!(view.focus(), "Program name");
+    view.cx.simulate_input("rust client");
+    view.keys("enter");
+    assert_eq!(
+        programs(&saved(&screen, cx).await),
+        ["game.exe", "rust client.exe"]
+    );
+    assert_eq!(view.focus(), "Add another program");
+
+    // Steam's own folder for this game is where it starts looking.
+    view.press("add-program");
+    view.press("browse");
+    cx.run_until_parked();
+    assert_eq!(programs(&saved(&screen, cx).await).len(), 2);
+    let mut view = screen.window(cx);
+    view.press("browse");
+    assert_eq!(
+        programs(&saved(&screen, cx).await),
+        ["game.exe", "rust client.exe", "Launcher.exe"]
+    );
+    assert_eq!(*asked.lock().unwrap(), [Some(252_490); 2]);
+
+    let mut view = screen.window(cx);
+    view.press("remove-Launcher.exe");
+    view.press("remove-game.exe");
+    assert_eq!(programs(&saved(&screen, cx).await), ["rust client.exe"]);
+}
+
+#[gpui::test]
+async fn a_program_is_added_once_and_only_with_a_name(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+
+    view.press("add-program");
+    view.cx.simulate_input("GAME.EXE");
+    view.press("add-typed-program");
+    assert!(!view.has("Program name"));
+    assert_eq!(programs(&saved(&screen, cx).await), ["game.exe"]);
+
+    view.press("add-program");
+    view.cx.simulate_input("  ");
+    view.keys("enter");
+    assert!(view.has("Program name"));
+    view.keys("escape");
+    assert!(!view.has("Program name"));
+    assert_eq!(programs(&saved(&screen, cx).await), ["game.exe"]);
+}
+
+#[gpui::test]
+async fn a_program_that_was_typed_counts_without_enter(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+
+    view.press("add-program");
+    view.cx.simulate_input("rust.exe");
+    view.press("shape-Native");
+
+    assert_eq!(
+        programs(&saved(&screen, cx).await),
+        ["game.exe", "rust.exe"]
+    );
+}
+
+#[gpui::test]
+async fn without_a_program_the_page_asks_for_one(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    let ask = "Choose the program that starts when you play Rust.";
+    assert!(!view.says(ask));
+
+    view.press("remove-game.exe");
+
+    assert!(view.says(ask));
+    assert_eq!(view.the("Status"), "No games to watch");
+    view.press("Program name");
+    view.cx.simulate_input("rust.exe");
+    view.keys("enter");
+    assert!(!view.says(ask));
+    let game = saved(&screen, cx).await;
+    assert!(game.enabled);
+    assert_eq!(programs(&game), ["rust.exe"]);
+}
+
+#[gpui::test]
+async fn a_picker_that_does_not_open_says_so(cx: &mut TestAppContext) {
+    let system = System {
+        choose_program: Some(std::rc::Rc::new(|_, _| {
+            async {
+                Err(AppError::backend(
+                    "program_picker_failed",
+                    "It broke.",
+                    None,
+                ))
+            }
+            .boxed()
+        })),
+        ..System::default()
+    };
+    let backend = backend(vec![main_monitor()]);
+    let screen = open_with(system, backend, vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+
+    view.press("add-program");
+    view.press("browse");
+    cx.run_until_parked();
+
+    assert!(screen.window(cx).says("It broke."));
+}
+
+#[gpui::test]
+async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppContext) {
+    let mut other = game("Apex Legends");
+    other.game.executable_matchers[0].executable_name = "r5apex.exe".into();
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust"), other], cx).await;
+    screen.watch();
+    screen.programs.start("game.exe");
+    let why = "Close Rust or restore your desktop to change these settings.";
+    let mut view = screen.see(cx, |view| view.says(why)).await;
+
+    for control in [
+        "Remove game",
+        "4:3",
+        "Fit",
+        "Monitor",
+        "Refresh rate",
+        "Switch when Rust starts",
+        "Remove game.exe",
+        "Add another program",
+        "Apply now",
+        "Test for 15 seconds",
+    ] {
+        assert!(!usable(&mut view, control), "{control}");
+    }
+    let before = screen.on_disk();
+    view.press("shape-Native");
+    view.press("switch-on-start");
+    cx.run_until_parked();
+    assert_eq!(screen.on_disk(), before);
+
+    let mut view = screen.window(cx);
+    view.press("game-1");
+    assert!(!view.says("to change these settings"));
+    assert!(usable(&mut view, "4:3"));
+    // Only one game can have the screen.
+    assert!(!usable(&mut view, "Apply now"));
+}
+
+#[gpui::test]
+async fn apply_and_test_wait_until_the_desktop_is_back(cx: &mut TestAppContext) {
+    let backend = backend(vec![main_monitor()]);
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(usable(&mut view, "Apply now") && usable(&mut view, "Test for 15 seconds"));
+
+    view.press("apply");
+    let mut view = screen.see(cx, |view| view.has("restore")).await;
+    assert!(!usable(&mut view, "Apply now") && !usable(&mut view, "Test for 15 seconds"));
+    assert_eq!(backend.applied.lock().unwrap().len(), 1);
+
+    view.press("restore");
+    let mut view = screen.see(cx, |view| !view.has("restore")).await;
+    screen.until(cx, |model| !model.busy()).await;
+    view.press("test");
+    screen
+        .until(cx, |model| model.countdown() == Some(15))
+        .await;
+}
+
+#[gpui::test]
+async fn apply_and_test_are_visible_without_scrolling(cx: &mut TestAppContext) {
+    let mut long = game(&"Rust ".repeat(40));
+    long.game.executable_matchers = (0..12)
+        .map(|number| stretchedx_lib::domain::ExecutableMatcher {
+            executable_name: format!("a long program name {number}.exe"),
+        })
+        .collect();
+    let screen = open(backend(vec![main_monitor()]), vec![long], cx).await;
+    let mut view = screen.window(cx);
+
+    for (width, height) in [(984., 660.), (760., 520.)] {
+        view.cx.simulate_resize(area(px(width), px(height)));
+        for id in ["apply", "test"] {
+            let place = view.place(id).unwrap();
+            assert!(place.bottom() <= px(height) && place.right() <= px(width));
+            assert!(place.top() >= px(height - 56.), "{place:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn nothing_on_the_page_moves_when_the_stretch_note_appears(cx: &mut TestAppContext) {
+    const NOTE: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    let ids = [
+        "scaling-Fit",
+        "stretch-help",
+        "monitor",
+        "rate",
+        "switch-on-start",
+        "add-program",
+    ];
+
+    for width in [984., 760.] {
+        view.cx.simulate_resize(area(px(width), px(660.)));
+        view.press("scaling-Stretch");
+        assert!(view.says(NOTE) && usable(&mut view, "Show me how"));
+        let with = ids.map(|id| view.place(id));
+
+        view.press("scaling-Fit");
+        assert!(!view.says(NOTE) && !view.says("Show me how"));
+        assert_eq!(ids.map(|id| view.place(id)), with);
+    }
+}
+
+#[gpui::test]
+async fn a_pressed_choice_is_bold_without_pushing_the_others(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![native_game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    let ids = ["shape-Native", "shape-16:10", "shape-4:3", "shape-Custom"];
+
+    let before = ids.map(|id| view.place(id));
+    view.press("shape-16:10");
+
+    assert_eq!(ids.map(|id| view.place(id)), before);
+}
+
+#[gpui::test]
+async fn the_picture_takes_its_new_shape_smoothly(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    let width = |view: &mut View| view.place("picture").unwrap().size.width;
+    let stretched = width(&mut view);
+
+    view.press("scaling-Fit");
+    let first = width(&mut view);
+    assert!(first > stretched * 0.8, "{first} of {stretched}");
+    let end = |view: &mut View| {
+        for _ in 0..30 {
+            let pause = std::time::Duration::from_millis(20);
+            view.cx.executor().advance_clock(pause);
+            view.cx.update(|window, _| window.refresh());
+            view.cx.run_until_parked();
+        }
+    };
+    end(&mut view);
+    let fitted = width(&mut view);
+    // 4:3 on 16:9 is three quarters wide.
+    assert!((fitted / stretched - 0.75).abs() < 0.01, "{fitted}");
+
+    // Someone who turned animations off sees the result at once.
+    view.cx.update(|_, cx| cx.set_reduce_motion(true));
+    view.press("scaling-Stretch");
+    assert_eq!(width(&mut view), stretched);
+}
+
+#[gpui::test]
+async fn an_empty_list_invites_to_add_a_game(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), Vec::new(), cx).await;
+    let mut view = screen.window(cx);
+
+    assert_eq!(view.the("Heading"), "No games yet");
+    assert!(view.says("Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."));
+    assert!(usable(&mut view, "Add game"));
+    assert!(!view.has("apply"));
+}
+
+#[gpui::test]
+async fn the_list_tells_what_each_game_does(cx: &mut TestAppContext) {
+    let mut off = game("Apex Legends");
+    off.game.executable_matchers[0].executable_name = "r5apex.exe".into();
+    off.automation_rules.apply_on_process_start = false;
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust"), off], cx).await;
+    let list = |view: &mut View| -> Vec<(String, String, bool)> {
+        let nodes = view.nodes().into_iter();
+        nodes
+            .filter(|node| node.role == "Tab")
+            .map(|node| (node.text, node.description, node.on))
+            .collect()
+    };
+    let row = |name: &str, detail: &str, on| (name.to_owned(), detail.to_owned(), on);
+    let mut view = screen.window(cx);
+    assert_eq!(
+        list(&mut view),
+        [
+            row("Rust", "1920 × 1440", true),
+            row("Apex Legends", "Off", false)
+        ]
+    );
+
+    view.press("game-1");
+    assert_eq!(view.the("Heading"), "Apex Legends");
+    screen.watch();
+    screen.programs.start("game.exe");
+    let mut view = screen.see(cx, |view| view.has("restore")).await;
+    assert_eq!(
+        list(&mut view),
+        [
+            row("Rust", "Running", false),
+            row("Apex Legends", "Off", true)
+        ]
+    );
+
+    // No game is open on the settings page.
+    view.press("settings");
+    assert_eq!(view.the("Heading"), "Settings");
+    assert!(list(&mut view).iter().all(|(.., on)| !on));
+    view.press("game-0");
+    assert_eq!(view.the("Heading"), "Rust");
+}
+
+#[gpui::test]
+async fn many_games_scroll_and_leave_add_and_settings_in_place(cx: &mut TestAppContext) {
+    let games: Vec<GameProfile> = (0..40).map(|n| game(&format!("Game {n}"))).collect();
+    let last = games[39].id;
+    let screen = open(backend(vec![main_monitor()]), games, cx).await;
+    let mut view = screen.window(cx);
+    view.cx.simulate_resize(area(px(984.), px(660.)));
+    let bottom = |view: &mut View, id| view.place(id).unwrap().bottom();
+
+    assert!(bottom(&mut view, "settings") <= px(660.));
+    assert!(bottom(&mut view, "game-39") > px(660.));
+
+    // The chosen game is in sight, also when something else chose it.
+    screen.model.update(cx, |model, cx| model.select(last, cx));
+    let mut view = screen.window(cx);
+    let add = view.place("add-game").unwrap().top();
+    assert!(bottom(&mut view, "game-39") <= add);
+}
+
+#[gpui::test]
+async fn tab_brings_what_has_the_focus_into_sight(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.cx.simulate_resize(area(px(760.), px(520.)));
+    let foot: Pixels = view.place("apply").unwrap().top() - px(11.);
+    assert!(view.place("add-program").unwrap().bottom() > foot);
+
+    for _ in 0..40 {
+        view.keys("tab");
+        if view.focus() == "Add another program" {
+            break;
+        }
+    }
+
+    assert_eq!(view.focus(), "Add another program");
+    let place = view.place("add-program").unwrap();
+    assert!(place.bottom() <= foot, "{place:?} under {foot}");
+}
+
+#[gpui::test]
+async fn an_edit_that_cannot_be_saved_is_undone_and_explained(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("All changes saved"));
+    // A folder in its place can be neither read nor replaced.
+    let file = screen.folder.path().join("profiles.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+
+    view.press("shape-Native");
+
+    let mut view = screen.see(cx, |view| view.has("dismiss-problem")).await;
+    assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+}

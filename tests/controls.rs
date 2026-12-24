@@ -7,7 +7,7 @@ use gpui::{
     div, prelude::*, px, size as area,
 };
 use stretchedx_lib::ui::{
-    controls::select,
+    controls::{NextControl, select},
     shell,
     text_field::{TextField, TextFieldEvent},
 };
@@ -29,6 +29,7 @@ impl Render for Form {
         });
         div()
             .id("form")
+            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .size_full()
             .flex()
             .flex_col()
@@ -155,8 +156,11 @@ fn it_tells_when_it_changes_is_submitted_and_left(cx: &mut TestAppContext) {
     view.cx.simulate_input("a");
     assert_eq!(events(&view), [Changed]);
 
-    // Moving about is not a change.
+    // Moving about is not a change, and neither is a look at another window.
     view.keys("left enter");
+    view.cx.deactivate_window();
+    view.cx.update(|window, _| window.activate_window());
+    view.cx.run_until_parked();
     assert_eq!(events(&view), [Changed, Submitted]);
     view.press("size");
     assert_eq!(events(&view), [Changed, Submitted, Left]);
@@ -302,4 +306,23 @@ fn a_long_list_scrolls_inside_the_window(cx: &mut TestAppContext) {
 
     view.keys("end");
     assert!(inside(&mut view, "size-59"));
+}
+
+#[gpui::test]
+fn tab_reaches_what_can_be_used(cx: &mut TestAppContext) {
+    let (form, mut view) = form(cx);
+    view.press("Name");
+    view.keys("tab");
+    assert_eq!(view.focus(), "Size");
+    // Leaving an open list goes on from its button.
+    view.keys("enter tab");
+    assert!(view.all("ListBoxOption").is_empty());
+    assert_eq!(view.focus(), "Name");
+
+    form.update(&mut view.cx, |form, cx| {
+        form.usable = false;
+        cx.notify();
+    });
+    view.keys("tab");
+    assert_eq!(view.focus(), "Name");
 }

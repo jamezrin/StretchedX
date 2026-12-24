@@ -40,7 +40,17 @@ pub async fn open(
     profiles: Vec<GameProfile>,
     cx: &mut TestAppContext,
 ) -> Screen {
-    open_in(TempDir::new().unwrap(), backend, profiles, 0, cx).await
+    open_with(system(), backend, profiles, cx).await
+}
+
+pub async fn open_with(
+    system: System,
+    backend: FakeBackend,
+    profiles: Vec<GameProfile>,
+    cx: &mut TestAppContext,
+) -> Screen {
+    let folder = TempDir::new().unwrap();
+    open_app(folder, system, backend, profiles, 0, cx).await
 }
 
 /// `late` is how often adding the icon next to the clock fails before it works.
@@ -48,10 +58,21 @@ pub async fn open_in(
     folder: TempDir,
     backend: FakeBackend,
     profiles: Vec<GameProfile>,
+    late: usize,
+    cx: &mut TestAppContext,
+) -> Screen {
+    open_app(folder, system(), backend, profiles, late, cx).await
+}
+
+async fn open_app(
+    folder: TempDir,
+    system: System,
+    backend: FakeBackend,
+    profiles: Vec<GameProfile>,
     mut late: usize,
     cx: &mut TestAppContext,
 ) -> Screen {
-    let (app, commands) = start(folder, backend, profiles, |_| Ok(()), cx);
+    let (app, commands) = start(folder, backend, profiles, system, cx);
     let tray = TrayText::default();
     let text = tray.clone();
     let add_tray: AddTray = Box::new(move || {
@@ -109,6 +130,9 @@ pub struct Node {
     /// What it is called, or what it says if it has no name.
     pub text: String,
     pub value: String,
+    pub description: String,
+    /// Pressed, switched on or chosen.
+    pub on: bool,
     pub focused: bool,
     pub pressable: bool,
 }
@@ -146,6 +170,8 @@ impl View {
                         label => label,
                     },
                     value: text(&aria["value"]),
+                    description: text(&aria["description"]),
+                    on: aria["toggled"] == "True" || aria["selected"] == true,
                     focused: name == focus,
                     pressable: aria["on_action"]
                         .as_array()
@@ -157,6 +183,19 @@ impl View {
 
     pub fn says(&mut self, text: &str) -> bool {
         self.nodes().iter().any(|node| node.text.contains(text))
+    }
+
+    pub fn says_exactly(&mut self, text: &str) -> bool {
+        self.nodes().iter().any(|node| node.text == text)
+    }
+
+    /// What the control with this name is set to.
+    pub fn value(&mut self, name: &str) -> String {
+        let nodes = self.nodes();
+        let node = nodes.iter().find(|node| node.text == name);
+        node.unwrap_or_else(|| panic!("nothing is called {name}"))
+            .value
+            .clone()
     }
 
     /// The texts of everything with this role, in order.

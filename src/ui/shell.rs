@@ -1,9 +1,10 @@
 //! The view: the title bar, and which page and which dialog is open below it.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, KeyBinding, Render, Role, Window, actions, div, prelude::*,
-    px, relative, rgb,
+    App, Context, Entity, FocusHandle, KeyBinding, Render, Role, ScrollHandle, Window, actions,
+    div, point, prelude::*, px, relative, rgb,
 };
+use uuid::Uuid;
 
 use super::{
     controls::{
@@ -12,7 +13,7 @@ use super::{
     },
     model::{Command, Model},
     text_field,
-    theme::{self, BAD, FONT, INK, LINE, PANEL, RAIL, SOFT},
+    theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
 use crate::words::{RestoreAction, restore_action};
@@ -45,6 +46,12 @@ pub struct Shell {
     pub(super) model: Entity<Model>,
     page: Page,
     pub(super) menu_open: bool,
+    /// The game's sizes are chosen one by one, although they make up a shape.
+    pub(super) custom: bool,
+    /// The game that was chosen last time anything changed.
+    chosen: Option<Uuid>,
+    pub(super) games_scroll: ScrollHandle,
+    pub(super) page_scroll: ScrollHandle,
     focus: FocusHandle,
     /// The open list.
     list: FocusHandle,
@@ -61,20 +68,55 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe(&model, |shell, _, cx| {
+            shell.follow_choice(cx);
+            cx.notify();
+        })
+        .detach();
+        // Meanwhile a monitor may have been connected, or animations turned off.
+        cx.observe_window_activation(window, |shell, window, cx| {
+            if window.is_window_active() {
+                #[cfg(windows)]
+                cx.set_reduce_motion(crate::system::reduced_motion());
+                shell.model.update(cx, Model::refresh_displays);
+            }
+        })
+        .detach();
         // Without a focus, shortcuts would go nowhere.
         cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
             .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self {
+        let mut shell = Self {
             model,
             page,
             menu_open: false,
+            custom: false,
+            chosen: None,
+            games_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
             focus,
             list: cx.focus_handle(),
             opener: None,
             moving: false,
+        };
+        shell.follow_choice(cx);
+        shell
+    }
+
+    /// Shows another game from the top, and its name in the list.
+    fn follow_choice(&mut self, cx: &Context<Self>) {
+        let model = self.model.read(cx);
+        let chosen = model.selected().map(|game| game.id);
+        if self.chosen == chosen {
+            return;
+        }
+        self.chosen = chosen;
+        self.custom = false;
+        self.page_scroll.set_offset(point(px(0.), px(0.)));
+        let games = model.profiles();
+        if let Some(index) = games.iter().position(|game| Some(game.id) == chosen) {
+            self.games_scroll.scroll_to_item(index);
         }
     }
 
@@ -82,7 +124,7 @@ impl Shell {
         self.page
     }
 
-    fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
         self.page = page;
         cx.notify();
@@ -191,15 +233,15 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match self.page {
-            Page::Settings => "Settings".to_owned(),
-            Page::Game => self
-                .model
-                .read(cx)
-                .selected()
-                .map(|profile| profile.game.name.clone())
-                .unwrap_or_default(),
+        let page = match self.page {
+            Page::Game => self.game_page(window, cx),
+            Page::Settings => div()
+                .px(px(20.))
+                .py(px(12.))
+                .child(heading("Settings"))
+                .into_any_element(),
         };
+        let games = self.game_list(window, cx).into_any_element();
         let app = div()
             .relative()
             .size_full()
@@ -208,7 +250,7 @@ impl Render for Shell {
             .overflow_hidden()
             .bg(rgb(PANEL))
             .text_color(rgb(INK))
-            .text_size(px(13.))
+            .text_size(TEXT_SIZE)
             .line_height(relative(1.4))
             .font_family(FONT)
             .track_focus(&self.focus)
@@ -228,8 +270,8 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(div().w(RAIL_WIDTH).h_full().flex_none().bg(rgb(RAIL)))
-                    .child(div().px(px(20.)).py(px(12.)).child(heading(title))),
+                    .child(games)
+                    .child(div().flex_1().min_w_0().h_full().child(page)),
             )
             .children(self.problem(cx))
             .when(self.menu_open, |app| {

@@ -115,7 +115,7 @@ pub fn derive_shape(settings: &DisplaySettings, screen: &Screen) -> Shape {
 }
 
 /// Native scaling cannot change a picture's shape, so another mode has to take over from it.
-fn shaped_scaling(current: ScalingMode, can: &BackendCapabilities) -> ScalingMode {
+pub fn shaped_scaling(current: ScalingMode, can: &BackendCapabilities) -> ScalingMode {
     match current {
         ScalingMode::Native if can.scaling_stretch => ScalingMode::Stretch,
         ScalingMode::Native if can.scaling_fit => ScalingMode::Fit,
@@ -149,6 +149,28 @@ pub fn apply_shape(
         ..settings.clone()
     };
     with_supported_refresh(settings, &screen.modes)
+}
+
+/// Uses two sizes that were chosen one by one.
+pub fn with_sizes(
+    settings: &DisplaySettings,
+    game: Resolution,
+    output: Resolution,
+    modes: &[DisplayMode],
+    can: &BackendCapabilities,
+) -> DisplaySettings {
+    let scaling_mode = if game == output {
+        settings.scaling_mode
+    } else {
+        shaped_scaling(settings.scaling_mode, can)
+    };
+    let settings = DisplaySettings {
+        game_resolution: game,
+        output_resolution: output,
+        scaling_mode,
+        ..settings.clone()
+    };
+    with_supported_refresh(settings, modes)
 }
 
 /// Falls back to the system's rate when the monitor cannot use the chosen one at this size.
@@ -191,14 +213,11 @@ pub fn move_to_screen(
             screen.native
         }
     };
-    let settings = DisplaySettings {
-        game_resolution: if screen.any_game_size {
-            settings.game_resolution
-        } else {
-            supported(settings.game_resolution)
-        },
-        output_resolution: supported(settings.output_resolution),
-        ..settings.clone()
+    let game = if screen.any_game_size {
+        settings.game_resolution
+    } else {
+        supported(settings.game_resolution)
     };
-    with_supported_refresh(settings, &screen.modes)
+    let output = supported(settings.output_resolution);
+    with_sizes(settings, game, output, &screen.modes, can)
 }

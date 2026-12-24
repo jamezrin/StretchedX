@@ -3,10 +3,14 @@
 //! This outlives the window, which is destroyed whenever it is closed. Edits show at once and are
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
-use std::{collections::BTreeSet, future::Future};
+use std::{collections::BTreeSet, future::Future, rc::Rc};
 
-use futures::{FutureExt as _, channel::mpsc, future::Shared};
-use gpui::{Context, Task};
+use futures::{
+    FutureExt as _,
+    channel::mpsc,
+    future::{BoxFuture, Shared},
+};
+use gpui::{Context, Task, Window};
 use uuid::Uuid;
 
 use crate::{
@@ -14,6 +18,7 @@ use crate::{
     automation::AutomationEvent,
     domain::{Display, GameProfile},
     error::{AppError, ErrorCategory},
+    programs::Program,
     rules::new_game::{NewGame, new_game_profile},
     settings::AppSettings,
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
@@ -56,6 +61,32 @@ enum Origin {
     Quitting,
 }
 
+pub type ChooseProgram =
+    Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
+
+/// What only the system around the app can do. By default it can do nothing.
+#[derive(Clone)]
+pub struct System {
+    pub set_autostart: fn(bool) -> Result<(), AppError>,
+    /// Lets someone pick a program's file, starting in the folder of this Steam game. `None` where
+    /// the app cannot watch for programs.
+    pub choose_program: Option<ChooseProgram>,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self {
+            set_autostart: |_| {
+                Err(AppError::unsupported(
+                    "autostart_unsupported",
+                    "Stretched X only starts by itself with Windows.",
+                ))
+            },
+            choose_program: None,
+        }
+    }
+}
+
 struct Problem {
     text: String,
     origin: Origin,
@@ -72,8 +103,10 @@ pub struct Model {
     service: AppService,
     runtime: tokio::runtime::Handle,
     commands: mpsc::UnboundedSender<Command>,
-    set_autostart: fn(bool) -> Result<(), AppError>,
+    system: System,
     ready: bool,
+    /// Whether the first look for monitors is over.
+    looked: bool,
     status: Option<AppStatus>,
     profiles: Vec<GameProfile>,
     saved_profiles: Vec<GameProfile>,
@@ -96,15 +129,16 @@ impl Model {
         service: AppService,
         runtime: tokio::runtime::Handle,
         commands: mpsc::UnboundedSender<Command>,
-        set_autostart: fn(bool) -> Result<(), AppError>,
+        system: System,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut model = Self {
             service,
             runtime,
             commands,
-            set_autostart,
+            system,
             ready: false,
+            looked: false,
             status: None,
             profiles: Vec::new(),
             saved_profiles: Vec::new(),
@@ -153,9 +187,9 @@ impl Model {
         });
     }
 
-    /// Whether everything that was saved has been read.
+    /// Whether there is something to show: what was saved, and which monitors there are.
     pub fn ready(&self) -> bool {
-        self.ready
+        self.ready && self.looked
     }
 
     pub fn status(&self) -> Option<&AppStatus> {
@@ -386,7 +420,7 @@ impl Model {
             }
             Unsaved::Settings(settings) => {
                 let settings = settings.clone();
-                let set_autostart = self.set_autostart;
+                let set_autostart = self.system.set_autostart;
                 let before = self.saved_settings.start_with_os;
                 ask(&self.runtime, async move {
                     let wanted = settings.start_with_os;
@@ -620,6 +654,7 @@ impl Model {
         let work = ask(&self.runtime, async move { service.list_displays().await });
         self.then(cx, work, |model, displays, cx| {
             model.looking_for_displays = false;
+            model.looked = true;
             match displays {
                 Ok(displays) => model.displays = displays,
                 // Some Linux desktops do not say which monitors there are.
@@ -632,6 +667,16 @@ impl Model {
                 model.refresh_displays(cx);
             }
         });
+    }
+
+    /// Lets someone pick a program's file, where that is possible.
+    pub fn choose_program(&self) -> Option<ChooseProgram> {
+        self.system.choose_program.clone()
+    }
+
+    /// Tells about something that went wrong elsewhere.
+    pub fn complain(&mut self, error: AppError, cx: &mut Context<Self>) {
+        self.report(error, Origin::Action, cx);
     }
 
     pub fn dismiss_problem(&mut self, cx: &mut Context<Self>) {

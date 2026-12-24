@@ -1,0 +1,726 @@
+//! The page of one game: how it will look, and everything that can be set for it.
+
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, Context, Div, Role, Stateful, Window, canvas, div,
+    prelude::*, px, relative, rgb, text,
+};
+use uuid::Uuid;
+
+use super::{
+    card,
+    controls::{
+        Press, heading, link, outlined, primary, scroll_area, segment, select, strip, switch,
+    },
+    model::Model,
+    programs::programs_field,
+    shell::Shell,
+    theme::{self, EDGE, INK, LINE, SOFT, STRONG},
+};
+use crate::{
+    app::AppStatus,
+    domain::{
+        BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, GameProfile, Resolution,
+        ScalingMode,
+    },
+    rules::{
+        choices::{rate_choices, screen_for, screen_of, size_choices, target_display},
+        shapes::{
+            Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
+            shaped_scaling, with_sizes, with_supported_refresh,
+        },
+    },
+    words::{page_notice, picture, restore_action, size},
+};
+
+const LABELS: gpui::Pixels = px(82.);
+const BEZEL: gpui::Pixels = px(5.);
+/// Room for the monitor's picture, whatever its shape.
+const MONITOR: (f32, f32) = (260., 146.25);
+const CHANGE: Duration = Duration::from_millis(280);
+/// The ones that make a difference to a picture that has another size than the screen.
+const SCALING: [(ScalingMode, &str); 4] = [
+    (ScalingMode::Stretch, "Stretch"),
+    (ScalingMode::Fit, "Fit"),
+    (ScalingMode::Fill, "Fill"),
+    (ScalingMode::Integer, "Integer"),
+];
+
+/// What a game's page shows.
+struct Page {
+    game: GameProfile,
+    can: BackendCapabilities,
+    launch_only: bool,
+    displays: Vec<Display>,
+    screen: Screen,
+    shape: Shape,
+    /// Whether anything can be changed now.
+    usable: bool,
+}
+
+/// Which of the two sizes someone chooses.
+#[derive(Clone, Copy)]
+enum Side {
+    Game,
+    Screen,
+}
+
+impl Shell {
+    fn page_of(&self, model: &Model, game: &GameProfile, status: &AppStatus) -> Page {
+        let launch_only = status.launch_only();
+        let screen = screen_for(game, model.displays(), launch_only);
+        Page {
+            shape: self.shape(game, &screen),
+            game: game.clone(),
+            can: status.capabilities.clone(),
+            launch_only,
+            displays: model.displays().to_vec(),
+            screen,
+            usable: !model.locked(game.id),
+        }
+    }
+
+    fn shape(&self, game: &GameProfile, screen: &Screen) -> Shape {
+        if self.custom {
+            Shape::Custom
+        } else {
+            derive_shape(&game.display_settings, screen)
+        }
+    }
+
+    /// Changes how the chosen game is shown.
+    fn change_settings(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&DisplaySettings, &Screen, &BackendCapabilities) -> DisplaySettings,
+    ) {
+        self.model.update(cx, |model, cx| {
+            let (Some(game), Some(status)) = (model.selected(), model.status()) else {
+                return;
+            };
+            let screen = screen_for(game, model.displays(), status.launch_only());
+            let settings = change(&game.display_settings, &screen, &status.capabilities);
+            model.edit(|game| game.display_settings = settings, cx);
+        });
+    }
+
+    fn choose_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        self.custom = shape == Shape::Custom;
+        cx.notify();
+        if shape != Shape::Custom {
+            self.change_settings(cx, |settings, screen, can| {
+                apply_shape(shape, settings, screen, can)
+            });
+        }
+    }
+
+    fn choose_size(&self, side: Side, chosen: Resolution, cx: &mut Context<Self>) {
+        self.change_settings(cx, |settings, screen, can| {
+            let (game, output) = match side {
+                Side::Game => (chosen, settings.output_resolution),
+                Side::Screen => (settings.game_resolution, chosen),
+            };
+            with_sizes(settings, game, output, &screen.modes, can)
+        });
+    }
+
+    fn choose_display(&self, id: &str, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            let (Some(game), Some(status)) = (model.selected(), model.status()) else {
+                return;
+            };
+            let Some(display) = model.displays().iter().find(|display| display.id == id) else {
+                return;
+            };
+            let launch_only = status.launch_only();
+            let shape = self.shape(game, &screen_for(game, model.displays(), launch_only));
+            let settings = move_to_screen(
+                shape,
+                &game.display_settings,
+                &screen_of(display, launch_only),
+                &status.capabilities,
+            );
+            let id = display.id.clone();
+            model.edit(
+                |game| {
+                    game.target_display_id = id;
+                    game.display_settings = settings;
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn game_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let Some(status) = model.status().filter(|_| model.ready()) else {
+            return div().into_any_element();
+        };
+        let Some(game) = model.selected() else {
+            return no_games(status.launch_only()).into_any_element();
+        };
+        let page = self.page_of(model, game, status);
+        let notice = page_notice(game, status, model.displays(), model.running());
+        let can_try = !model.busy()
+            && restore_action(status).is_none()
+            && target_display(game, model.displays(), page.launch_only).is_some();
+        let saving = model.saving();
+
+        let mut parts = vec![head(&page).into_any_element()];
+        parts.extend(notice.map(|notice| {
+            strip("notice", theme::tone(notice.tone))
+                .role(Role::Note)
+                .aria_label(notice.text.clone())
+                .child(notice.text)
+                .into_any_element()
+        }));
+        parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
+        parts.push(self.fields(&page, window, cx).into_any_element());
+        if !page.launch_only {
+            parts.push(self.automatic(&page, cx).into_any_element());
+        }
+        let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
+            body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(body.flex_1())
+            .children((!page.launch_only).then(|| self.foot(saving, can_try, cx)))
+            .into_any_element()
+    }
+
+    fn fields(
+        &self,
+        page: &Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let settings = &page.game.display_settings;
+        let custom = page.shape == Shape::Custom;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .child(self.shapes(page, window, cx))
+            .children(custom.then(|| self.sizes(page, cx)))
+            .child(self.scaling(page, window, cx))
+            .when(!page.launch_only, |fields| {
+                let shown = settings.scaling_mode == ScalingMode::Stretch
+                    && settings.game_resolution != settings.output_resolution;
+                fields.child(stretch_note(shown))
+            })
+            .child(self.monitor(page, cx))
+    }
+
+    fn shapes(
+        &self,
+        page: &Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut shapes = vec![Shape::Native];
+        if page.can.can_change_shape() {
+            shapes.extend(
+                available_shapes(&page.screen)
+                    .into_iter()
+                    .map(Shape::Aspect),
+            );
+        }
+        shapes.push(Shape::Custom);
+        let shapes = shapes.into_iter().map(|shape| {
+            let chosen = shape == page.shape;
+            segment("shape", shape.label(), chosen, page.usable, window).press(
+                page.usable,
+                cx.listener(move |shell, _, _, cx| shell.choose_shape(shape, cx)),
+            )
+        });
+        group("shapes", "Shape").child(div().flex().flex_wrap().gap(px(4.)).children(shapes))
+    }
+
+    fn sizes(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let settings = &page.game.display_settings;
+        let list = |id, label, prefix, side, now| {
+            let choices = size_choices(now, &page.screen);
+            let chosen = choices.iter().position(|choice| *choice == now);
+            let options = choices.iter().map(|choice| size(*choice).into()).collect();
+            let choose = cx.listener(move |shell, index: &usize, _, cx| {
+                shell.choose_size(side, choices[*index], cx);
+            });
+            select(id, label, options, chosen, px(168.), page.usable, choose).prefix(prefix)
+        };
+        let lists = [
+            list(
+                "game-size",
+                "Game size",
+                "Game",
+                Side::Game,
+                settings.game_resolution,
+            ),
+            list(
+                "screen-size",
+                "Screen size",
+                "Screen",
+                Side::Screen,
+                settings.output_resolution,
+            ),
+        ];
+        group("sizes", "Sizes").child(div().flex().flex_wrap().gap(px(8.)).children(lists))
+    }
+
+    fn scaling(
+        &self,
+        page: &Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let settings = &page.game.display_settings;
+        // At the monitor's own size nothing is scaled. What it would be is shown anyway.
+        let now = if settings.game_resolution == settings.output_resolution {
+            shaped_scaling(settings.scaling_mode, &page.can)
+        } else {
+            settings.scaling_mode
+        };
+        let modes = SCALING
+            .into_iter()
+            .filter(|(mode, _)| page.can.supports_scaling(*mode))
+            .map(|(mode, label)| {
+                segment("scaling", label, mode == now, page.usable, window).press(
+                    page.usable,
+                    cx.listener(move |shell, _, _, cx| {
+                        shell.change_settings(cx, |settings, _, _| DisplaySettings {
+                            scaling_mode: mode,
+                            ..settings.clone()
+                        });
+                    }),
+                )
+            });
+        group("scalings", "Scaling").child(div().flex().flex_wrap().gap(px(4.)).children(modes))
+    }
+
+    fn monitor(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let settings = &page.game.display_settings;
+        let target = target_display(&page.game, &page.displays, page.launch_only);
+        let chosen = page
+            .displays
+            .iter()
+            .position(|display| Some(display) == target);
+        let names = page
+            .displays
+            .iter()
+            .map(|display| display.name.clone().into());
+        let ids: Vec<String> = page
+            .displays
+            .iter()
+            .map(|display| display.id.clone())
+            .collect();
+        let monitors = select(
+            "monitor",
+            "Monitor",
+            names.collect(),
+            chosen,
+            px(190.),
+            page.usable && !page.displays.is_empty(),
+            cx.listener(move |shell, index: &usize, _, cx| shell.choose_display(&ids[*index], cx)),
+        )
+        .ask("Choose a monitor");
+
+        let rates = rate_choices(
+            &page.screen.modes,
+            settings.output_resolution,
+            settings.refresh_rate_millihertz,
+        );
+        let now = settings.refresh_rate_millihertz;
+        let chosen = rates.iter().position(|rate| rate.value == now);
+        let labels = rates.iter().map(|rate| rate.label.clone().into()).collect();
+        let choose = cx.listener(move |shell, index: &usize, _, cx| {
+            let rate = rates[*index].value;
+            shell.change_settings(cx, |settings, screen, _| {
+                let settings = DisplaySettings {
+                    refresh_rate_millihertz: rate,
+                    ..settings.clone()
+                };
+                with_supported_refresh(settings, &screen.modes)
+            });
+        });
+        let rates = select(
+            "rate",
+            "Refresh rate",
+            labels,
+            chosen,
+            px(136.),
+            page.usable,
+            choose,
+        );
+        group("monitors", "Monitor").child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(monitors)
+                .children(page.can.refresh_rate.then_some(rates)),
+        )
+    }
+
+    fn automatic(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let game = &page.game;
+        let rules = &game.automation_rules;
+        let programs: Vec<String> = game
+            .game
+            .executable_matchers
+            .iter()
+            .map(|program| program.executable_name.clone())
+            .collect();
+        let id = game.id;
+        let model = self.model.clone();
+        let on_start = format!("Switch when {} starts", game.game.name);
+        let on_close = "Put my desktop back when it closes";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pt(px(13.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(26.))
+                    .gap_y(px(10.))
+                    .child(
+                        switch("switch-on-start", on_start, rules.apply_on_process_start).press(
+                            page.usable,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.edit(cx, |game| {
+                                    let rules = &mut game.automation_rules;
+                                    rules.apply_on_process_start = !rules.apply_on_process_start;
+                                });
+                            }),
+                        ),
+                    )
+                    .child(
+                        switch(
+                            "restore-on-close",
+                            on_close,
+                            rules.restore_on_final_process_exit,
+                        )
+                        .press(
+                            page.usable,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.edit(cx, |game| {
+                                    let rules = &mut game.automation_rules;
+                                    rules.restore_on_final_process_exit =
+                                        !rules.restore_on_final_process_exit;
+                                });
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                group(
+                    "programs",
+                    if programs.len() > 1 {
+                        "Programs"
+                    } else {
+                        "Program"
+                    },
+                )
+                .items_start()
+                .child(div().flex_1().min_w_0().child(programs_field(
+                    format!("programs-{id}"),
+                    model.clone(),
+                    programs,
+                    game.game.steam_app_id,
+                    page.usable,
+                    move |programs, _, cx| set_programs(&model, id, programs, cx),
+                ))),
+            )
+    }
+
+    fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut GameProfile)) {
+        self.model.update(cx, |model, cx| model.edit(change, cx));
+    }
+
+    fn foot(
+        &self,
+        saving: bool,
+        can_try: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let said = if saving {
+            "Saving…"
+        } else {
+            "All changes saved"
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(20.))
+            .py(px(11.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(SOFT))
+                    .child(text!(said)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(outlined("apply", "Apply now").px(px(13.)).py(px(8.)).press(
+                        can_try,
+                        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::apply)),
+                    ))
+                    .child(
+                        primary("test", "Test for 15 seconds")
+                            .px(px(14.))
+                            .py(px(9.))
+                            .press(
+                                can_try,
+                                cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx: &mut gpui::App) {
+    model.update(cx, |model, cx| {
+        // The answer may be about a game that is no longer the chosen one.
+        if model.selected().is_none_or(|game| game.id != id) {
+            return;
+        }
+        let programs = programs.into_iter();
+        let programs = programs.map(|executable_name| ExecutableMatcher { executable_name });
+        model.edit(
+            |game| game.game.executable_matchers = programs.collect(),
+            cx,
+        );
+    });
+}
+
+fn head(page: &Page) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .gap(px(12.))
+        .child(heading(page.game.game.name.clone()).min_w_0())
+        .child(link("remove-game", "Remove game", SOFT).press(page.usable, |_, _, _| {}))
+}
+
+/// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.
+fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(name)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .w(LABELS)
+                .min_h(px(34.))
+                .flex_none()
+                .text_color(rgb(SOFT))
+                .child(name),
+        )
+}
+
+/// Keeps its place while it is hidden, so that nothing below it moves.
+fn stretch_note(shown: bool) -> impl IntoElement {
+    const NOTE: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
+    const HELP: &str = "Show me how";
+    let note = div()
+        .debug_selector(|| "stretch-help".into())
+        .ml(LABELS + px(12.))
+        .mt(px(-3.))
+        .flex()
+        .flex_wrap()
+        .gap_x(px(4.))
+        .text_size(px(12.))
+        .text_color(rgb(SOFT));
+    if shown {
+        note.child(text!(NOTE))
+            .child(link("show-stretch-help", HELP, INK).press(true, |_, _, _| {}))
+    } else {
+        // Without a name and a role, screen readers pass over it too.
+        note.invisible().child(NOTE).child(HELP)
+    }
+}
+
+/// The monitor with the game's picture on it, and what that means in words.
+fn stage(
+    settings: &DisplaySettings,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let words = picture(settings);
+    let (game, output) = (settings.game_resolution, settings.output_resolution);
+    let shape = output.width as f32 / output.height as f32;
+    let width = MONITOR.0.min(MONITOR.1 * shape);
+    let facts = words.facts.into_iter().enumerate();
+    let facts = facts.map(|(index, fact)| div().child(text!(id = ("fact", index), fact)));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(18.))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(MONITOR.0) + BEZEL * 2. + px(2.))
+                .h(px(MONITOR.1) + BEZEL * 2. + px(2.))
+                .child(
+                    div()
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .rounded(px(4.))
+                        .bg(rgb(0x101111))
+                        .p(BEZEL)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .w(px(width))
+                                .h(px(width / shape))
+                                .bg(rgb(0))
+                                .child(shown_picture(game, words.frame, window, cx)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .line_height(relative(1.28))
+                        .font_weight(STRONG)
+                        .child(text!(words.sentence)),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .text_color(rgb(SOFT))
+                        .children(facts),
+                ),
+        )
+}
+
+type Share = (f32, f32);
+
+/// The test card at the picture's share of the monitor. It moves there from where it was.
+fn shown_picture(
+    game: Resolution,
+    share: Share,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    struct Move {
+        from: Share,
+        to: Share,
+        /// What is on the screen right now.
+        now: Rc<Cell<Share>>,
+        count: usize,
+    }
+    let state = window.use_keyed_state("picture", cx, |_, _| Move {
+        from: share,
+        to: share,
+        now: Rc::new(Cell::new(share)),
+        count: 0,
+    });
+    let (from, now, count) = state.update(cx, |state, _| {
+        if state.to != share {
+            state.from = state.now.get();
+            state.to = share;
+            state.count += 1;
+        }
+        (state.from, state.now.clone(), state.count)
+    });
+    let (width, height) = (game.width as f32, game.height as f32);
+    let card = canvas(
+        |_, _, _| (),
+        move |area, (), window, _| card::paint(area, width, height, window),
+    )
+    .size_full();
+    let picture = div()
+        .debug_selector(|| "picture".into())
+        .flex_none()
+        .child(card);
+    if count == 0 {
+        return picture
+            .w(relative(share.0))
+            .h(relative(share.1))
+            .into_any_element();
+    }
+    let slowing_down = |part: f32| 1. - (1. - part.min(1.)).powi(4);
+    let animation = Animation::new(CHANGE).with_easing(slowing_down);
+    let between = |from: f32, to: f32, part: f32| from + (to - from) * part;
+    picture
+        .with_animation(("picture", count), animation, move |picture, part| {
+            let shown = (
+                between(from.0, share.0, part),
+                between(from.1, share.1, part),
+            );
+            now.set(shown);
+            picture.w(relative(shown.0)).h(relative(shown.1))
+        })
+        .into_any_element()
+}
+
+fn no_games(launch_only: bool) -> impl IntoElement {
+    let invitation = if launch_only {
+        "Add a Steam game to choose its shape and get the launch options for it."
+    } else {
+        "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
+    };
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(330.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_center()
+                .child(heading("No games yet").text_size(px(22.)))
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .mb(px(18.))
+                        .text_color(rgb(SOFT))
+                        .child(text!(invitation)),
+                )
+                .child(
+                    primary("add-first-game", "Add game")
+                        .px(px(14.))
+                        .py(px(9.))
+                        .press(true, |_, _, _| {}),
+                ),
+        )
+}

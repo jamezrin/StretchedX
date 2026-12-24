@@ -1,11 +1,4 @@
-use std::{
-    ffi::c_void,
-    mem::size_of,
-    os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
-    ptr,
-    sync::Arc,
-};
+use std::{ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr, sync::Arc};
 
 use windows::{
     Win32::{
@@ -79,10 +72,11 @@ pub fn running(steam_games: &[SteamGame]) -> Result<Vec<Program>, AppError> {
         .collect())
 }
 
-/// Lets the user pick a program's file. Returns `None` when they change their mind.
+/// Lets the user pick a program's file, starting in the folder of the Steam game with this number.
+/// Returns `None` when they change their mind.
 pub fn choose(
     owner: HWND,
-    start_folder: Option<PathBuf>,
+    steam_app_id: Option<u32>,
 ) -> impl Future<Output = Result<Option<Program>, AppError>> + Send {
     // A window handle is not `Send`, but its value may be used from any thread.
     let owner = owner.0 as usize;
@@ -92,8 +86,13 @@ pub fn choose(
         std::thread::Builder::new()
             .name("program-picker".into())
             .spawn(move || {
-                let chosen = pick_file(HWND(owner as *mut c_void), start_folder.as_deref())
-                    .map(|path| path.map(|path| describe(&path, &installed_steam_games())))
+                let steam_games = installed_steam_games();
+                let start_folder = steam_games
+                    .iter()
+                    .find(|game| Some(game.app_id) == steam_app_id)
+                    .map(|game| game.install_dir.as_path());
+                let chosen = pick_file(HWND(owner as *mut c_void), start_folder)
+                    .map(|path| path.map(|path| describe(&path, &steam_games)))
                     .map_err(|error| {
                         backend_error(PICKER_FAILED, "Could not open the file picker", &error)
                     });
