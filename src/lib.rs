@@ -11,4 +11,5 @@ pub mod programs;
 pub mod rules;
 pub mod settings;
 pub mod storage;
+pub mod system;
 pub mod words;

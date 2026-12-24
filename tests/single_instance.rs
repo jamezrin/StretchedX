@@ -1,0 +1,125 @@
+//! Two copies of the app must never manage the same screen.
+
+use std::{
+    fs::File,
+    path::Path,
+    sync::{Arc, Barrier, mpsc},
+    thread,
+    time::Duration,
+};
+
+use stretchedx_lib::system::single_instance::{Claim, Listener, claim};
+use tempfile::TempDir;
+
+fn first(data: &Path) -> Listener {
+    match claim(data, false, None).unwrap() {
+        Claim::First(listener) => listener,
+        Claim::AlreadyRunning => panic!("nothing else uses this folder"),
+    }
+}
+
+/// A running copy, and what it was asked to do.
+fn running(data: &Path) -> mpsc::Receiver<Option<String>> {
+    let (asked, requests) = mpsc::channel();
+    first(data).listen(move |token| asked.send(token).unwrap());
+    requests
+}
+
+#[test]
+fn only_the_first_claim_wins_even_when_both_start_together() {
+    for _ in 0..50 {
+        let data = TempDir::new().unwrap();
+        let together = Arc::new(Barrier::new(2));
+        let starts = [(); 2].map(|()| {
+            let (together, data) = (Arc::clone(&together), data.path().to_owned());
+            thread::spawn(move || {
+                together.wait();
+                claim(&data, false, None).unwrap()
+            })
+        });
+
+        // Both results are kept until they are counted, as two running programs would.
+        let claims = starts.map(|start| start.join().unwrap());
+
+        let winners = claims.iter().filter(|c| matches!(c, Claim::First(_)));
+        assert_eq!(winners.count(), 1);
+    }
+}
+
+#[test]
+fn a_second_start_asks_the_first_to_show_itself() {
+    let data = TempDir::new().unwrap();
+    let requests = running(data.path());
+
+    for token in [Some("token"), None] {
+        let second = claim(data.path(), true, token).unwrap();
+
+        assert!(matches!(second, Claim::AlreadyRunning));
+        let asked = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(asked.as_deref(), token);
+    }
+}
+
+#[test]
+fn a_start_during_the_others_start_up_is_not_lost() {
+    let data = TempDir::new().unwrap();
+    let listener = first(data.path());
+    let second = {
+        let data = data.path().to_owned();
+        thread::spawn(move || claim(&data, true, Some("early")).unwrap())
+    };
+    thread::sleep(Duration::from_millis(100));
+
+    let (asked, requests) = mpsc::channel();
+    listener.listen(move |token| asked.send(token).unwrap());
+
+    assert!(matches!(second.join().unwrap(), Claim::AlreadyRunning));
+    assert_eq!(requests.recv().unwrap().as_deref(), Some("early"));
+}
+
+#[test]
+fn a_minimised_second_start_stays_silent() {
+    let data = TempDir::new().unwrap();
+    let requests = running(data.path());
+
+    let second = claim(data.path(), false, None).unwrap();
+
+    assert!(matches!(second, Claim::AlreadyRunning));
+    assert_eq!(
+        requests.recv_timeout(Duration::from_millis(200)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+}
+
+#[test]
+fn copies_with_different_data_folders_do_not_meet() {
+    let (one, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+
+    let _one = first(one.path());
+    let _other = first(other.path());
+}
+
+#[test]
+fn a_start_while_the_other_copy_is_ending_takes_over() {
+    let data = TempDir::new().unwrap();
+    let ending = File::create(data.path().join("running.lock")).unwrap();
+    ending.lock().unwrap();
+    let second = {
+        let data = data.path().to_owned();
+        thread::spawn(move || claim(&data, true, None).unwrap())
+    };
+    thread::sleep(Duration::from_millis(100));
+
+    drop(ending);
+
+    assert!(matches!(second.join().unwrap(), Claim::First(_)));
+}
+
+#[test]
+fn the_app_can_start_again_after_it_ended() {
+    let data = TempDir::new().unwrap();
+
+    drop(first(data.path()));
+
+    drop(first(data.path()));
+}
