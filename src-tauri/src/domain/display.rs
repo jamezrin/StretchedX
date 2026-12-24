@@ -187,6 +187,11 @@ impl BackendCapabilities {
             ScalingMode::Native => self.scaling_native,
         }
     }
+
+    /// Whether a game can get another shape than the monitor's.
+    pub const fn can_change_shape(&self) -> bool {
+        self.game_resolution && self.output_resolution && (self.scaling_stretch || self.scaling_fit)
+    }
 }
 
 #[cfg(test)]

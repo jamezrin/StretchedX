@@ -1,0 +1,145 @@
+//! What the lists on a game's page offer.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    domain::{Display, DisplayMode, GameProfile, Resolution},
+    rules::shapes::{Screen, available_shapes, shape_resolution},
+};
+
+/// Offered when the monitor could not be detected.
+const COMMON_SIZES: [(u32, u32); 13] = [
+    (1280, 720),
+    (1280, 800),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1080),
+    (2560, 1440),
+    (2560, 1600),
+    (3440, 1440),
+    (3840, 1600),
+    (3840, 2160),
+    (5120, 1440),
+];
+const COMMON_HERTZ: [u32; 8] = [60, 75, 120, 144, 165, 180, 240, 360];
+/// Drivers report 239.97 Hz for what is sold as 240 Hz.
+const WHOLE_RATE_TOLERANCE_MILLIHERTZ: u32 = 50;
+
+pub fn default_display(displays: &[Display]) -> Option<&Display> {
+    displays
+        .iter()
+        .find(|display| display.primary)
+        .or_else(|| displays.first())
+}
+
+/// The monitor a profile is for, or `None` when it is not connected. A launch profile that names
+/// none follows the main one.
+pub fn target_display<'a>(
+    profile: &GameProfile,
+    displays: &'a [Display],
+    launch_only: bool,
+) -> Option<&'a Display> {
+    if launch_only && profile.target_display_id.is_empty() {
+        return default_display(displays);
+    }
+    displays
+        .iter()
+        .find(|display| display.id == profile.target_display_id)
+}
+
+pub fn screen_for(profile: &GameProfile, displays: &[Display], launch_only: bool) -> Screen {
+    let display = target_display(profile, displays, launch_only);
+    Screen {
+        native: display.map_or(profile.display_settings.output_resolution, |display| {
+            display.native_resolution
+        }),
+        modes: display.map_or_else(Vec::new, |display| display.available_modes.clone()),
+        any_game_size: launch_only,
+    }
+}
+
+/// Sizes to choose from, smallest first, always with the current one.
+pub fn size_choices(current: Resolution, screen: &Screen) -> Vec<Resolution> {
+    let mut sizes = vec![current];
+    if screen.modes.is_empty() {
+        sizes.extend(COMMON_SIZES.map(|(width, height)| Resolution { width, height }));
+    } else {
+        sizes.extend(screen.modes.iter().map(|mode| mode.resolution));
+    }
+    sizes.extend(
+        available_shapes(screen)
+            .into_iter()
+            .filter_map(|shape| shape_resolution(shape, screen)),
+    );
+    sizes.sort_by_key(|size| (size.width, size.height));
+    sizes.dedup();
+    sizes
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateChoice {
+    pub label: String,
+    /// `None` leaves the rate to the system.
+    pub value: Option<u32>,
+}
+
+/// Refresh rates to choose from at one screen size, always with the current one.
+///
+/// Monitors list both 59.94 and 60, or 143.981 and 144. Only the rounder of such a pair is offered.
+pub fn rate_choices(
+    modes: &[DisplayMode],
+    output: Resolution,
+    current: Option<u32>,
+) -> Vec<RateChoice> {
+    let offered: Vec<u32> = if modes.is_empty() {
+        COMMON_HERTZ.map(|hertz| hertz * 1000).to_vec()
+    } else {
+        modes
+            .iter()
+            .filter(|mode| mode.resolution == output)
+            .map(|mode| mode.refresh_rate_millihertz)
+            .collect()
+    };
+    let mut roundest = BTreeMap::<u32, u32>::new();
+    for rate in offered {
+        let kept = roundest.entry(whole_hertz(rate)).or_insert(rate);
+        if off_by(rate) < off_by(*kept) {
+            *kept = rate;
+        }
+    }
+    let mut rates: Vec<u32> = roundest.into_values().chain(current).collect();
+    rates.sort_unstable();
+    rates.dedup();
+
+    let label = |rate: u32| {
+        let has_rounder_twin = rates
+            .iter()
+            .any(|other| whole_hertz(*other) == whole_hertz(rate) && off_by(*other) < off_by(rate));
+        if off_by(rate) <= WHOLE_RATE_TOLERANCE_MILLIHERTZ && !has_rounder_twin {
+            format!("{} Hz", whole_hertz(rate))
+        } else {
+            format!("{:.2} Hz", f64::from(rate) / 1000.)
+        }
+    };
+    rates
+        .iter()
+        .map(|rate| RateChoice {
+            label: label(*rate),
+            value: Some(*rate),
+        })
+        .chain([RateChoice {
+            label: "System default".into(),
+            value: None,
+        }])
+        .collect()
+}
+
+fn whole_hertz(millihertz: u32) -> u32 {
+    millihertz.saturating_add(500) / 1000
+}
+
+fn off_by(millihertz: u32) -> u32 {
+    millihertz.abs_diff(whole_hertz(millihertz).saturating_mul(1000))
+}

@@ -9,6 +9,7 @@ pub mod notice;
 pub mod observability;
 pub mod process;
 pub mod programs;
+pub mod rules;
 pub mod settings;
 pub mod storage;
 pub mod tray;

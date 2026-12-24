@@ -141,6 +141,13 @@ pub struct AppStatus {
     pub shutting_down: bool,
 }
 
+impl AppStatus {
+    /// Whether games only get launch options, because the screen itself is never switched.
+    pub fn launch_only(&self) -> bool {
+        self.capabilities.launch_wrapping && !self.capabilities.physical_switching
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestCountdownPayload {

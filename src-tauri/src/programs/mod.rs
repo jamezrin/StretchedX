@@ -87,6 +87,24 @@ pub fn program_name(path: &str, description: Option<&str>, product: Option<&str>
         .to_owned()
 }
 
+/// Windows ignores case in file names, and two games never differ only by it.
+pub fn same_program(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+/// Turns what a user typed or pasted into the file name Stretched X watches for.
+pub fn typed_program_name(typed: &str, windows: bool) -> Option<String> {
+    let typed = typed.replace('"', "");
+    let name = file_name(&typed).trim();
+    if name.is_empty() {
+        None
+    } else if windows && !name.to_lowercase().ends_with(".exe") {
+        Some(format!("{name}.exe"))
+    } else {
+        Some(name.to_owned())
+    }
+}
+
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
