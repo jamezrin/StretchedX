@@ -56,7 +56,7 @@ pub fn restore_action(status: &AppStatus) -> Option<RestoreAction> {
     }
 }
 
-fn desktop_not_restored(status: &AppStatus) -> bool {
+pub fn desktop_not_restored(status: &AppStatus) -> bool {
     status.restore_failed
         || matches!(
             status.recovery,

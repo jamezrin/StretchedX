@@ -1,15 +1,22 @@
 //! A display that only remembers what it was asked to do, and what tests need around it.
 #![allow(dead_code, reason = "each test file uses a part of this")]
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use chrono::Utc;
+use futures::{StreamExt as _, channel::mpsc};
+use gpui::{AppContext as _, Entity, TestAppContext};
 use serde_json::json;
 use stretchedx_lib::{
+    app::{AppPaths, AppService, BackendDescriptor},
     backend::DisplayBackend,
     domain::{
         AutomationRules, BackendCapabilities, Display, DisplayMode, DisplaySettings,
@@ -17,24 +24,34 @@ use stretchedx_lib::{
         ScalingMode,
     },
     error::AppError,
+    process::{ProcessInfo, ProcessSnapshot, ProcessSource},
+    storage::{AppConfigV1, ProfileStore},
+    ui::model::{Command, CommandSink, Model},
 };
+use tempfile::TempDir;
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
 pub struct FakeBackend {
     pub calls: Arc<Mutex<Vec<String>>>,
+    pub applied: Arc<Mutex<Vec<DisplaySettings>>>,
     pub fail_apply: Arc<AtomicBool>,
     pub fail_restore: Arc<AtomicBool>,
     pub capabilities: Option<BackendCapabilities>,
-    pub displays: Option<Arc<Mutex<Vec<Display>>>>,
+    /// The monitors that are connected, or none to get a plain one.
+    pub displays: Arc<Mutex<Option<Vec<Display>>>>,
+    pub looks: Arc<AtomicUsize>,
 }
 
 impl FakeBackend {
     pub fn with_displays(displays: Vec<Display>) -> Self {
-        Self {
-            displays: Some(Arc::new(Mutex::new(displays))),
-            ..Self::default()
-        }
+        let backend = Self::default();
+        backend.connect(displays);
+        backend
+    }
+
+    pub fn connect(&self, displays: Vec<Display>) {
+        *self.displays.lock().unwrap() = Some(displays);
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -64,8 +81,10 @@ impl DisplayBackend for FakeBackend {
     }
 
     async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
-        if let Some(displays) = &self.displays {
-            return Ok(displays.lock().unwrap().clone());
+        let connected = self.displays.lock().unwrap().clone();
+        self.looks.fetch_add(1, Ordering::AcqRel);
+        if let Some(displays) = connected {
+            return Ok(displays);
         }
         Ok(vec![Display {
             id: "display-1".into(),
@@ -94,6 +113,10 @@ impl DisplayBackend for FakeBackend {
                 None,
             ));
         }
+        self.applied
+            .lock()
+            .unwrap()
+            .push(profile.display_settings.clone());
         Ok(())
     }
 
@@ -110,6 +133,43 @@ impl DisplayBackend for FakeBackend {
             ));
         }
         Ok(())
+    }
+}
+
+/// A busy machine: unrelated processes start and stop on every single poll.
+#[derive(Default)]
+pub struct BusySource {
+    pub running: Mutex<BTreeSet<&'static str>>,
+    pub polls: AtomicUsize,
+    pub failing: AtomicBool,
+}
+
+impl BusySource {
+    pub fn start(&self, executable: &'static str) {
+        self.running.lock().unwrap().insert(executable);
+    }
+
+    pub fn stop(&self, executable: &'static str) {
+        self.running.lock().unwrap().remove(executable);
+    }
+}
+
+#[async_trait]
+impl ProcessSource for BusySource {
+    async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
+        let poll = self.polls.fetch_add(1, Ordering::AcqRel) as u32;
+        if self.failing.load(Ordering::Acquire) {
+            return Err(AppError::backend(
+                "process_list_failed",
+                "The fake process list failed.",
+                None,
+            ));
+        }
+        let mut processes = vec![ProcessInfo::new(10_000 + poll, "unrelated.exe")];
+        for (index, executable) in self.running.lock().unwrap().iter().enumerate() {
+            processes.push(ProcessInfo::new(index as u32 + 1, *executable));
+        }
+        Ok(ProcessSnapshot::new(processes))
     }
 }
 
@@ -149,5 +209,147 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             restore_on_final_process_exit: true,
         },
         enabled: true,
+    }
+}
+
+pub fn size(width: u32, height: u32) -> Resolution {
+    Resolution::new(width, height).unwrap()
+}
+
+/// A monitor that runs all of `sizes` at 144 Hz. The first one is its own.
+pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
+    let modes: Vec<DisplayMode> = sizes
+        .iter()
+        .map(|(width, height)| DisplayMode::new(size(*width, *height), 144_000).unwrap())
+        .collect();
+    Display {
+        id: id.into(),
+        name: name.into(),
+        native_resolution: modes[0].resolution,
+        current_mode: modes[0],
+        available_modes: modes,
+        primary: id == "display-1",
+    }
+}
+
+/// The app without its window: the real service on a pretend display, in a folder of its own.
+pub struct TestApp {
+    pub model: Entity<Model>,
+    pub service: AppService,
+    /// What the model asked the window for.
+    pub commands: mpsc::UnboundedReceiver<Command>,
+    pub programs: Arc<BusySource>,
+    pub folder: TempDir,
+    pub runtime: tokio::runtime::Runtime,
+}
+
+pub fn app(backend: FakeBackend, profiles: Vec<GameProfile>, cx: &mut TestAppContext) -> TestApp {
+    app_in(TempDir::new().unwrap(), backend, profiles, |_| Ok(()), cx)
+}
+
+pub fn app_in(
+    folder: TempDir,
+    backend: FakeBackend,
+    profiles: Vec<GameProfile>,
+    set_autostart: fn(bool) -> Result<(), AppError>,
+    cx: &mut TestAppContext,
+) -> TestApp {
+    cx.executor().allow_parking();
+    let paths = AppPaths::in_directory(folder.path());
+    ProfileStore::new(paths.profiles_path())
+        .save(&AppConfigV1 {
+            profiles,
+            ..AppConfigV1::default()
+        })
+        .unwrap();
+    if !paths.settings_path().exists() {
+        // As fast as it goes, so tests that wait for a game are quick.
+        std::fs::write(paths.settings_path(), r#"{"watcherPollIntervalMs": 100}"#).unwrap();
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (sender, mut receiver) = mpsc::unbounded();
+    let service = runtime
+        .block_on(AppService::new(
+            paths,
+            Arc::new(backend),
+            BackendDescriptor::test("Fake display backend"),
+            Arc::new(CommandSink(sender.clone())),
+        ))
+        .unwrap();
+    let model = cx.new(|cx| {
+        Model::new(
+            service.clone(),
+            runtime.handle().clone(),
+            sender,
+            set_autostart,
+            cx,
+        )
+    });
+
+    // The window's loop, without a window.
+    let (asked, commands) = mpsc::unbounded();
+    let for_events = model.downgrade();
+    cx.spawn(async move |mut cx| {
+        while let Some(command) = receiver.next().await {
+            if let Command::Event(event) = command {
+                let handled = for_events.update(&mut cx, |model, cx| model.handle(event, cx));
+                if handled.is_err() {
+                    break;
+                }
+            } else if asked.unbounded_send(command).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+
+    TestApp {
+        model,
+        service,
+        commands,
+        programs: Arc::default(),
+        folder,
+        runtime,
+    }
+}
+
+impl TestApp {
+    /// Waits for real work on the other threads.
+    pub async fn until(&self, cx: &mut TestAppContext, what: impl Fn(&Model) -> bool) {
+        for _ in 0..5000 {
+            if self.model.read_with(cx, |model, _| what(model)) {
+                return;
+            }
+            let pause = self
+                .runtime
+                .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
+            pause.await.unwrap();
+        }
+        panic!("waited 5 seconds in vain");
+    }
+
+    pub async fn ready(&self, cx: &mut TestAppContext) {
+        self.until(cx, |model| model.ready() && !model.displays().is_empty())
+            .await;
+    }
+
+    /// Starts watching for games. `programs` are the ones that run.
+    pub fn watch(&self) {
+        self.runtime
+            .block_on(self.service.start_automation(self.programs.clone()))
+            .unwrap();
+    }
+
+    pub fn on_disk(&self) -> Vec<GameProfile> {
+        let paths = AppPaths::in_directory(self.folder.path());
+        ProfileStore::new(paths.profiles_path())
+            .load()
+            .unwrap()
+            .profiles
     }
 }

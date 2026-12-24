@@ -920,6 +920,12 @@ impl AppService {
         let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
         let saved = match journal.load() {
             Ok(saved) => saved,
+            // Nothing can be put back, now or later. The file stays, so the next start says so again.
+            Err(error)
+                if reason == RestoreReason::Shutdown && RecoveryJournal::is_unreadable(&error) =>
+            {
+                return Ok(());
+            }
             Err(error) => {
                 self.set_recovery_failure(error.clone()).await;
                 self.emit_status().await;

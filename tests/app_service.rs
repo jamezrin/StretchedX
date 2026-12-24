@@ -5,7 +5,7 @@ use std::{
     fs,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -29,7 +29,7 @@ use tempfile::TempDir;
 use tokio::{sync::Notify, task::yield_now};
 use uuid::Uuid;
 
-use support::{FakeBackend, profile, snapshot};
+use support::{BusySource, FakeBackend, profile, snapshot};
 
 #[derive(Default)]
 struct RecordingEvents(Mutex<Vec<AppEvent>>);
@@ -57,43 +57,6 @@ impl ProcessSource for CountingSource {
     async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
         self.0.fetch_add(1, Ordering::AcqRel);
         Ok(ProcessSnapshot::empty())
-    }
-}
-
-/// A busy machine: unrelated processes start and stop on every single poll.
-#[derive(Default)]
-struct BusySource {
-    running: Mutex<BTreeSet<&'static str>>,
-    polls: AtomicUsize,
-    failing: AtomicBool,
-}
-
-impl BusySource {
-    fn start(&self, executable: &'static str) {
-        self.running.lock().unwrap().insert(executable);
-    }
-
-    fn stop(&self, executable: &'static str) {
-        self.running.lock().unwrap().remove(executable);
-    }
-}
-
-#[async_trait]
-impl ProcessSource for BusySource {
-    async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
-        let poll = self.polls.fetch_add(1, Ordering::AcqRel) as u32;
-        if self.failing.load(Ordering::Acquire) {
-            return Err(AppError::backend(
-                "process_list_failed",
-                "The fake process list failed.",
-                None,
-            ));
-        }
-        let mut processes = vec![ProcessInfo::new(10_000 + poll, "unrelated.exe")];
-        for (index, executable) in self.running.lock().unwrap().iter().enumerate() {
-            processes.push(ProcessInfo::new(index as u32 + 1, *executable));
-        }
-        Ok(ProcessSnapshot::new(processes))
     }
 }
 
@@ -1303,4 +1266,16 @@ async fn a_readable_saved_desktop_is_never_forgotten() {
 
     assert_eq!(error.code(), "nothing_to_forget");
     assert!(journal.load().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn an_unreadable_recovery_file_does_not_keep_the_app_from_quitting() {
+    let temp = TempDir::new().unwrap();
+    std::fs::write(temp.path().join("recovery.json"), "{ damaged").unwrap();
+    let service = service(&temp, FakeBackend::default(), Arc::default()).await;
+
+    service.shutdown().await.unwrap();
+
+    assert!(service.shutdown_complete());
+    assert!(temp.path().join("recovery.json").exists());
 }
