@@ -123,3 +123,47 @@ fn the_app_can_start_again_after_it_ended() {
 
     drop(first(data.path()));
 }
+
+/// What another program on this computer can do to the way in for second starts.
+#[cfg(unix)]
+mod disturbed {
+    use std::{io::Write, os::unix::net::UnixStream};
+
+    use super::*;
+
+    #[test]
+    fn a_silent_or_endless_connection_does_not_keep_others_out() {
+        let data = TempDir::new().unwrap();
+        let requests = running(data.path());
+        let socket = data.path().join("running.sock");
+
+        let _silent = UnixStream::connect(&socket).unwrap();
+        let mut endless = UnixStream::connect(&socket).unwrap();
+        // Stops with an error once the app hangs up.
+        while endless.write_all(&[b'a'; 1024]).is_ok() {}
+        claim(data.path(), true, Some("token")).unwrap();
+
+        assert_eq!(requests.recv().unwrap().as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn the_app_starts_even_when_it_cannot_be_reached() {
+        let data = TempDir::new().unwrap();
+        std::fs::create_dir(data.path().join("running.sock")).unwrap();
+
+        let _first = first(data.path());
+    }
+
+    #[test]
+    fn a_socket_left_by_a_crash_is_replaced() {
+        let data = TempDir::new().unwrap();
+        let socket = data.path().join("running.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+
+        let requests = running(data.path());
+        claim(data.path(), true, None).unwrap();
+
+        assert_eq!(requests.recv().unwrap(), None);
+    }
+}

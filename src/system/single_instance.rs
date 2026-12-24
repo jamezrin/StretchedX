@@ -6,16 +6,18 @@ use std::{
     fs::{self, File, TryLockError},
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Name, Stream, prelude::*};
+use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 
 /// How long to wait for a running copy that is still starting or ending.
 const PATIENCE: Duration = Duration::from_secs(5);
 const DONE: u8 = b'\n';
+/// Far more than an activation token needs.
+const LONGEST_REQUEST: u64 = 4096;
 
 pub enum Claim {
     First(Listener),
@@ -26,7 +28,8 @@ pub enum Claim {
 pub struct Listener {
     /// The system lets go of this lock when the app ends, however it ends.
     _lock: File,
-    requests: interprocess::local_socket::Listener,
+    /// `None` when second starts cannot reach this one. Everything else still works then.
+    requests: Option<interprocess::local_socket::Listener>,
 }
 
 /// Claims the data folder, or finds that another copy has it. That copy is asked to show its window
@@ -34,13 +37,19 @@ pub struct Listener {
 pub fn claim(data_directory: &Path, show: bool, token: Option<&str>) -> io::Result<Claim> {
     fs::create_dir_all(data_directory)?;
     let lock = File::create(data_directory.join("running.lock"))?;
-    let name = format!("stretchedx-{:016x}", fnv1a(data_directory));
-    let name = name.to_ns_name::<GenericNamespaced>()?.into_owned();
+    let name = meeting_place(data_directory)?;
     let give_up = Instant::now() + PATIENCE;
     loop {
         match lock.try_lock() {
             Ok(()) => {
-                let requests = ListenerOptions::new().name(name).create_sync()?;
+                // Only a copy that crashed can have left this, because the lock is ours.
+                #[cfg(unix)]
+                let _ = fs::remove_file(data_directory.join(SOCKET));
+                let requests = ListenerOptions::new()
+                    .name(name)
+                    .create_sync()
+                    .inspect_err(|error| tracing::warn!(%error, "second starts cannot be heard"))
+                    .ok();
                 return Ok(Claim::First(Listener {
                     _lock: lock,
                     requests,
@@ -59,6 +68,36 @@ pub fn claim(data_directory: &Path, show: bool, token: Option<&str>) -> io::Resu
             Err(error) => return Err(error),
         }
     }
+}
+
+#[cfg(unix)]
+const SOCKET: &str = "running.sock";
+
+/// A file in the data folder, where no other user can listen or connect.
+#[cfg(unix)]
+fn meeting_place(data_directory: &Path) -> io::Result<Name<'static>> {
+    use interprocess::local_socket::GenericFilePath;
+    data_directory
+        .join(SOCKET)
+        .to_fs_name::<GenericFilePath>()
+        .map(Name::into_owned)
+}
+
+/// Every program can list pipes, so the folder's path, with the user's name in it, stays out of the
+/// name. By default only this user and administrators can write to a pipe.
+#[cfg(windows)]
+fn meeting_place(data_directory: &Path) -> io::Result<Name<'static>> {
+    use interprocess::local_socket::GenericNamespaced;
+    let hash = data_directory
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("stretchedx-{hash:016x}")
+        .to_ns_name::<GenericNamespaced>()
+        .map(Name::into_owned)
 }
 
 fn ask_to_show(name: Name<'static>, token: String) -> io::Result<()> {
@@ -92,35 +131,39 @@ fn let_running_copy_come_forward() {
 
 impl Listener {
     /// Calls `on_show` whenever another copy was started, for as long as the app runs.
-    pub fn listen(self, on_show: impl Fn(Option<String>) + Send + 'static) {
+    pub fn listen(self, on_show: impl Fn(Option<String>) + Send + Sync + 'static) {
+        let on_show = Arc::new(on_show);
         thread::spawn(move || {
             // All of it moves in here, or the lock would be dropped when this function returns.
             let listener = self;
-            for stream in listener.requests.incoming() {
-                let mut token = String::new();
-                let heard = stream.and_then(|stream| {
-                    let mut stream = BufReader::new(stream);
-                    stream.read_line(&mut token)?;
-                    stream.get_mut().write_all(&[DONE])
+            for stream in listener
+                .requests
+                .iter()
+                .flat_map(|requests| requests.incoming())
+            {
+                let on_show = Arc::clone(&on_show);
+                // One that never says anything must not keep the next one waiting.
+                thread::spawn(move || match stream.and_then(hear_out) {
+                    Ok(token) => on_show((!token.is_empty()).then_some(token)),
+                    Err(error) => tracing::warn!(%error, "could not hear out a second start"),
                 });
-                if let Err(error) = heard {
-                    tracing::warn!(%error, "could not hear out a second start");
-                }
-                if token.ends_with('\n') {
-                    let token = token.trim_end();
-                    on_show((!token.is_empty()).then(|| token.to_owned()));
-                }
+            }
+            // Without a way in there is nothing to do, but the lock still has to be held.
+            loop {
+                thread::park();
             }
         });
     }
 }
 
-/// Keeps the folder's path, with the user's name in it, out of a name every program can list.
-fn fnv1a(path: &Path) -> u64 {
-    path.as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-        })
+fn hear_out(mut stream: Stream) -> io::Result<String> {
+    // Not possible for pipes on Windows, where a silent caller only costs a waiting thread.
+    let _ = stream.set_recv_timeout(Some(PATIENCE));
+    let mut request = String::new();
+    BufReader::new((&mut stream).take(LONGEST_REQUEST)).read_line(&mut request)?;
+    let Some(token) = request.strip_suffix('\n') else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    stream.write_all(&[DONE])?;
+    Ok(token.to_owned())
 }
