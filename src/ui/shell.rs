@@ -1,37 +1,28 @@
 //! The view: the title bar, and which page and which dialog is open below it.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, KeyBinding, MouseButton, Render, Role, Window, actions, div,
-    prelude::*, px, relative, rgb,
+    App, Context, Entity, FocusHandle, KeyBinding, Render, Role, Window, actions, div, prelude::*,
+    px, relative, rgb,
 };
 
 use super::{
-    controls::{Press, button, cross, heading, menu_list, move_focus, strip},
+    controls::{
+        Dismiss, LIST, NextControl, NextItem, Press, PreviousControl, PreviousItem, backdrop,
+        button, cross, heading, menu_list, strip,
+    },
     model::{Command, Model},
+    text_field,
     theme::{self, BAD, FONT, INK, LINE, PANEL, RAIL, SOFT},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
 use crate::words::{RestoreAction, restore_action};
 
-actions!(
-    stretchedx,
-    [
-        Quit,
-        OpenSettings,
-        Dismiss,
-        NextControl,
-        PreviousControl,
-        NextItem,
-        PreviousItem
-    ]
-);
-
-/// Where the arrow keys move.
-const LIST: &str = "List";
+actions!(stretchedx, [Quit, OpenSettings]);
 
 /// What every window needs, once.
 pub fn prepare(cx: &mut App) {
     theme::add_fonts(cx);
+    text_field::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
@@ -132,7 +123,6 @@ impl Shell {
         };
         let rule = || div().h(px(1.)).my(px(5.)).bg(rgb(LINE));
         menu_list("menu", "Stretched X", &self.list, px(232.))
-            .key_context(LIST)
             .absolute()
             .top(px(38.))
             .left(px(8.))
@@ -229,12 +219,6 @@ impl Render for Shell {
                 shell.open(Page::Settings, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Dismiss, window, cx| shell.close_menu(window, cx)))
-            .on_action(cx.listener(|shell, _: &NextItem, window, cx| {
-                move_focus(&shell.list, true, window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &PreviousItem, window, cx| {
-                move_focus(&shell.list, false, window, cx);
-            }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
             .child(self.watch_drag(cx))
@@ -249,13 +233,10 @@ impl Render for Shell {
             )
             .children(self.problem(cx))
             .when(self.menu_open, |app| {
-                // Any press beside the menu only closes it.
-                app.child(div().absolute().size_full().occlude().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|shell, _, window, cx| {
-                        shell.close_menu(window, cx);
-                    }),
-                ))
+                let shell = cx.entity();
+                app.child(backdrop(move |window, cx| {
+                    shell.update(cx, |shell, cx| shell.close_menu(window, cx));
+                }))
                 .child(self.menu(cx))
             });
         title_bar::framed(app, window)

@@ -2,7 +2,10 @@
 
 use std::{cell::RefCell, collections::BTreeMap, ops::Deref, rc::Rc};
 
-use gpui::{Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, VisualTestContext};
+use gpui::{
+    AnyWindowHandle, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels,
+    VisualTestContext,
+};
 use stretchedx_lib::ui::windows::{AddTray, StatusIcon, Windows};
 
 use super::*;
@@ -77,9 +80,7 @@ impl Screen {
     pub fn window(&self, cx: &mut TestAppContext) -> View {
         cx.run_until_parked();
         let window = cx.windows().pop().expect("there is no window");
-        let mut cx = VisualTestContext::from_window(window, cx);
-        cx.simulate_accessibility_activation();
-        View { cx }
+        View::new(window, cx)
     }
 
     /// Waits until the window looks a certain way, and returns it.
@@ -105,12 +106,20 @@ pub struct View {
 pub struct Node {
     pub id: String,
     pub role: String,
+    /// What it is called, or what it says if it has no name.
     pub text: String,
+    pub value: String,
     pub focused: bool,
     pub pressable: bool,
 }
 
 impl View {
+    pub fn new(window: AnyWindowHandle, cx: &TestAppContext) -> Self {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_accessibility_activation();
+        Self { cx }
+    }
+
     pub fn nodes(&mut self) -> Vec<Node> {
         self.cx.run_until_parked();
         let tree = self
@@ -136,6 +145,7 @@ impl View {
                         label if label.is_empty() => text(&aria["value"]),
                         label => label,
                     },
+                    value: text(&aria["value"]),
                     focused: name == focus,
                     pressable: aria["on_action"]
                         .as_array()

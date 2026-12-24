@@ -5199,6 +5199,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "tray-icon",
+ "unicode-segmentation",
  "uuid",
  "windows 0.61.3",
  "winreg 0.55.0",

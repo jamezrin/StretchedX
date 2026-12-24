@@ -10,6 +10,7 @@ pub const RAIL: u32 = 0x1f2122;
 pub const PANEL: u32 = 0x292c2d;
 pub const RAISE: u32 = 0x373b3c;
 pub const LINE: u32 = 0x4a4f50;
+pub const EDGE: u32 = 0x7d8584;
 pub const INK: u32 = 0xf3f4f0;
 pub const SOFT: u32 = 0xb4bbb9;
 pub const SIGNAL: u32 = 0xf0c93a;
