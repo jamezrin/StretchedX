@@ -181,13 +181,6 @@ export function App({ api = getStretchedXApi() }: AppProps) {
       throw normalized;
     }
   };
-  const setAutomationPaused = async (paused: boolean) => {
-    try {
-      await api.setAutomationPaused(paused);
-    } catch (error) {
-      toast.error(normalizeAppError(error).message);
-    }
-  };
   const saveProfile = async (profile: GameProfile) => {
     await api.saveProfile(profile);
     const copy = structuredClone(profile);
@@ -284,7 +277,7 @@ export function App({ api = getStretchedXApi() }: AppProps) {
         onRestore={restoreDesktop} canRestore={canRestore}
       >
         <div className="main-scroll">
-          <StatusBanner status={status} criticalError={criticalError} onRestore={restoreDesktop} onPausedChange={setAutomationPaused} canRestore={canRestore} />
+          <StatusBanner status={status} criticalError={criticalError} onRestore={restoreDesktop} canRestore={canRestore} />
           {displaysUndetected && status?.capabilities.launchWrapping ? <Alert><Info aria-hidden="true" /><AlertTitle>Monitor not detected</AlertTitle><AlertDescription>Choose your monitor&apos;s resolution and refresh rate in each profile.</AlertDescription></Alert> : null}
           {loadError ? (
             <Alert variant="destructive" className="load-error">

@@ -233,7 +233,7 @@ describe("adding a game", () => {
     expect(screen.queryByText(warning)).not.toBeInTheDocument();
   });
 
-  it("does not warn about a change that paused automation will not make", async () => {
+  it("does not warn about a change that waiting automation will not make", async () => {
     const api = freshApi();
     api.status.automationPaused = true;
     const { dialog, user } = await openAddGame(api);

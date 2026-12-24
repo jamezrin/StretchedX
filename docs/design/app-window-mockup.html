@@ -19,10 +19,9 @@
 .stat span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .live .stat,.fail .stat{color:var(--ink);font-weight:600}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--soft);flex:none}
-.live .dot{background:var(--ok)}.fail .dot{background:var(--bad)}.paused .dot{background:none;border:1.5px solid var(--edge)}
+.live .dot{background:var(--ok)}.fail .dot{background:var(--bad)}
 .tb{flex:none;border:0;border-radius:5px;height:28px;display:flex;align-items:center;justify-content:center;gap:7px}
-.win .rest{background:var(--sig);color:var(--sigink);font-weight:650;padding:0 11px}
-.pause{width:86px;margin:0 6px;background:none}.pause:hover:enabled{background:var(--raise)}.pause svg{width:9px;height:10px}
+.win .rest{background:var(--sig);color:var(--sigink);font-weight:650;padding:0 11px;margin:0 6px}
 .wc{display:flex;align-self:stretch}
 .wc button{width:46px;background:none;border:0;display:grid;place-items:center;outline-offset:-3px!important}.wc svg{width:10px;height:10px}
 .wc button:hover{background:var(--raise)}.wc .x:hover{background:#c42b1c}
@@ -85,13 +84,13 @@
 .form{padding:0 18px 16px;display:grid;gap:15px;overflow:auto}.form label.l,.form .l{display:block;color:var(--soft);margin-bottom:6px}
 .dlg .foot{padding:12px 18px}
 [hidden]{display:none!important}
-@media(max-width:640px){.win{grid-template:40px 40px auto auto/minmax(0,1fr);height:auto}.tr{background:var(--rail)}.stat{padding-left:16px}.stage{grid-template-columns:1fr}.rail>.link{margin-top:4px}.wc{display:none}.pause{margin:0}.veil{inset:80px 0 0;place-items:start center}.win .rest{padding:0 8px}.f{grid-template-columns:62px minmax(0,1fr)}}
+@media(max-width:640px){.win{grid-template:40px 40px auto auto/minmax(0,1fr);height:auto}.tr{background:var(--rail)}.stat{padding-left:16px}.stage{grid-template-columns:1fr}.rail>.link{margin-top:4px}.wc{display:none}.veil{inset:80px 0 0;place-items:start center}.win .rest{padding:0 8px}.f{grid-template-columns:62px minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.frame,.sw i{transition:none}}
 </style></head><body>
 <div class="pick" role="group" aria-label="State">Show <button data-st="watch">Watching</button><button data-st="live">Game running</button><button data-st="fail">Restore failed</button><button data-st="new">First start</button><button data-st="lin">Linux</button></div>
 <div class="win" id="win">
  <div class="tl"><button class="appm" id="appm" aria-haspopup="menu" aria-expanded="false">Stretched X <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg></button></div>
- <div class="tr"><div class="stat" id="stat" role="status"></div><button class="tb rest" id="rest" data-a="restore">Restore desktop</button><button class="tb pause" id="pause" data-a="pause"></button>
+ <div class="tr"><div class="stat" id="stat" role="status"></div><button class="tb rest" id="rest" data-a="restore">Restore desktop</button>
   <div class="wc" id="wc"><button aria-label="Minimise"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M0 5.5h10"/></svg></button><button aria-label="Maximise"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M.5.5h9v9h-9z"/></svg></button><button class="x" aria-label="Close"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></button></div></div>
  <div class="menu" id="menu" role="menu" aria-label="Stretched X" hidden></div>
  <nav class="rail" aria-label="Your games"><div class="games" id="games"></div><button class="add" data-a="add">Add game</button><button class="link">Settings</button></nav>
@@ -115,8 +114,8 @@ const $=i=>document.getElementById(i),esc=t=>t.replace(/[&<>"]/g,c=>`&#${c.charC
 const S=[["Native",1920,1080],["16:10",1680,1050],["4:3",1440,1080],["5:4",1280,1024],["Custom",1280,960]],M={win:["Stretch","Fit"],lin:["Stretch","Fit","Fill","Integer"]};
 const start=()=>[{n:"Rust",c:"#b5452c",p:["RustClient.exe"],s:2,m:"Stretch",on:1,back:1},{n:"Counter-Strike 2",c:"#b77a17",p:["cs2.exe"],s:4,m:"Stretch",on:1,back:1},{n:"Apex Legends",c:"#8a2f35",p:["r5apex.exe","r5apex_dx12.exe"],s:1,m:"Fit",on:0,back:1}];
 const FOUND=[["Diablo IV","Diablo IV.exe","#7a2323",1],["Assassin’s Creed Mirage","ACMirage.exe","#2f5d73",1],["Discord","Discord.exe","#5561c9",1],["Dishonored","","#6b5f49",0],["Far Cry 3","","#3b6b4a",0],["Rust","","#b5452c",0],["Wolfenstein: The New Order","","#5b2d2d",0]];
-let st="watch",paused=false,games=start(),cur=0,live=0,dlg=null,timer=0;
-const X='<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l8 8M9 1l-8 8"/></svg>',PAUSE='<svg viewBox="0 0 9 10" fill="currentColor" aria-hidden="true"><path d="M0 0h3v10H0zM6 0h3v10H6z"/></svg>',PLAY='<svg viewBox="0 0 9 10" fill="currentColor" aria-hidden="true"><path d="M0 0l9 5-9 5z"/></svg>';
+let st="watch",games=start(),cur=0,live=0,dlg=null,timer=0;
+const X='<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l8 8M9 1l-8 8"/></svg>';
 const lin=()=>st=="lin",size=g=>`${S[g.s][1]} × ${S[g.s][2]}`,art=(n,c)=>`<span class="art" style="background:${c}" aria-hidden="true">${esc(n.trim()[0]||"?")}</span>`;
 const sw=(k,on,t,d="")=>`<div class="swr"><button class="sw" role="switch" data-k="${k}" data-a="${k}" aria-checked="${!!on}" aria-label="${esc(t)}" ${d}><i></i></button><span>${esc(t)}</span></div>`;
 const chips=(p,k,d="")=>p.map((x,i)=>`<span class="chip">${esc(x)}<button data-a="${k}" data-i="${i}" aria-label="Remove ${esc(x)}" ${d}>${X}</button></span>`).join("");
@@ -124,16 +123,15 @@ function card(w,h){let g="";const c=w/2,k=h/2,u=h/9;for(let x=c%u;x<w;x+=u)g+=`<
  const bars=["#c4c4c4","#c2bd2a","#2fb9bb","#35b04a","#b646b2","#b93a34","#3a48b5"],bw=u*8/7,x0=c-u*4;
  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><rect width="${w}" height="${h}" fill="#55595a"/><g stroke="#8b9190" stroke-width="2" fill="none">${g}</g><circle cx="${c}" cy="${k}" r="${u*4}" fill="#3a3d3e"/><clipPath id="cc"><circle cx="${c}" cy="${k}" r="${u*4}"/></clipPath><g clip-path="url(#cc)">${bars.map((b,i)=>`<rect x="${x0+i*bw}" y="${k-u}" width="${bw+1}" height="${u*2}" fill="${b}"/>`).join("")}</g><circle cx="${c}" cy="${k}" r="${u*4}" fill="none" stroke="#f3f4f0" stroke-width="9"/><g stroke="#f3f4f0" stroke-width="7"><path d="M${c} ${k-u*2.6}V${k-u*1.3}M${c} ${k+u*1.3}V${k+u*2.6}"/></g>${[[u*1.2,u*1.2],[w-u*1.2,u*1.2],[u*1.2,h-u*1.2],[w-u*1.2,h-u*1.2]].map(([a,b])=>`<circle cx="${a}" cy="${b}" r="${u*.85}" fill="none" stroke="#f3f4f0" stroke-width="6"/>`).join("")}</svg>`}
 function draw(){const key=document.activeElement&&document.activeElement.dataset.k,L=lin(),run=st=="live",bad=st=="fail",g=games[cur],n=games.filter(x=>x.on).length;
- $("win").className="win "+(run?"live":bad?"fail":paused?"paused":"");
- $("stat").innerHTML=L?"":`<i class="dot"></i><span>${run?esc(games[live].n)+" is running":bad?"Desktop not restored":paused?"Paused":n?`Watching for ${n} game${n>1?"s":""}`:"No games to watch"}</span>`;
- $("rest").hidden=!(run||bad);$("pause").hidden=L;$("pause").disabled=bad;$("pause").title=bad?"Restore your desktop first":"";
- $("pause").innerHTML=paused||bad?PLAY+"Resume":PAUSE+"Pause";$("wc").className="wc"+(L?" lin":"");
- $("menu").innerHTML=(L?"":`<button role="menuitem" data-a="restore" ${run||bad?"":"disabled"}>Restore desktop</button><button role="menuitem" data-a="pause" ${bad?"disabled":""}>${paused||bad?"Resume":"Pause"} watching</button><hr>`)+`<button role="menuitem">Settings <kbd>Ctrl+,</kbd></button><button role="menuitem">About Stretched X</button><hr><button role="menuitem">Quit <kbd>Ctrl+Q</kbd></button>`;
+ $("win").className="win "+(run?"live":bad?"fail":"");
+ $("stat").innerHTML=L?"":`<i class="dot"></i><span>${run?esc(games[live].n)+" is running":bad?"Desktop not restored":n?`Watching for ${n} game${n>1?"s":""}`:"No games to watch"}</span>`;
+ $("rest").hidden=!(run||bad);$("wc").className="wc"+(L?" lin":"");
+ $("menu").innerHTML=(L?"":`<button role="menuitem" data-a="restore" ${run||bad?"":"disabled"}>Restore desktop</button><hr>`)+`<button role="menuitem">Settings <kbd>Ctrl+,</kbd></button><button role="menuitem">About Stretched X</button><hr><button role="menuitem">Quit <kbd>Ctrl+Q</kbd></button>`;
  $("games").innerHTML=games.map((x,i)=>`<button class="game" data-a="open" data-i="${i}" data-k="g${i}" ${i==cur?'aria-current="page"':""}>${art(x.n,x.c)}<span><b>${esc(x.n)}</b><small class="${run&&i==live?"now":""}">${run&&i==live?"Running":x.on||L?size(x):"Off"}</small></span></button>`).join("");
  $("main").hidden=!g;$("empty").hidden=!!g;$("emptyp").textContent=L?"Add a Steam game to choose its shape and get the launch options for it.":"Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes.";
  if(g){const lock=run&&cur==live,d=lock?"disabled":"",[,w,h]=S[g.s];if(!M[L?"lin":"win"].includes(g.m))g.m="Stretch";const m=g.m,same=w==O[0]&&h==O[1];
   $("name").textContent=g.n;$("remove").disabled=lock;$("tell").hidden=!(lock||bad);$("tell").className="tell"+(bad?" bad":"");
-  $("tell").textContent=bad?"Stretched X couldn’t put your desktop back, so automatic switching is off. Restore your desktop before you turn it on again.":`Close ${g.n} or restore your desktop to change these settings.`;
+  $("tell").textContent=bad?"Stretched X couldn’t put your desktop back, so automatic switching has stopped. Restore your desktop to start it again.":`Close ${g.n} or restore your desktop to change these settings.`;
   let fw=100,fh=100;const a=O[0]/w,b=O[1]/h;if(!same&&m!="Stretch"){const k=m=="Fit"?Math.min(a,b):m=="Fill"?Math.max(a,b):Math.floor(Math.min(a,b));fw=w*k/O[0]*100;fh=h*k/O[1]*100}
   $("frame").style.width=fw+"%";$("frame").style.height=fh+"%";$("frame").innerHTML=card(w,h);
   const r=`${w} × ${h}`,t=(O[0]/O[1])/(w/h),p=Math.round((1-w*h/(O[0]*O[1]))*100);
@@ -153,20 +151,20 @@ function rows(){const q=dlg.q.trim().toLowerCase();let h="";[["Running now",1],[
  $("list").innerHTML=h||`<h3>${lin()?"Nothing matches. Check that the game is installed with Steam.":"Nothing matches. Start the game, or browse for its .exe file."}</h3>`}
 function show(f){const v=$("veil"),L=lin();v.hidden=!dlg;if(!dlg){v.innerHTML="";return}
  if(dlg.step=="pick"){const t=L?"Search Steam games":"Search running programs and Steam games";v.innerHTML=`<div class="dlg" role="dialog" aria-modal="true" aria-label="Add game"><header><h2>Add game</h2><input type="search" id="q" placeholder="${t}" aria-label="${t}" value="${esc(dlg.q)}"></header><div class="list" id="list"></div><div class="foot"><span>${L?"":"Game not listed?"}</span><div><button class="btn" data-a="close">Cancel</button>${L?"":'<button class="btn" data-a="browse">Browse for its .exe</button>'}</div></div></div>`;rows();$("q").focus()}
- if(dlg.step=="check"){const d=dlg.d,need=!L&&!d.p.length;v.innerHTML=`<div class="dlg" role="dialog" aria-modal="true" aria-label="Check and add"><header><h2>Check and add</h2></header><div class="form"><div><label class="l" for="nm">Name</label><input id="nm" data-k="nm" value="${esc(d.n)}"></div>${L?"":`<div><span class="l">Switch when this program starts</span><div class="progs"><span hidden></span>${chips(d.p,"dunprog")}${need?'<button class="btn" data-a="dprog" data-k="dprog">Browse for its .exe</button><span>or start the game and come back here</span>':'<button class="link" data-a="dprog" data-k="dprog">Add another program</button>'}</div></div>`}<div><span class="l" id="l3">Shape on LG UltraGear</span><div class="seg" role="group" aria-labelledby="l3">${S.slice(0,4).map((x,i)=>`<button data-a="dshape" data-i="${i}" data-k="d${i}" aria-pressed="${i==d.s}">${x[0]}</button>`).join("")}</div></div>${L?"":`<div class="sws">${sw("don",d.on,"Switch when the game starts")}${sw("dback",d.back,"Put my desktop back when it closes")}</div>`}${d.run&&d.on&&!L&&!paused?`<div class="tell">${esc(d.n)} is running, so your screen changes as soon as you add it.</div>`:""}</div><div class="foot"><button class="btn" data-a="add">Back</button><button class="btn go" id="ok" data-a="save" ${need||!d.n.trim()?"disabled":""}>Add game</button></div></div>`;const e=f&&v.querySelector(`[data-k="${f}"]`);(e||$("nm")).focus()}
+ if(dlg.step=="check"){const d=dlg.d,need=!L&&!d.p.length;v.innerHTML=`<div class="dlg" role="dialog" aria-modal="true" aria-label="Check and add"><header><h2>Check and add</h2></header><div class="form"><div><label class="l" for="nm">Name</label><input id="nm" data-k="nm" value="${esc(d.n)}"></div>${L?"":`<div><span class="l">Switch when this program starts</span><div class="progs"><span hidden></span>${chips(d.p,"dunprog")}${need?'<button class="btn" data-a="dprog" data-k="dprog">Browse for its .exe</button><span>or start the game and come back here</span>':'<button class="link" data-a="dprog" data-k="dprog">Add another program</button>'}</div></div>`}<div><span class="l" id="l3">Shape on LG UltraGear</span><div class="seg" role="group" aria-labelledby="l3">${S.slice(0,4).map((x,i)=>`<button data-a="dshape" data-i="${i}" data-k="d${i}" aria-pressed="${i==d.s}">${x[0]}</button>`).join("")}</div></div>${L?"":`<div class="sws">${sw("don",d.on,"Switch when the game starts")}${sw("dback",d.back,"Put my desktop back when it closes")}</div>`}${d.run&&d.on&&!L?`<div class="tell">${esc(d.n)} is running, so your screen changes as soon as you add it.</div>`:""}</div><div class="foot"><button class="btn" data-a="add">Back</button><button class="btn go" id="ok" data-a="save" ${need||!d.n.trim()?"disabled":""}>Add game</button></div></div>`;const e=f&&v.querySelector(`[data-k="${f}"]`);(e||$("nm")).focus()}
  if(dlg.step=="test"){v.innerHTML=`<div class="dlg" role="alertdialog" aria-modal="true" aria-label="Does this look right?"><header><h2>Does this look right?</h2><div>Your desktop comes back in <b id="left" role="timer">15 seconds</b> unless you keep it.</div></header><div class="foot"><span></span><div><button class="btn go" data-a="close" id="undo">Go back now</button><button class="btn" data-a="close">Keep it</button></div></div></div>`;$("undo").focus()}}
 function menu(o){$("menu").hidden=!o;$("appm").setAttribute("aria-expanded",o);if(o)$("menu").querySelector("button:enabled").focus()}
 function close(){clearInterval(timer);dlg=null;show()}
 const A={open:i=>cur=+i,shape:i=>games[cur].s=+i,scale:i=>games[cur].m=i,on:()=>games[cur].on=!games[cur].on,back:()=>games[cur].back=!games[cur].back,
  prog:()=>games[cur].p.push("Launcher.exe"),unprog:i=>games[cur].p.length>1&&games[cur].p.splice(i,1),remove:()=>{games.splice(cur,1);cur=0},
- pause:()=>{paused=!paused},restore:()=>{if(st=="fail")paused=true;st="watch"},close,add:()=>{dlg={step:"pick",q:""};show()},
+ restore:()=>{st="watch"},close,add:()=>{dlg={step:"pick",q:""};show()},
  choose:i=>{const f=FOUND[i],k=games.findIndex(x=>x.n==f[0]);if(k>=0){cur=k;close()}else{dlg={step:"check",d:{n:f[0],c:f[2],p:f[1]?[f[1]]:[],s:2,m:"Stretch",on:1,back:1,run:f[3]}};show()}},
  browse:()=>{dlg={step:"check",d:{n:"My game",c:"#5a6b6a",p:["MyGame.exe"],s:2,m:"Stretch",on:1,back:1,run:0}};show()},
  dprog:()=>{const d=dlg.d;d.p.push(d.p.length?"Launcher.exe":d.n.replace(/\W/g,"")+".exe");show("dprog")},dunprog:i=>{dlg.d.p.splice(i,1);show("dprog")},dshape:i=>{dlg.d.s=+i;show("d"+i)},don:()=>{dlg.d.on=!dlg.d.on;show("don")},dback:()=>{dlg.d.back=!dlg.d.back;show("dback")},
- save:()=>{const d=dlg.d;games.push(d);cur=games.length-1;if(d.run&&d.on&&!lin()&&!paused){live=cur;st="live"}close()},
+ save:()=>{const d=dlg.d;games.push(d);cur=games.length-1;if(d.run&&d.on&&!lin()){live=cur;st="live"}close()},
  test:()=>{let t=15;dlg={step:"test"};show();clearInterval(timer);timer=setInterval(()=>{if(--t<1){A.close();return}$("left").textContent=`${t} second${t>1?"s":""}`},1000)}};
 document.addEventListener("click",e=>{const b=e.target.closest("button");if(b&&b.id=="appm")return menu($("menu").hidden);
- if(b&&b.dataset.st){close();st=b.dataset.st;paused=false;cur=live=0;games=st=="new"?[]:start()}else if(b&&b.dataset.a)A[b.dataset.a](b.dataset.i);
+ if(b&&b.dataset.st){close();st=b.dataset.st;cur=live=0;games=st=="new"?[]:start()}else if(b&&b.dataset.a)A[b.dataset.a](b.dataset.i);
  menu(false);draw()});
 document.addEventListener("input",e=>{if(e.target.id=="q"){dlg.q=e.target.value;rows()}if(e.target.id=="nm"){dlg.d.n=e.target.value;$("ok").disabled=!dlg.d.n.trim()||(!lin()&&!dlg.d.p.length)}});
 document.addEventListener("keydown",e=>{const o=!$("menu").hidden;if(e.key=="Escape"){if(o){menu(false);$("appm").focus()}else if(dlg)close();return}

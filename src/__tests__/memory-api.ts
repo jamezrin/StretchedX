@@ -27,7 +27,6 @@ const status: AppStatus = {
   backend: { kind: "windows_native", name: "Windows native" },
   capabilities,
   automationPaused: false,
-  canResumeAutomation: true,
   activeProfileIds: [],
   recovery: { state: "none" },
   startupErrors: [],
@@ -120,8 +119,6 @@ export class MemoryApi implements StretchedXApi {
   saveCalls: GameProfile[] = [];
   applyCalls: string[] = [];
   testCalls: string[] = [];
-  pauseCalls: boolean[] = [];
-  pauseError: unknown = null;
   getStatusCalls = 0;
   listDisplayCalls = 0;
   saveError: unknown = null;
@@ -202,12 +199,6 @@ export class MemoryApi implements StretchedXApi {
     return "gamescope -w 1920 -h 1440 -- %command%";
   }
   async launchSteamGame() {}
-  async setAutomationPaused(paused: boolean) {
-    this.pauseCalls.push(paused);
-    if (this.pauseError) throw this.pauseError;
-    this.status = { ...this.status, automationPaused: paused };
-    this.handlers?.onStatus(structuredClone(this.status));
-  }
   async saveSettings(next: AppSettings) {
     this.settings = structuredClone(next);
   }

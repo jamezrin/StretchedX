@@ -1,6 +1,4 @@
-import {
-  Circle, CircleHelp, Pause, Play, RotateCcw, ShieldCheck, TriangleAlert,
-} from "lucide-react";
+import { Circle, CircleHelp, RotateCcw, ShieldCheck, TriangleAlert } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppErrorDetails } from "@/components/app-error-details";
@@ -13,13 +11,16 @@ type StatusBannerProps = {
   status: AppStatus | null;
   criticalError: AppError | null;
   onRestore: () => Promise<void>;
-  onPausedChange: (paused: boolean) => Promise<void>;
   canRestore: boolean;
 };
 
 const activityLabel = (status: AppStatus | null) => {
   if (!status) return "Loading status";
-  if (runsInBackground(status)) return status.automationPaused ? "Automation paused" : "Automation active";
+  if (runsInBackground(status)) {
+    return status.automationPaused
+      ? "Automation waits until your desktop is restored"
+      : "Automation active";
+  }
   return status.capabilities.launchWrapping
     ? "Games start through Steam launch options"
     : "Display changes are unavailable";
@@ -29,12 +30,9 @@ export function StatusBanner({
   status,
   criticalError,
   onRestore,
-  onPausedChange,
   canRestore,
 }: StatusBannerProps) {
   const automated = status !== null && runsInBackground(status);
-  const paused = status?.automationPaused ?? false;
-  const resumeBlocked = automated && paused && !status.canResumeAutomation;
   const recovery = status?.recovery;
   const recoveryError = recovery?.state === "failed" ? recovery.error : null;
   const error = criticalError ?? recoveryError ?? status?.startupErrors?.[0] ?? null;
@@ -45,20 +43,9 @@ export function StatusBanner({
     <div className="status-region">
       <div className="status-line" aria-label="Application status">
         <span className="status-automation">
-          <Circle aria-hidden="true" data-active={automated ? !paused : undefined} />
+          <Circle aria-hidden="true" data-active={automated ? !status.automationPaused : undefined} />
           {activityLabel(status)}
         </span>
-        {automated ? (
-          <Button
-            variant="ghost" size="sm" disabled={resumeBlocked}
-            aria-describedby={resumeBlocked ? "resume-blocked-help" : undefined}
-            onClick={() => void onPausedChange(!paused)}
-          >
-            {paused ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}
-            {paused ? "Resume automation" : "Pause automation"}
-          </Button>
-        ) : null}
-        {resumeBlocked ? <span id="resume-blocked-help">Restore the desktop before resuming automation.</span> : null}
         <span className="status-divider" aria-hidden="true" />
         <span>
           Capability: <strong>{status?.backend.name ?? "Backend unavailable"}</strong>

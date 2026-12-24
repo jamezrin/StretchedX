@@ -24,9 +24,13 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
             "Stretched X had a problem with its saved data".to_owned(),
             "Open Stretched X to see what was affected.",
         ),
+        AppEvent::Critical(error) if error.code().starts_with("process_") => (
+            "Stretched X can't see which games are running".to_owned(),
+            "It keeps trying, and switches your display again as soon as it can.",
+        ),
         AppEvent::Critical(_) => (
-            "Automatic switching is paused".to_owned(),
-            "Something went wrong with your display. Open Stretched X to restore your desktop.",
+            "Automatic switching has stopped".to_owned(),
+            "Something went wrong with your display. Open Stretched X and restore your desktop to start it again.",
         ),
         AppEvent::DesktopRecovered => (
             "Your desktop is back to normal".to_owned(),
@@ -78,9 +82,27 @@ mod tests {
         let event = AppEvent::Critical(AppError::recovery("restore_failed", "status 5"));
 
         let notice = for_event(&event, None).unwrap();
-        assert_eq!(notice.title, "Automatic switching is paused");
-        assert!(notice.body.contains("Open Stretched X"));
+        assert_eq!(notice.title, "Automatic switching has stopped");
+        assert!(
+            notice
+                .body
+                .contains("restore your desktop to start it again")
+        );
         assert!(!notice.body.contains("status 5"));
+    }
+
+    #[test]
+    fn a_failing_process_list_is_not_described_as_a_display_problem() {
+        for code in ["process_list_failed", "process_source_task_failed"] {
+            let event = AppEvent::Critical(AppError::backend(code, "status 5", Some(5)));
+
+            let notice = for_event(&event, None).unwrap();
+            assert_eq!(
+                notice.title,
+                "Stretched X can't see which games are running"
+            );
+            assert!(notice.body.contains("keeps trying"));
+        }
     }
 
     #[test]

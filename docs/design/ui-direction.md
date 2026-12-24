@@ -86,7 +86,7 @@ Gamescope launch copy is constrained to `Generate launch options`, `Copy launch 
 The native Games viewport may use only the following product/navigation/editor strings, plus values returned by the backend and explicit validation/error text:
 
 - `Stretched X`
-- `Automation active`, `Automation paused`
+- `Automation active`, `Automation waits until your desktop is restored`
 - `Capability:`, backend name, `Backend unavailable`
 - `Games`, `Discover`, `Displays`, `Settings`
 - `GAMES`, profile game names

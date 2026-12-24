@@ -176,7 +176,6 @@ pub fn run() {
             commands::list_displays,
             commands::apply_profile,
             commands::restore_desktop,
-            commands::set_automation_paused,
             commands::test_profile,
             commands::keep_test,
             commands::revert_test,

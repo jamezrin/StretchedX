@@ -23,13 +23,15 @@ use crate::{
     domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
     error::AppError,
     integrations::steam::{SteamDiscovery, SteamGame},
-    process::{ProcessSource, ProcessWatcher},
+    process::{ProcessSnapshot, ProcessSource, ProcessWatcher},
     programs::{self, Program},
     settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
 
 pub const TEST_DURATION: Duration = Duration::from_secs(15);
+/// The process list can fail for a moment. Only a lasting failure is worth telling the user about.
+const FAILED_POLLS_TO_REPORT: u32 = 5;
 
 #[derive(Clone, Debug)]
 pub struct AppPaths {
@@ -130,8 +132,8 @@ pub enum RecoveryState {
 pub struct AppStatus {
     pub backend: BackendDescriptor,
     pub capabilities: BackendCapabilities,
+    /// Automation is waiting, because the desktop has to be restored first.
     pub automation_paused: bool,
-    pub can_resume_automation: bool,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
     pub startup_errors: Vec<AppError>,
@@ -282,9 +284,18 @@ enum ActiveChangeKind {
 struct ActiveChange {
     profile_id: Uuid,
     baseline: DisplaySnapshot,
-    was_paused: bool,
     kind: ActiveChangeKind,
     cancel: Option<watch::Sender<bool>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoreReason {
+    /// A crash left the desktop changed. A game that is still running is switched again.
+    Startup,
+    /// The user wants their desktop now, so running games are left alone until they start again.
+    User,
+    TestEnded,
+    Shutdown,
 }
 
 struct AutomationTask {
@@ -506,36 +517,16 @@ impl AppService {
 
     pub async fn get_status(&self) -> AppStatus {
         let status = self.inner.status.read().await;
-        let can_resume_automation = self.can_resume_automation(&status).await;
         AppStatus {
             backend: self.inner.descriptor.clone(),
             capabilities: self.inner.capabilities.clone(),
             automation_paused: status.automation_paused,
-            can_resume_automation,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
             startup_errors: status.startup_errors.clone(),
             test_seconds_remaining: status.test_seconds_remaining,
             shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
         }
-    }
-
-    /// Automation may resume when it still owns the active display change, or when there is none.
-    async fn can_resume_automation(&self, status: &RuntimeStatus) -> bool {
-        if self.inner.shutting_down.load(Ordering::Acquire)
-            || self.inner.active_change.lock().await.is_some()
-        {
-            return false;
-        }
-        let engine_owns_change = match self.inner.engine.lock().await.as_ref() {
-            Some(engine) if !engine.is_paused() => !engine.active_layers().is_empty(),
-            _ => return false,
-        };
-        engine_owns_change
-            || (matches!(status.recovery, RecoveryState::None)
-                && RecoveryJournal::new(self.inner.paths.recovery_path())
-                    .load()
-                    .is_ok_and(|snapshot| snapshot.is_none()))
     }
 
     pub async fn list_profiles(&self) -> Result<Vec<GameProfile>, AppError> {
@@ -616,18 +607,18 @@ impl AppService {
         profile.validate(&self.inner.capabilities)?;
 
         let was_paused = self.inner.status.read().await.automation_paused;
-        self.set_paused_without_event(true).await;
+        self.set_paused(true).await;
         let baseline = match self.inner.backend.snapshot().await {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.set_paused_without_event(was_paused).await;
+                self.set_paused(was_paused).await;
                 self.emit_status().await;
                 return Err(error);
             }
         };
         let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
         if let Err(error) = journal.write(&baseline) {
-            self.set_paused_without_event(was_paused).await;
+            self.set_paused(was_paused).await;
             self.emit_status().await;
             return Err(error);
         }
@@ -642,7 +633,7 @@ impl AppService {
                     self.emit_status().await;
                     return Err(clear_error);
                 }
-                self.set_paused_without_event(was_paused).await;
+                self.set_paused(was_paused).await;
                 self.emit_status().await;
                 return Err(apply_error);
             }
@@ -672,7 +663,6 @@ impl AppService {
         *self.inner.active_change.lock().await = Some(ActiveChange {
             profile_id,
             baseline: baseline.clone(),
-            was_paused,
             kind: if is_test {
                 ActiveChangeKind::Test { token, deadline }
             } else {
@@ -897,7 +887,7 @@ impl AppService {
         if let Some(cancel) = &change.cancel {
             let _ = cancel.send(true);
         }
-        self.restore_change(change).await
+        self.restore_change(change, RestoreReason::TestEnded).await
     }
 
     /// Undoes a display change left behind by a crash or power loss, before automation starts.
@@ -909,19 +899,24 @@ impl AppService {
             self.inner.status.read().await.recovery,
             RecoveryState::Pending { .. }
         );
-        if pending && self.restore_desktop().await.is_ok() {
+        if pending
+            && self
+                .restore_desktop_internal(RestoreReason::Startup)
+                .await
+                .is_ok()
+        {
             self.inner.events.emit(AppEvent::DesktopRecovered);
         }
     }
 
     pub async fn restore_desktop(&self) -> Result<(), AppError> {
         self.ensure_running()?;
-        self.restore_desktop_internal(false).await
+        self.restore_desktop_internal(RestoreReason::User).await
     }
 
-    async fn restore_desktop_internal(&self, during_shutdown: bool) -> Result<(), AppError> {
+    async fn restore_desktop_internal(&self, reason: RestoreReason) -> Result<(), AppError> {
         let _display_gate = self.inner.display_gate.lock().await;
-        if !during_shutdown {
+        if reason != RestoreReason::Shutdown {
             self.ensure_running()?;
         }
         let active = self.inner.active_change.lock().await.take();
@@ -929,20 +924,19 @@ impl AppService {
             if let Some(cancel) = &change.cancel {
                 let _ = cancel.send(true);
             }
-            return self.restore_change(change).await;
+            return self.restore_change(change, reason).await;
         }
 
         let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
-        let Some(snapshot) = journal.load()? else {
+        if let Some(snapshot) = journal.load()? {
+            if let Err(error) = self.inner.backend.restore(&snapshot).await {
+                self.inner.events.emit(AppEvent::Critical(error.clone()));
+                return Err(error);
+            }
+        } else if reason == RestoreReason::Shutdown
+            || !self.inner.status.read().await.automation_paused
+        {
             return Ok(());
-        };
-        let startup_recovery = matches!(
-            self.inner.status.read().await.recovery,
-            RecoveryState::Pending { .. }
-        );
-        if let Err(error) = self.inner.backend.restore(&snapshot).await {
-            self.inner.events.emit(AppEvent::Critical(error.clone()));
-            return Err(error);
         }
         if let Err(error) = journal.clear() {
             self.set_recovery_failure(error.clone()).await;
@@ -950,26 +944,14 @@ impl AppService {
             self.emit_status().await;
             return Err(error);
         }
-        {
-            let mut status = self.inner.status.write().await;
-            status.active_profile_ids.clear();
-            status.recovery = RecoveryState::None;
-            status.test_seconds_remaining = None;
-            status.automation_paused = !startup_recovery;
-        }
-        self.emit_status().await;
-        if let Err(error) = self.reset_engine().await {
-            self.set_paused_without_event(true).await;
-            self.inner.events.emit(AppEvent::Critical(error.clone()));
-            self.emit_status().await;
-            if !during_shutdown {
-                return Err(error);
-            }
-        }
-        Ok(())
+        self.restart_automation(reason).await
     }
 
-    async fn restore_change(&self, change: ActiveChange) -> Result<(), AppError> {
+    async fn restore_change(
+        &self,
+        change: ActiveChange,
+        reason: RestoreReason,
+    ) -> Result<(), AppError> {
         if let Err(error) = self.inner.backend.restore(&change.baseline).await {
             *self.inner.active_change.lock().await = Some(change);
             self.inner.events.emit(AppEvent::Critical(error.clone()));
@@ -981,36 +963,31 @@ impl AppService {
             self.emit_status().await;
             return Err(error);
         }
+        self.restart_automation(reason).await
+    }
+
+    /// Goes back to watching for games, now that nothing is left to restore.
+    async fn restart_automation(&self, reason: RestoreReason) -> Result<(), AppError> {
         {
             let mut status = self.inner.status.write().await;
-            status.active_profile_ids.remove(&change.profile_id);
+            status.active_profile_ids.clear();
             status.recovery = RecoveryState::None;
             status.test_seconds_remaining = None;
-            status.automation_paused = change.was_paused;
+            status.automation_paused = false;
         }
         self.emit_status().await;
-        self.reset_engine().await?;
-        Ok(())
-    }
-
-    pub async fn set_automation_paused(&self, paused: bool) -> Result<(), AppError> {
-        let _display_gate = self.inner.display_gate.lock().await;
-        self.ensure_running()?;
-        if !paused {
-            let status = self.inner.status.read().await;
-            if !self.can_resume_automation(&status).await {
-                return Err(AppError::validation(
-                    "recovery_required",
-                    "Restore the desktop or resolve the automation error before resuming.",
-                ));
+        if let Err(error) = self.reset_engine(reason).await {
+            self.set_paused(true).await;
+            self.inner.events.emit(AppEvent::Critical(error.clone()));
+            self.emit_status().await;
+            if reason != RestoreReason::Shutdown {
+                return Err(error);
             }
         }
-        self.set_paused_without_event(paused).await;
-        self.emit_status().await;
         Ok(())
     }
 
-    async fn set_paused_without_event(&self, paused: bool) {
+    async fn set_paused(&self, paused: bool) {
         self.inner.status.write().await.automation_paused = paused;
     }
 
@@ -1041,6 +1018,7 @@ impl AppService {
             let mut interval = time::interval(poll_interval);
             let mut watcher = ProcessWatcher::default();
             let mut watched_epoch = None;
+            let mut failed_polls = 0_u32;
             loop {
                 tokio::select! {
                     _ = interval.tick() => {}
@@ -1063,15 +1041,17 @@ impl AppService {
                     continue;
                 }
                 let processes = match source.snapshot().await {
-                    Ok(processes) => processes,
+                    Ok(processes) => {
+                        failed_polls = 0;
+                        processes
+                    }
                     Err(error) => {
-                        let Some(inner) = weak.upgrade() else {
-                            return;
-                        };
-                        let service = AppService { inner };
-                        service.set_paused_without_event(true).await;
-                        service.inner.events.emit(AppEvent::Critical(error));
-                        service.emit_status().await;
+                        failed_polls = failed_polls.saturating_add(1);
+                        if failed_polls == FAILED_POLLS_TO_REPORT
+                            && let Some(inner) = weak.upgrade()
+                        {
+                            inner.events.emit(AppEvent::Critical(error));
+                        }
                         continue;
                     }
                 };
@@ -1114,7 +1094,7 @@ impl AppService {
                 *service.inner.engine.lock().await = Some(engine);
                 for event in events {
                     if let AutomationEvent::Critical { error, .. } = &event {
-                        service.set_paused_without_event(true).await;
+                        service.set_paused(true).await;
                         service.inner.events.emit(AppEvent::Critical(error.clone()));
                     }
                     service
@@ -1268,7 +1248,7 @@ impl AppService {
     }
 
     async fn perform_shutdown(&self) -> Result<(), AppError> {
-        self.set_paused_without_event(true).await;
+        self.set_paused(true).await;
         let stopped_source = self.stop_automation().await;
         *self.inner.shutdown_source.lock().await = stopped_source;
         let test_cancel = self
@@ -1285,7 +1265,7 @@ impl AppService {
         if let Some(handle) = test_handle {
             let _ = handle.await;
         }
-        self.restore_desktop_internal(true).await
+        self.restore_desktop_internal(RestoreReason::Shutdown).await
     }
 
     async fn wait_for_shutdown(&self, generation: u64) -> Result<(), AppError> {
@@ -1340,13 +1320,27 @@ impl AppService {
             })
     }
 
-    async fn reset_engine(&self) -> Result<(), AppError> {
+    /// Lists the programs that run now, or nothing when that is unknown.
+    async fn running_programs(&self) -> Option<ProcessSnapshot> {
+        let source = {
+            let task = self.inner.automation_task.lock().await;
+            task.as_ref().map(|task| Arc::clone(&task.source))
+        };
+        source?.snapshot().await.ok()
+    }
+
+    async fn reset_engine(&self, reason: RestoreReason) -> Result<(), AppError> {
         let profiles = self.list_profiles().await?;
-        *self.inner.engine.lock().await = Some(AutomationEngine::new(
-            self.inner.backend.clone(),
-            RecoveryJournal::new(self.inner.paths.recovery_path()),
-            profiles,
-        ));
+        let running = match reason {
+            RestoreReason::User => self.running_programs().await,
+            _ => None,
+        };
+        if let Some(engine) = self.inner.engine.lock().await.as_mut() {
+            engine.reset(profiles);
+            if let Some(running) = &running {
+                engine.leave_running(running);
+            }
+        }
         self.inner.automation_epoch.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }

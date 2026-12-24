@@ -39,7 +39,6 @@ const gamescopeStatus: AppStatus = {
     launchWrapping: true,
   },
   automationPaused: false,
-  canResumeAutomation: true,
   activeProfileIds: [],
   recovery: { state: "none" },
   startupErrors: [],
@@ -147,7 +146,6 @@ class GamescopeApi implements StretchedXApi {
   async launchSteamGame(appId: number) {
     this.steamLaunchCalls.push(appId);
   }
-  async setAutomationPaused() {}
   async saveSettings() {}
   async listen(handlers: AppEventHandlers) {
     this.handlers = handlers;
@@ -174,7 +172,6 @@ describe("platform-specific flows", () => {
 
     expect(screen.getByText("Games start through Steam launch options")).toBeInTheDocument();
     expect(screen.queryByText(/Automation active/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Pause automation" })).not.toBeInTheDocument();
   });
 
   it("does not claim automation is active when displays cannot be changed", async () => {

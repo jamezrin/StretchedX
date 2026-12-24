@@ -98,40 +98,22 @@ describe("Stretched X app", () => {
     expect(screen.getByRole("radio", { name: "4:3" })).toBeChecked();
   });
 
-  it("pauses and resumes automation from the status line", async () => {
-    const { api, user } = await renderLoaded();
+  it("is always on, without a way to pause it", async () => {
+    await renderLoaded();
+
     expect(screen.getByText("Automation active")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Pause automation" }));
-    expect(await screen.findByText("Automation paused")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Resume automation" }));
-
-    expect(await screen.findByText("Automation active")).toBeInTheDocument();
-    expect(api.pauseCalls).toEqual([true, false]);
+    expect(screen.queryByRole("button", { name: /pause|resume/i })).not.toBeInTheDocument();
   });
 
-  it("explains why automation cannot be resumed yet", async () => {
+  it("says that automation waits while a display change is active", async () => {
     const api = new MemoryApi();
     api.status.automationPaused = true;
-    api.status.canResumeAutomation = false;
+    api.status.recovery = { state: "active", summary: "2560 × 1440 at 240 Hz" };
     await renderLoaded(api);
 
-    const resume = screen.getByRole("button", { name: "Resume automation" });
-    expect(resume).toBeDisabled();
-    expect(resume).toHaveAccessibleDescription("Restore the desktop before resuming automation.");
-  });
-
-  it("reports a failure to pause", async () => {
-    const api = new MemoryApi();
-    api.pauseError = {
-      category: "internal", code: "shutting_down", message: "Stretched X is closing.", platformCode: null,
-    };
-    const { user } = await renderLoaded(api);
-
-    await user.click(screen.getByRole("button", { name: "Pause automation" }));
-
-    expect(await screen.findByText("Stretched X is closing.")).toBeInTheDocument();
-    expect(screen.getByText("Automation active")).toBeInTheDocument();
+    expect(screen.getByText("Automation waits until your desktop is restored")).toBeInTheDocument();
+    expect(screen.queryByText("Automation active")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /pause|resume/i })).not.toBeInTheDocument();
   });
 
   it("disables unsupported capability controls with an explanation", async () => {

@@ -48,8 +48,8 @@ export type AppStatus = {
     name: string;
   };
   capabilities: BackendCapabilities;
+  /** Automation is waiting, because the desktop has to be restored first. */
   automationPaused: boolean;
-  canResumeAutomation: boolean;
   activeProfileIds: string[];
   recovery: RecoveryState;
   startupErrors: AppError[];
@@ -152,7 +152,6 @@ export interface StretchedXApi {
   deleteProfile(profileId: string): Promise<void>;
   applyProfile(profileId: string): Promise<void>;
   restoreDesktop(): Promise<void>;
-  setAutomationPaused(paused: boolean): Promise<void>;
   testProfile(profileId: string): Promise<void>;
   keepTest(): Promise<void>;
   revertTest(): Promise<void>;
@@ -194,8 +193,6 @@ class TauriStretchedXApi implements StretchedXApi {
   applyProfile = (profileId: string) =>
     invoke<void>("apply_profile", { profileId });
   restoreDesktop = () => invoke<void>("restore_desktop");
-  setAutomationPaused = (paused: boolean) =>
-    invoke<void>("set_automation_paused", { paused });
   testProfile = (profileId: string) =>
     invoke<void>("test_profile", { profileId });
   keepTest = () => invoke<void>("keep_test");
@@ -286,7 +283,6 @@ class WebPreviewStretchedXApi implements StretchedXApi {
     backend: { kind: "gamescope", name: "Gamescope" },
     capabilities: previewCapabilities,
     automationPaused: false,
-    canResumeAutomation: true,
     activeProfileIds: [],
     recovery: { state: "none" },
     startupErrors: [],
@@ -335,10 +331,6 @@ class WebPreviewStretchedXApi implements StretchedXApi {
       recovery: { state: "none" },
       testSecondsRemaining: null,
     };
-    this.handlers?.onStatus(structuredClone(this.status));
-  }
-  async setAutomationPaused(paused: boolean) {
-    this.status = { ...this.status, automationPaused: paused };
     this.handlers?.onStatus(structuredClone(this.status));
   }
   async testProfile(profileId: string) {

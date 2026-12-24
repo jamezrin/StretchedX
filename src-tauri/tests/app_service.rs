@@ -146,6 +146,7 @@ impl ProcessSource for CountingSource {
 struct BusySource {
     running: Mutex<BTreeSet<&'static str>>,
     polls: AtomicUsize,
+    failing: AtomicBool,
 }
 
 impl BusySource {
@@ -162,6 +163,13 @@ impl BusySource {
 impl ProcessSource for BusySource {
     async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
         let poll = self.polls.fetch_add(1, Ordering::AcqRel) as u32;
+        if self.failing.load(Ordering::Acquire) {
+            return Err(AppError::backend(
+                "process_list_failed",
+                "The fake process list failed.",
+                None,
+            ));
+        }
         let mut processes = vec![ProcessInfo::new(10_000 + poll, "unrelated.exe")];
         for (index, executable) in self.running.lock().unwrap().iter().enumerate() {
             processes.push(ProcessInfo::new(index as u32 + 1, *executable));
@@ -461,47 +469,6 @@ async fn startup_preserves_pending_recovery_when_profiles_and_settings_are_inval
 }
 
 #[tokio::test]
-async fn resume_is_refused_for_pending_recovery_and_manual_active_changes() {
-    let temp = TempDir::new().unwrap();
-    let paths = AppPaths::in_directory(temp.path());
-    RecoveryJournal::new(paths.recovery_path())
-        .write(&snapshot("Pending"))
-        .unwrap();
-    let pending = AppService::new(
-        paths,
-        Arc::new(FakeBackend::default()),
-        BackendDescriptor::test("Fake"),
-        Arc::new(RecordingEvents::default()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        pending
-            .set_automation_paused(false)
-            .await
-            .unwrap_err()
-            .code(),
-        "recovery_required"
-    );
-    assert!(pending.get_status().await.automation_paused);
-
-    let active_temp = TempDir::new().unwrap();
-    let active = service(&active_temp, FakeBackend::default(), Arc::default()).await;
-    let id = Uuid::new_v4();
-    active.save_profile(profile(id, "game.exe")).await.unwrap();
-    active.apply_profile(id).await.unwrap();
-    assert_eq!(
-        active
-            .set_automation_paused(false)
-            .await
-            .unwrap_err()
-            .code(),
-        "recovery_required"
-    );
-    assert!(active.get_status().await.automation_paused);
-}
-
-#[tokio::test]
 async fn profile_mutation_is_rejected_during_an_active_lifecycle_then_rebuilds_after_restore() {
     let temp = TempDir::new().unwrap();
     let active = service(&temp, FakeBackend::default(), Arc::default()).await;
@@ -736,6 +703,13 @@ async fn ordinary_restore_is_safe_even_when_engine_rebuild_fails() {
     assert!(events.events().iter().any(
         |event| matches!(event, AppEvent::Critical(error) if error.code() == "invalid_profile_document")
     ));
+
+    ProfileStore::new(paths.profiles_path())
+        .save(&AppConfigV1::default())
+        .unwrap();
+    service.restore_desktop().await.unwrap();
+    assert!(!service.get_status().await.automation_paused);
+    assert_eq!(backend.count("restore:Pending recovery"), 1);
 }
 
 #[tokio::test]
@@ -995,25 +969,135 @@ async fn saving_a_corrected_profile_retries_it_while_its_game_is_still_running()
     service.shutdown().await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn resuming_after_a_manual_restore_applies_to_a_game_that_is_still_running() {
-    let temp = TempDir::new().unwrap();
-    let backend = FakeBackend::default();
-    let service = service(&temp, backend.clone(), Arc::default()).await;
+/// A service that watches one game, `game.exe`, and has seen the programs in `running` start.
+async fn watching(
+    temp: &TempDir,
+    backend: &FakeBackend,
+    running: &[&'static str],
+) -> (AppService, Arc<BusySource>, Uuid) {
+    let service = service(temp, backend.clone(), Arc::default()).await;
     let id = Uuid::new_v4();
     service.save_profile(profile(id, "game.exe")).await.unwrap();
     let source = Arc::new(BusySource::default());
+    for executable in running {
+        source.start(executable);
+    }
+    service.start_automation(source.clone()).await.unwrap();
+    let_watcher_poll(4).await;
+    (service, source, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn restoring_during_a_game_leaves_it_alone_until_it_starts_again() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &["game.exe"]).await;
+    let applied = format!("apply:{id}");
+    assert_eq!(backend.count(&applied), 1);
+
+    service.restore_desktop().await.unwrap();
+    let_watcher_poll(6).await;
+    assert!(!service.get_status().await.automation_paused);
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    assert_eq!(backend.count(&applied), 1);
+
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
     source.start("game.exe");
-    service.start_automation(source).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 2);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn restoring_during_a_game_does_not_hold_back_other_games() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, _) = watching(&temp, &backend, &["game.exe"]).await;
+    let other = Uuid::new_v4();
+    service
+        .save_profile(profile(other, "other.exe"))
+        .await
+        .unwrap();
+
+    service.restore_desktop().await.unwrap();
+    source.start("other.exe");
+    let_watcher_poll(4).await;
+
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([other])
+    );
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn restoring_a_profile_applied_by_hand_is_not_undone_by_its_running_game() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    service.apply_profile(id).await.unwrap();
+    source.start("game.exe");
     let_watcher_poll(4).await;
 
     service.restore_desktop().await.unwrap();
+    let_watcher_poll(6).await;
+
+    assert!(!service.get_status().await.automation_paused);
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_started_during_a_display_test_switches_when_the_test_ends() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    service.test_profile(id).await.unwrap();
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+
+    service.revert_test().await.unwrap();
+    let_watcher_poll(4).await;
+
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_display_test_does_not_switch_back_a_game_the_user_restored() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, _source, id) = watching(&temp, &backend, &["game.exe"]).await;
+    service.restore_desktop().await.unwrap();
+    let_watcher_poll(4).await;
+
+    service.test_profile(id).await.unwrap();
+    service.revert_test().await.unwrap();
+    let_watcher_poll(6).await;
+
+    // Once by automation, once by the test.
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn automation_works_again_after_a_failed_restore_is_retried() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &["game.exe"]).await;
+    backend.fail_restore();
+    source.stop("game.exe");
     let_watcher_poll(4).await;
     assert!(service.get_status().await.automation_paused);
-    assert!(service.get_status().await.active_profile_ids.is_empty());
 
-    service.set_automation_paused(false).await.unwrap();
+    backend.allow_restore();
+    service.restore_desktop().await.unwrap();
+    source.start("game.exe");
     let_watcher_poll(4).await;
+
     assert_eq!(
         service.get_status().await.active_profile_ids,
         BTreeSet::from([id])
@@ -1022,27 +1106,34 @@ async fn resuming_after_a_manual_restore_applies_to_a_game_that_is_still_running
 }
 
 #[tokio::test(start_paused = true)]
-async fn pausing_during_a_game_can_be_undone_and_the_desktop_is_still_restored() {
+async fn automation_keeps_going_after_the_process_list_fails() {
     let temp = TempDir::new().unwrap();
     let backend = FakeBackend::default();
-    let service = service(&temp, backend.clone(), Arc::default()).await;
+    let events = Arc::new(RecordingEvents::default());
+    let service = service(&temp, backend.clone(), events.clone()).await;
     let id = Uuid::new_v4();
     service.save_profile(profile(id, "game.exe")).await.unwrap();
     let source = Arc::new(BusySource::default());
-    source.start("game.exe");
+    let reports = || {
+        let failed = |event: &AppEvent| matches!(event, AppEvent::Critical(error) if error.code() == "process_list_failed");
+        events.events().iter().filter(|event| failed(event)).count()
+    };
     service.start_automation(source.clone()).await.unwrap();
-    let_watcher_poll(4).await;
 
-    service.set_automation_paused(true).await.unwrap();
-    assert!(service.get_status().await.can_resume_automation);
-    source.stop("game.exe");
-    let_watcher_poll(4).await;
-    assert_eq!(backend.count("restore:Desktop before Stretched X"), 0);
+    source.failing.store(true, Ordering::Release);
+    let_watcher_poll(2).await;
+    assert_eq!(reports(), 0, "one hiccup is not worth an alarm");
+    let_watcher_poll(20).await;
+    assert_eq!(reports(), 1, "a lasting failure is reported once");
+    assert!(!service.get_status().await.automation_paused);
 
-    service.set_automation_paused(false).await.unwrap();
+    source.failing.store(false, Ordering::Release);
+    source.start("game.exe");
     let_watcher_poll(4).await;
-    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
-    assert!(service.get_status().await.active_profile_ids.is_empty());
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id])
+    );
     service.shutdown().await.unwrap();
 }
 
@@ -1157,65 +1248,6 @@ async fn a_clean_startup_does_not_touch_the_display() {
 
     assert!(backend.calls().is_empty());
     assert!(!events.events().contains(&AppEvent::DesktopRecovered));
-}
-
-#[tokio::test(start_paused = true)]
-async fn resume_is_refused_after_the_engine_enters_its_internal_critical_pause() {
-    let temp = TempDir::new().unwrap();
-    let paths = AppPaths::in_directory(temp.path());
-    let id = Uuid::new_v4();
-    ProfileStore::new(paths.profiles_path())
-        .save(&AppConfigV1::new(vec![profile(id, "game.exe")]))
-        .unwrap();
-    let backend = FakeBackend::default();
-    let service = AppService::new(
-        paths,
-        Arc::new(backend.clone()),
-        BackendDescriptor::test("Fake display backend"),
-        Arc::new(RecordingEvents::default()),
-    )
-    .await
-    .unwrap();
-    service
-        .start_automation(Arc::new(SequenceSource {
-            snapshots: Mutex::new(VecDeque::from([
-                ProcessSnapshot::new(vec![ProcessInfo::new(42, "game.exe")]),
-                ProcessSnapshot::new(vec![ProcessInfo::new(42, "game.exe")]),
-                ProcessSnapshot::empty(),
-                ProcessSnapshot::empty(),
-            ])),
-        }))
-        .await
-        .unwrap();
-
-    for _ in 0..2 {
-        tokio::time::advance(Duration::from_secs(1)).await;
-        yield_now().await;
-    }
-    assert!(
-        backend
-            .calls()
-            .iter()
-            .any(|call| call == &format!("apply:{id}"))
-    );
-    backend.fail_restore();
-    for _ in 0..2 {
-        tokio::time::advance(Duration::from_secs(1)).await;
-        yield_now().await;
-    }
-
-    assert!(service.get_status().await.automation_paused);
-    assert!(!service.get_status().await.can_resume_automation);
-    assert_eq!(
-        service
-            .set_automation_paused(false)
-            .await
-            .unwrap_err()
-            .code(),
-        "recovery_required"
-    );
-    backend.allow_restore();
-    service.restore_desktop().await.unwrap();
 }
 
 #[tokio::test]

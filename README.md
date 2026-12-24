@@ -109,13 +109,14 @@ Switching for a game and restoring afterwards have been confirmed on one Windows
 ## Tray, startup, testing, and recovery
 
 - Only one copy of Stretched X runs at a time. Opening it again shows the existing window.
-- On Windows, closing the window hides it when **Close to tray** is enabled. The tray provides **Show Stretched X**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
+- On Windows, closing the window hides it when **Close to tray** is enabled. The tray provides **Show Stretched X**, active-profile status, **Restore Desktop**, and **Quit**.
 - On Linux there is no background work, so there is no tray icon, closing the window quits, and the background settings are hidden.
 - **Start with OS** is opt-in and uses the official Tauri autostart plugin. A startup launch opens minimized.
-- **Pause automation** in the status line stops automatic switching until you resume it.
+- Automatic switching is always on while Stretched X runs. Turn off **Apply when game starts** in a profile to leave one game out, or quit the app to stop it completely.
+- Restoring the desktop while a game is running leaves that game alone until you start it again.
 - On a physical-switching backend, open **Displays**, select a saved profile under **Safe profile test**, and choose **Test profile**. The mode applies with a 15-second countdown; **Keep** retains it, while **Revert** or timeout restores the captured snapshot. The action is disabled when no profile or safe-restoration capability is available.
-- A physical apply always persists `recovery.json` first. It is cleared only after successful restoration. A restore failure leaves the journal in place, pauses automation, and raises a persistent critical banner.
-- At startup, a saved desktop left by a crash is restored automatically before automation begins, and a notification says so. If that fails, automation stays paused and the saved desktop is kept. **Restore Desktop** is available from the tray/sidebar, and graceful Quit attempts restoration before exiting.
+- A physical apply always persists `recovery.json` first. It is cleared only after successful restoration. A restore failure leaves the journal in place, stops automation, and raises a persistent critical banner. Automation starts again once the desktop is restored.
+- At startup, a saved desktop left by a crash is restored automatically before automation begins, and a notification says so. If that fails, automation waits and the saved desktop is kept. **Restore Desktop** is available from the tray/sidebar, and graceful Quit attempts restoration before exiting.
 - Gamescope profiles are launch-only, so Apply, Test, physical automation, and desktop restoration are unavailable on Linux by design.
 
 ## Architecture

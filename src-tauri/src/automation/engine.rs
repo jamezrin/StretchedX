@@ -114,6 +114,20 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         self.profiles = profiles;
     }
 
+    /// Starts over after the desktop was restored from outside the engine.
+    ///
+    /// Games it has already dealt with stay dealt with until they start again.
+    pub fn reset(&mut self, profiles: Vec<GameProfile>) {
+        self.layers.clear();
+        self.paused = false;
+        self.update_profiles(profiles);
+    }
+
+    /// Leaves the games in `running` alone until they start again.
+    pub fn leave_running(&mut self, running: &ProcessSnapshot) {
+        self.previous_matches = self.profile_matches(running);
+    }
+
     /// Drops every process no profile refers to, so unrelated churn never reaches the debouncer.
     pub fn watched_processes(&self, snapshot: ProcessSnapshot) -> ProcessSnapshot {
         snapshot.watching(

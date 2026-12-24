@@ -64,7 +64,6 @@ const status = {
     launchWrapping: true,
   },
   automationPaused: false,
-  canResumeAutomation: true,
   activeProfileIds: [],
   recovery: { state: "none" },
   startupErrors: [],

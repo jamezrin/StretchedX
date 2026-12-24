@@ -11,12 +11,10 @@ use crate::app::{AppService, AppStatus};
 const SHOW_ID: &str = "show";
 const STATUS_ID: &str = "active-status";
 const RESTORE_ID: &str = "restore";
-const PAUSE_ID: &str = "pause";
 const QUIT_ID: &str = "quit";
 
 pub struct TrayMenuState {
     status: MenuItem<tauri::Wry>,
-    pause: MenuItem<tauri::Wry>,
 }
 
 #[derive(Default)]
@@ -26,9 +24,8 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, SHOW_ID, "Show Stretched X", true, None::<&str>)?;
     let status = MenuItem::with_id(app, STATUS_ID, "No active profile", false, None::<&str>)?;
     let restore = MenuItem::with_id(app, RESTORE_ID, "Restore Desktop", true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, PAUSE_ID, "Pause Automation", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &status, &restore, &pause, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &status, &restore, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -36,7 +33,6 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             SHOW_ID => show_window(app),
             RESTORE_ID => restore_desktop(app.clone()),
-            PAUSE_ID => toggle_pause(app.clone()),
             QUIT_ID => graceful_quit(app.clone()),
             _ => {}
         })
@@ -56,7 +52,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
-    app.manage(TrayMenuState { status, pause });
+    app.manage(TrayMenuState { status });
     Ok(())
 }
 
@@ -70,15 +66,6 @@ pub fn update(app: &AppHandle, status: &AppStatus) {
         count => format!("{count} active profiles"),
     };
     let _ = menu.status.set_text(active_text);
-    let pause_text = if status.automation_paused {
-        "Resume Automation"
-    } else {
-        "Pause Automation"
-    };
-    let _ = menu.pause.set_text(pause_text);
-    let _ = menu
-        .pause
-        .set_enabled(!status.automation_paused || status.can_resume_automation);
 }
 
 pub fn show_window(app: &AppHandle) {
@@ -92,16 +79,7 @@ pub fn show_window(app: &AppHandle) {
 fn restore_desktop(app: AppHandle) {
     let service = app.state::<AppService>().inner().clone();
     tauri::async_runtime::spawn(async move {
-        let _ = service.set_automation_paused(true).await;
         let _ = service.restore_desktop().await;
-    });
-}
-
-fn toggle_pause(app: AppHandle) {
-    let service = app.state::<AppService>().inner().clone();
-    tauri::async_runtime::spawn(async move {
-        let paused = service.get_status().await.automation_paused;
-        let _ = service.set_automation_paused(!paused).await;
     });
 }
 

@@ -58,14 +58,6 @@ pub async fn restore_desktop(service: State<'_, AppService>) -> Result<(), AppEr
 }
 
 #[tauri::command]
-pub async fn set_automation_paused(
-    service: State<'_, AppService>,
-    paused: bool,
-) -> Result<(), AppError> {
-    service.set_automation_paused(paused).await
-}
-
-#[tauri::command]
 pub async fn test_profile(
     service: State<'_, AppService>,
     profile_id: Uuid,
