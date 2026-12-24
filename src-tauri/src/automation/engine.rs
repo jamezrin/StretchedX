@@ -55,6 +55,8 @@ pub struct AutomationEngine<B> {
     case_sensitivity: ExecutableCaseSensitivity,
     layers: Vec<ActiveProfileLayer>,
     previous_matches: BTreeMap<Uuid, BTreeSet<u32>>,
+    /// Profiles whose programs were just changed, so what runs now did not start now.
+    changed_programs: BTreeSet<Uuid>,
     paused: bool,
     clock: Box<dyn AutomationClock>,
 }
@@ -93,6 +95,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             case_sensitivity,
             layers: Vec::new(),
             previous_matches: BTreeMap::new(),
+            changed_programs: BTreeSet::new(),
             paused: false,
             clock: Box::new(clock),
         }
@@ -104,12 +107,23 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
     /// Replaces the configured profiles while keeping active layers.
     ///
-    /// Only edited profiles are evaluated afresh; an unchanged one whose apply failed is not
-    /// retried behind the user's back. Callers must not change a profile that has an active layer.
+    /// Edits save themselves, so an edit must never switch a game that is already running. It counts
+    /// from the game's next start. Only a profile that is new here is switched for at once. Callers
+    /// must not change a profile that has an active layer.
     pub fn update_profiles(&mut self, profiles: Vec<GameProfile>) {
+        let programs = |profiles: &[GameProfile], id: Uuid| {
+            profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map(|profile| profile.game.executable_matchers.clone())
+        };
         self.previous_matches.retain(|id, _| {
-            let is_saved = |profile: &&GameProfile| profile.id == *id;
-            self.profiles.iter().find(is_saved) == profiles.iter().find(is_saved)
+            let saved = programs(&profiles, *id);
+            let unchanged = saved == programs(&self.profiles, *id);
+            if saved.is_some() && !unchanged {
+                self.changed_programs.insert(*id);
+            }
+            unchanged
         });
         self.profiles = profiles;
     }
@@ -126,6 +140,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     /// Leaves the games in `running` alone until they start again.
     pub fn leave_running(&mut self, running: &ProcessSnapshot) {
         self.previous_matches = self.profile_matches(running);
+        self.changed_programs.clear();
     }
 
     /// Drops every process no profile refers to, so unrelated churn never reaches the debouncer.
@@ -149,6 +164,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         }
 
         let matches = self.profile_matches(&snapshot);
+        let changed_programs = std::mem::take(&mut self.changed_programs);
         self.update_active_processes(&matches);
 
         let mut events = Vec::new();
@@ -167,6 +183,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             .iter()
             .filter(|profile| profile.enabled && profile.automation_rules.apply_on_process_start)
             .filter(|profile| !self.is_active(profile.id))
+            .filter(|profile| !changed_programs.contains(&profile.id))
             .filter(|profile| {
                 matches
                     .get(&profile.id)

@@ -927,6 +927,25 @@ impl AppService {
         self.restore_desktop_internal(RestoreReason::User).await
     }
 
+    /// Gives up on a saved desktop that cannot be read, and watches for games again. The damaged
+    /// file was copied when it was found. A desktop that can still be restored is never forgotten.
+    pub async fn forget_saved_desktop(&self) -> Result<(), AppError> {
+        self.ensure_running()?;
+        let _display_gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
+        let unreadable = matches!(
+            &self.inner.status.read().await.recovery,
+            RecoveryState::Failed { error } if RecoveryJournal::is_unreadable(error)
+        );
+        if !unreadable {
+            return Err(AppError::validation(
+                "nothing_to_forget",
+                "Your saved desktop can still be restored.",
+            ));
+        }
+        self.clear_journal_and_restart(RestoreReason::User).await
+    }
+
     async fn restore_desktop_internal(&self, reason: RestoreReason) -> Result<(), AppError> {
         let _display_gate = self.inner.display_gate.lock().await;
         if reason != RestoreReason::Shutdown {
@@ -941,7 +960,15 @@ impl AppService {
         }
 
         let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
-        if let Some(snapshot) = journal.load()? {
+        let saved = match journal.load() {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.set_recovery_failure(error.clone()).await;
+                self.emit_status().await;
+                return Err(error);
+            }
+        };
+        if let Some(snapshot) = saved {
             if let Err(error) = self.inner.backend.restore(&snapshot).await {
                 self.report_failed_restore(&error).await;
                 return Err(error);
@@ -951,13 +978,7 @@ impl AppService {
         {
             return Ok(());
         }
-        if let Err(error) = journal.clear() {
-            self.set_recovery_failure(error.clone()).await;
-            self.inner.events.emit(AppEvent::Critical(error.clone()));
-            self.emit_status().await;
-            return Err(error);
-        }
-        self.restart_automation(reason).await
+        self.clear_journal_and_restart(reason).await
     }
 
     async fn restore_change(
@@ -970,6 +991,10 @@ impl AppService {
             self.report_failed_restore(&error).await;
             return Err(error);
         }
+        self.clear_journal_and_restart(reason).await
+    }
+
+    async fn clear_journal_and_restart(&self, reason: RestoreReason) -> Result<(), AppError> {
         if let Err(error) = RecoveryJournal::new(self.inner.paths.recovery_path()).clear() {
             self.set_recovery_failure(error.clone()).await;
             self.inner.events.emit(AppEvent::Critical(error.clone()));

@@ -943,33 +943,6 @@ async fn automation_applies_and_restores_while_unrelated_processes_churn() {
     service.shutdown().await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn saving_a_corrected_profile_retries_it_while_its_game_is_still_running() {
-    let temp = TempDir::new().unwrap();
-    let backend = FakeBackend::default();
-    let service = service(&temp, backend.clone(), Arc::default()).await;
-    let id = Uuid::new_v4();
-    let mut saved = profile(id, "game.exe");
-    service.save_profile(saved.clone()).await.unwrap();
-    let source = Arc::new(BusySource::default());
-    source.start("game.exe");
-    backend.fail_apply.store(true, Ordering::Release);
-    service.start_automation(source).await.unwrap();
-    let_watcher_poll(6).await;
-    assert_eq!(backend.count(&format!("apply:{id}")), 1);
-
-    backend.fail_apply.store(false, Ordering::Release);
-    saved.display_settings.refresh_rate_millihertz = None;
-    service.save_profile(saved).await.unwrap();
-    let_watcher_poll(4).await;
-
-    assert_eq!(
-        service.get_status().await.active_profile_ids,
-        BTreeSet::from([id])
-    );
-    service.shutdown().await.unwrap();
-}
-
 /// A service that watches one game, `game.exe`, and has seen the programs in `running` start.
 async fn watching(
     temp: &TempDir,
@@ -1324,4 +1297,126 @@ async fn a_change_that_could_not_be_undone_counts_as_a_failed_restore() {
     service.apply_profile(id).await.unwrap_err();
 
     assert!(service.get_status().await.restore_failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_never_switches_a_game_that_is_already_running() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    backend.fail_apply.store(true, Ordering::Release);
+    let (service, source, id) = watching(&temp, &backend, &["game.exe", "tool.exe"]).await;
+    backend.fail_apply.store(false, Ordering::Release);
+    let applied = format!("apply:{id}");
+    assert_eq!(backend.count(&applied), 1);
+
+    let mut edited = profile(id, "game.exe");
+    edited.display_settings.refresh_rate_millihertz = None;
+    service.save_profile(edited.clone()).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 1);
+
+    edited.game.executable_matchers.push(ExecutableMatcher {
+        executable_name: "tool.exe".into(),
+    });
+    service.save_profile(edited).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 1);
+    drop(source);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edited_game_switches_the_next_time_it_starts() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &["other.exe"]).await;
+    let applied = format!("apply:{id}");
+
+    service
+        .save_profile(profile(id, "other.exe"))
+        .await
+        .unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 0);
+
+    source.stop("other.exe");
+    let_watcher_poll(4).await;
+    source.start("other.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_started_right_after_an_edit_still_switches() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+
+    let mut edited = profile(id, "game.exe");
+    edited.display_settings.refresh_rate_millihertz = None;
+    service.save_profile(edited).await.unwrap();
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_added_while_it_runs_still_switches_at_once() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, _source, _) = watching(&temp, &backend, &["other.exe"]).await;
+    let added = Uuid::new_v4();
+
+    service
+        .save_profile(profile(added, "other.exe"))
+        .await
+        .unwrap();
+    let_watcher_poll(4).await;
+
+    assert_eq!(backend.count(&format!("apply:{added}")), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_damaged_recovery_file_can_be_left_behind() {
+    let temp = TempDir::new().unwrap();
+    let journal = temp.path().join("recovery.json");
+    std::fs::write(&journal, "{ damaged").unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    assert!(service.get_status().await.automation_paused);
+
+    service.forget_saved_desktop().await.unwrap();
+
+    assert!(!journal.exists());
+    let copies = std::fs::read_dir(temp.path())
+        .unwrap()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.as_ref().unwrap().path())
+                .is_ok_and(|contents| contents == "{ damaged")
+        })
+        .count();
+    assert_eq!(copies, 1);
+    assert_eq!(service.get_status().await.recovery, RecoveryState::None);
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_readable_saved_desktop_is_never_forgotten() {
+    let temp = TempDir::new().unwrap();
+    let journal = RecoveryJournal::new(temp.path().join("recovery.json"));
+    let backend = FakeBackend::default();
+    journal.write(&backend.snapshot().await.unwrap()).unwrap();
+    let service = service(&temp, backend, Arc::default()).await;
+
+    let error = service.forget_saved_desktop().await.unwrap_err();
+
+    assert_eq!(error.code(), "nothing_to_forget");
+    assert!(journal.load().unwrap().is_some());
 }
