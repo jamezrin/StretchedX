@@ -1,16 +1,19 @@
 //! What lies above the page and has to be answered or closed first.
 
 use gpui::{
-    App, BoxShadow, Div, Entity, FocusHandle, Role, SharedString, Stateful, Window, div, hsla,
-    prelude::*, px, relative, rgb, rgba,
+    AnyElement, App, BoxShadow, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful,
+    Window, div, hsla, prelude::*, px, relative, rgb, rgba, text,
 };
+use uuid::Uuid;
 
 use super::{
-    controls::{Press, button, cross, heading, strip},
+    controls::{Press, button, cross, heading, outlined, primary, strip},
     model::Model,
+    shell::Shell,
     theme::{BAD, LINE, PANEL, SOFT},
     title_bar,
 };
+use crate::words::test_question;
 
 const VEIL: u32 = 0x1113_13c7;
 
@@ -57,6 +60,150 @@ pub fn frame(name: impl Into<SharedString>, focus: &FocusHandle) -> Stateful<Div
         .shadow(vec![
             BoxShadow::new(px(0.), px(18.), hsla(0., 0., 0., 0.5)).blur_radius(px(50.)),
         ])
+}
+
+/// A question, or something to read, that is open above the page.
+pub struct Question {
+    pub about: About,
+    pub frame: FocusHandle,
+    /// The answer that has the focus at first.
+    first: FocusHandle,
+    /// An answer was given and is being carried out.
+    pub waiting: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    Test,
+    Removal(Uuid),
+    Stretching,
+}
+
+impl Question {
+    pub fn new(about: About, window: &mut Window, cx: &mut App) -> Self {
+        let first = cx.focus_handle();
+        window.focus(&first, cx);
+        Self {
+            about,
+            frame: cx.focus_handle(),
+            first,
+            waiting: false,
+        }
+    }
+
+    /// The first answer, which has the focus when the question appears.
+    fn first(&self, answer: Stateful<Div>, usable: bool) -> Stateful<Div> {
+        answer.track_focus(&self.first.clone().tab_stop(usable))
+    }
+}
+
+impl Shell {
+    pub(super) fn question(&self, question: &Question, cx: &Context<Self>) -> AnyElement {
+        match question.about {
+            About::Test => self.test_question(question, cx).into_any_element(),
+            About::Removal(id) => self.removal(question, id, cx).into_any_element(),
+            About::Stretching => stretching(question, cx).into_any_element(),
+        }
+    }
+
+    fn test_question(&self, question: &Question, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let model = self.model.read(cx);
+        let usable = !model.busy();
+        let text = model.status().and_then(test_question).unwrap_or_default();
+        let text = div()
+            .id("time-left")
+            .role(Role::Timer)
+            .aria_label(text.clone())
+            .child(text);
+        let back = primary("end-test", "Go back now").px(px(14.)).py(px(9.));
+        let back = question.first(back, usable).press(
+            usable,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::end_test)),
+        );
+        let keep = answer("keep-test", "Keep it").press(
+            usable,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::keep_test)),
+        );
+        ask(question, "Does this look right?", text, [back, keep]).role(Role::AlertDialog)
+    }
+
+    fn removal(
+        &self,
+        question: &Question,
+        id: Uuid,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        const ABOUT: &str =
+            "Stretched X stops switching your screen for it. The game itself stays installed.";
+        let mut games = self.model.read(cx).profiles().iter();
+        let game = games.find(|game| game.id == id);
+        let name = game.map_or("this game", |game| &game.game.name);
+        let usable = !question.waiting;
+        let keep = question.first(answer("keep-game", "Keep"), usable).press(
+            usable,
+            cx.listener(|shell, _, window, cx| shell.close_dialog(window, cx)),
+        );
+        let remove = answer("confirm-removal", "Remove")
+            .text_color(rgb(BAD))
+            .border_color(rgb(BAD))
+            .press(
+                usable,
+                cx.listener(move |shell, _, window, cx| shell.remove(id, window, cx)),
+            );
+        ask(
+            question,
+            format!("Remove {name}?"),
+            text!(ABOUT),
+            [keep, remove],
+        )
+        .role(Role::AlertDialog)
+    }
+}
+
+/// How to turn on what stretching needs.
+fn stretching(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    const HELP: [&str; 3] = [
+        "NVIDIA: open NVIDIA Control Panel, then “Adjust desktop size and position”. Choose “Full-screen” and perform scaling on the GPU.",
+        "AMD: open AMD Software, then Settings and Display. Turn on GPU Scaling and choose “Full panel”.",
+        "Other graphics cards have a similar display scaling setting.",
+    ];
+    let lines = HELP.into_iter().enumerate();
+    let lines = lines.map(|(index, line)| div().child(text!(id = ("help", index), line)));
+    let close = question.first(answer("close-help", "Close"), true).press(
+        true,
+        cx.listener(|shell, _, window, cx| shell.close_dialog(window, cx)),
+    );
+    let lines = div().flex().flex_col().gap(px(8.)).children(lines);
+    ask(question, "Turn on full-screen scaling", lines, [close])
+}
+
+fn answer(id: &'static str, label: &'static str) -> Stateful<Div> {
+    outlined(id, label).px(px(13.)).py(px(8.))
+}
+
+fn ask(
+    question: &Question,
+    name: impl Into<SharedString>,
+    about: impl IntoElement,
+    answers: impl IntoIterator<Item = Stateful<Div>>,
+) -> Stateful<Div> {
+    let name = name.into();
+    frame(name.clone(), &question.frame)
+        .child(
+            div()
+                .id("about")
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(11.))
+                .px(px(18.))
+                .pt(px(16.))
+                .pb(px(16.))
+                .child(title(name))
+                .child(about),
+        )
+        .child(foot().justify_end().gap(px(8.)).children(answers))
 }
 
 pub fn title(text: impl Into<SharedString>) -> Stateful<Div> {

@@ -12,7 +12,7 @@ use super::{
         Dismiss, LIST, NextControl, NextItem, Press, PreviousControl, PreviousItem, backdrop,
         button, heading, menu_list, move_focus,
     },
-    dialogs::{problem, veil},
+    dialogs::{About, Question, problem, veil},
     model::{Command, Model},
     text_field,
     theme::{self, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
@@ -47,13 +47,19 @@ pub enum Page {
 /// What has to be answered or closed before anything else.
 enum Dialog {
     Add(Entity<AddGame>),
+    Question(Question),
 }
 
 impl Dialog {
     fn focus(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Add(add) => add.read(cx).focus().clone(),
+            Self::Question(question) => question.frame.clone(),
         }
+    }
+
+    fn is_test(&self) -> bool {
+        matches!(self, Self::Question(question) if question.about == About::Test)
     }
 }
 
@@ -84,8 +90,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&model, |shell, _, cx| {
+        cx.observe_in(&model, window, |shell, _, window, cx| {
             shell.follow_choice(cx);
+            shell.follow_test(window, cx);
             cx.notify();
         })
         .detach();
@@ -121,6 +128,7 @@ impl Shell {
             moving: false,
         };
         shell.follow_choice(cx);
+        shell.follow_test(window, cx);
         shell
     }
 
@@ -146,7 +154,9 @@ impl Shell {
 
     pub(super) fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        self.close_dialog(window, cx);
+        if !self.dialog.as_ref().is_some_and(Dialog::is_test) {
+            self.close_dialog(window, cx);
+        }
         self.page = page;
         cx.notify();
     }
@@ -234,9 +244,62 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
+        // One question at a time, and the focus returns to where it was before the first.
+        if self.dialog.is_none() {
+            self.opener = window.focused(cx);
+        }
+        if about != About::Test {
+            self.model.update(cx, Model::dismiss_problem);
+        }
+        self.dialog = Some(Dialog::Question(Question::new(about, window, cx)));
+        cx.notify();
+    }
+
+    /// Asks about a test for as long as there is one, also in a window that was opened meanwhile.
+    fn follow_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let testing = self.model.read(cx).countdown().is_some();
+        let asking = self.dialog.as_ref().is_some_and(Dialog::is_test);
+        if testing && !asking {
+            self.ask(About::Test, window, cx);
+        } else if asking && !testing {
+            self.close_dialog(window, cx);
+        }
+    }
+
+    /// Escape. During a test this is an answer too.
+    fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.as_ref().is_some_and(Dialog::is_test) {
+            self.model.update(cx, Model::end_test);
+        } else {
+            self.close_dialog(window, cx);
+        }
+    }
+
+    pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.take().is_some() {
             self.give_focus_back(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.wait_for_answer(true, cx);
+        let removing = self.model.update(cx, |model, cx| model.remove(id, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let removed = removing.await;
+            // The window may be gone by now.
+            let _ = this.update_in(cx, |shell, window, cx| match removed {
+                Ok(()) => shell.close_dialog(window, cx),
+                Err(_) => shell.wait_for_answer(false, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn wait_for_answer(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if let Some(Dialog::Question(question)) = &mut self.dialog {
+            question.waiting = waiting;
             cx.notify();
         }
     }
@@ -269,12 +332,12 @@ impl Render for Shell {
         let games = self.game_list(window, cx).into_any_element();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
             Dialog::Add(add) => veil(add.clone(), window),
+            Dialog::Question(question) => veil(self.question(question, cx), window),
         });
-        // A dialog shows it itself.
-        let problem = if dialog.is_none() {
-            problem(&self.model, cx)
-        } else {
-            None
+        // Where someone adds a game, it is shown among the games.
+        let problem = match &self.dialog {
+            Some(Dialog::Add(_)) => None,
+            _ => problem(&self.model, cx),
         };
         let app = div()
             .relative()
@@ -298,7 +361,7 @@ impl Render for Shell {
                 if shell.menu_open {
                     shell.close_menu(window, cx);
                 } else {
-                    shell.close_dialog(window, cx);
+                    shell.dismiss_dialog(window, cx);
                 }
             }))
             .on_action(cx.listener(|shell, _: &NextControl, window, cx| {
@@ -317,13 +380,13 @@ impl Render for Shell {
                     .child(games)
                     .child(div().flex_1().min_w_0().h_full().child(page)),
             )
+            .children(dialog)
             .children(problem.map(|problem| {
                 problem
                     .left(RAIL_WIDTH + px(20.))
                     .right(px(20.))
                     .bottom(px(72.))
             }))
-            .children(dialog)
             .when(self.menu_open, |app| {
                 let shell = cx.entity();
                 app.child(backdrop(move |window, cx| {

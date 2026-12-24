@@ -13,6 +13,7 @@ use super::{
     controls::{
         Press, heading, link, outlined, primary, scroll_area, segment, select, strip, switch,
     },
+    dialogs::About,
     model::Model,
     programs::programs_field,
     shell::Shell,
@@ -168,7 +169,7 @@ impl Shell {
             && target_display(game, model.displays(), page.launch_only).is_some();
         let saving = model.saving();
 
-        let mut parts = vec![head(&page).into_any_element()];
+        let mut parts = vec![head(&page, cx).into_any_element()];
         parts.extend(notice.map(|notice| {
             strip("notice", theme::tone(notice.tone))
                 .role(Role::Note)
@@ -211,7 +212,7 @@ impl Shell {
             .when(!page.launch_only, |fields| {
                 let shown = settings.scaling_mode == ScalingMode::Stretch
                     && settings.game_resolution != settings.output_resolution;
-                fields.child(stretch_note(shown))
+                fields.child(stretch_note(shown, cx))
             })
             .child(self.monitor(page, cx))
     }
@@ -510,14 +511,18 @@ fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx
     });
 }
 
-fn head(page: &Page) -> impl IntoElement + use<> {
+fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    let about = About::Removal(page.game.id);
     div()
         .flex()
         .items_baseline()
         .justify_between()
         .gap(px(12.))
         .child(heading(page.game.game.name.clone()).min_w_0())
-        .child(link("remove-game", "Remove game", SOFT).press(page.usable, |_, _, _| {}))
+        .child(link("remove-game", "Remove game", SOFT).press(
+            page.usable,
+            cx.listener(move |shell, _, window, cx| shell.ask(about, window, cx)),
+        ))
 }
 
 /// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.
@@ -542,7 +547,7 @@ fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
 }
 
 /// Keeps its place while it is hidden, so that nothing below it moves.
-fn stretch_note(shown: bool) -> impl IntoElement {
+fn stretch_note(shown: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     const NOTE: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
     const HELP: &str = "Show me how";
     let note = div()
@@ -556,7 +561,10 @@ fn stretch_note(shown: bool) -> impl IntoElement {
         .text_color(rgb(SOFT));
     if shown {
         note.child(text!(NOTE))
-            .child(link("show-stretch-help", HELP, INK).press(true, |_, _, _| {}))
+            .child(link("show-stretch-help", HELP, INK).press(
+                true,
+                cx.listener(|shell, _, window, cx| shell.ask(About::Stretching, window, cx)),
+            ))
     } else {
         // Without a name and a role, screen readers pass over it too.
         note.invisible().child(NOTE).child(HELP)

@@ -64,6 +64,21 @@ pub fn desktop_not_restored(status: &AppStatus) -> bool {
         )
 }
 
+/// What a test asks, or `None` when there is none.
+pub fn test_question(status: &AppStatus) -> Option<String> {
+    let seconds = status.test_seconds_remaining?;
+    // The test is over, but its screen is still there.
+    if status.restore_failed {
+        return Some(
+            "Stretched X couldn’t put your desktop back. Try again, or keep it as it is.".into(),
+        );
+    }
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    Some(format!(
+        "Your desktop comes back in {seconds} {unit} unless you keep it."
+    ))
+}
+
 /// The desktop is back, but watching for games could not start again.
 fn stopped_watching(status: &AppStatus) -> bool {
     status.automation_paused && status.recovery == RecoveryState::None

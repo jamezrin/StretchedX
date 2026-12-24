@@ -11,7 +11,7 @@ use stretchedx_lib::{
     error::AppError,
     words::{
         Picture, RestoreAction, StatusLine, Tone, diagnostics, explain, game_detail, page_notice,
-        picture, restore_action, status_line,
+        picture, restore_action, status_line, test_question,
     },
 };
 use uuid::Uuid;
@@ -545,4 +545,27 @@ fn diagnostics_carry_the_codes_but_nothing_personal() {
     assert!(text.contains("write_settings_failed · Could not access ~/x"));
     assert!(text.contains("windows_refused_display_mode · 87 · refused"));
     assert!(!text.contains(&home()) && !text.contains("GSM5B08"));
+}
+
+#[test]
+fn a_test_asks_until_when_or_what_to_do_when_it_cannot_end() {
+    let testing = |seconds, restore_failed| AppStatus {
+        test_seconds_remaining: seconds,
+        restore_failed,
+        ..windows()
+    };
+
+    assert_eq!(test_question(&testing(None, true)), None);
+    assert_eq!(
+        test_question(&testing(Some(2), false)).unwrap(),
+        "Your desktop comes back in 2 seconds unless you keep it."
+    );
+    assert_eq!(
+        test_question(&testing(Some(1), false)).unwrap(),
+        "Your desktop comes back in 1 second unless you keep it."
+    );
+    assert_eq!(
+        test_question(&testing(Some(9), true)).unwrap(),
+        "Stretched X couldn’t put your desktop back. Try again, or keep it as it is."
+    );
 }
