@@ -1228,6 +1228,11 @@ impl AppService {
         self.inner.capabilities.physical_switching && self.inner.capabilities.snapshot_restoration
     }
 
+    /// Whether to begin without a window. `asked` is set for a start at sign-in.
+    pub async fn starts_minimised(&self, asked: bool) -> bool {
+        self.runs_in_background() && (asked || self.inner.settings.read().await.start_minimised)
+    }
+
     pub fn close_to_tray(&self) -> bool {
         self.runs_in_background() && self.inner.close_to_tray.load(Ordering::Acquire)
     }
