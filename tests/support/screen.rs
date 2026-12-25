@@ -104,14 +104,15 @@ impl Screen {
         View::new(window, cx)
     }
 
-    /// Waits until the window looks a certain way, and returns it.
+    /// Waits until the window looks a certain way and its buttons can be used, and returns it.
     pub async fn see(
         &self,
         cx: &mut TestAppContext,
         mut what: impl FnMut(&mut View) -> bool,
     ) -> View {
         self.wait(cx, |cx| {
-            !cx.windows().is_empty() && what(&mut self.window(cx))
+            let settled = self.model.read_with(cx, |model, _| !model.busy());
+            settled && !cx.windows().is_empty() && what(&mut self.window(cx))
         })
         .await;
         self.window(cx)

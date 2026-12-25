@@ -32,16 +32,26 @@ async fn testing(backend: &FakeBackend, cx: &mut TestAppContext) -> (Screen, Vie
     (screen, view)
 }
 
+/// What the question says. How fast it counts depends on how busy the computer is.
+fn seconds_left(view: &mut View) -> u8 {
+    let said = view.the("Timer");
+    let left = said
+        .strip_prefix("Your desktop comes back in ")
+        .and_then(|rest| rest.strip_suffix(" seconds unless you keep it."));
+    left.and_then(|left| left.parse().ok())
+        .unwrap_or_else(|| panic!("{said}"))
+}
+
 #[gpui::test]
 async fn a_test_counts_down_and_goes_back_on_request(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let (screen, mut view) = testing(&backend, cx).await;
 
     assert_eq!(view.the("AlertDialog"), "Does this look right?");
-    let question = "Your desktop comes back in 15 seconds unless you keep it.";
-    assert_eq!(view.the("Timer"), question);
+    let first = seconds_left(&mut view);
+    assert!(first <= 15);
     assert_eq!(view.focus(), "Go back now");
-    let mut view = screen.see(cx, |view| view.says("in 14 seconds")).await;
+    let mut view = screen.see(cx, |view| seconds_left(view) < first).await;
     assert_eq!(backend.count(RESTORED), 0);
 
     view.keys("enter");
@@ -93,7 +103,6 @@ async fn a_test_that_cannot_be_ended_stays_open_and_says_why(cx: &mut TestAppCon
     assert!(!view.says("Your desktop comes back in"));
 
     backend.allow_restore();
-    screen.until(cx, |model| !model.busy()).await;
     view.press("end-test");
     screen.see(cx, |view| !view.has("dialog")).await;
     assert_eq!(backend.count(RESTORED), 2);

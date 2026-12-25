@@ -379,10 +379,14 @@ fn start(
 }
 
 impl TestApp {
+    /// Waits until this is so and nothing is changing the screen any more, because until then the
+    /// app takes no other request to change it.
     pub async fn until(&self, cx: &mut TestAppContext, what: impl Fn(&Model) -> bool) {
         let model = self.model.clone();
-        self.wait(cx, |cx| model.read_with(cx, |model, _| what(model)))
-            .await;
+        self.wait(cx, |cx| {
+            model.read_with(cx, |model, _| !model.busy() && what(model))
+        })
+        .await;
     }
 
     /// Waits for real work on the other threads.

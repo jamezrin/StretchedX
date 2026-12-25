@@ -142,7 +142,7 @@ async fn applying_uses_the_edit_made_just_before(cx: &mut TestAppContext) {
         model.apply(cx);
     });
     app.until(cx, |model| {
-        !model.status().unwrap().active_profile_ids.is_empty() && !model.busy()
+        !model.status().unwrap().active_profile_ids.is_empty()
     })
     .await;
 

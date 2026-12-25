@@ -511,7 +511,6 @@ async fn apply_and_test_wait_until_the_desktop_is_back(cx: &mut TestAppContext) 
 
     view.press("restore");
     let mut view = screen.see(cx, |view| !view.has("restore")).await;
-    screen.until(cx, |model| !model.busy()).await;
     view.press("test");
     screen
         .until(cx, |model| model.countdown() == Some(15))
