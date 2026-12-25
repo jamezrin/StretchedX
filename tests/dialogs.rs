@@ -320,6 +320,26 @@ async fn stretched_x_turns_on_scaling_for_those_who_ask(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_driver_that_stretches_already_is_not_said_to_need_it(cx: &mut TestAppContext) {
+    const ALREADY: &str =
+        "This is already on in your NVIDIA driver, so nothing has to change there.";
+    let mut monitor = display("display-1", "LG UltraGear", &[(2560, 1440), (1920, 1440)]);
+    monitor.scaling_driver = Some(GpuVendor::Nvidia);
+    monitor.scaling_on = true;
+    let backend = FakeBackend::with_displays(vec![monitor]);
+    let screen = open(backend, vec![game("Rust")], cx).await;
+    let mut view = window(&screen, cx);
+
+    assert!(view.says(ALREADY) && !view.says("Stretch needs this"));
+    assert!(view.has("use-driver-scaling"));
+
+    // While a game's settings are on, it may be Stretched X that turned it on.
+    view.press("test");
+    screen.until(cx, |model| model.countdown().is_some()).await;
+    assert!(!view.says(ALREADY) && view.says("Stretch needs this"));
+}
+
+#[gpui::test]
 async fn scaling_can_still_be_turned_on_by_hand(cx: &mut TestAppContext) {
     let screen = open(on_a_card_by(GpuVendor::Nvidia), vec![game("Rust")], cx).await;
     let mut view = window(&screen, cx);

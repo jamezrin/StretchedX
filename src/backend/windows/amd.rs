@@ -462,6 +462,10 @@ impl ScalingDriver for AmdDriver {
         })
     }
 
+    fn fills_screen(&self, setting: &Value) -> bool {
+        is_full_panel(setting)
+    }
+
     fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
         self.change(display_id, |controls| {
             let now = controls.setting()?;
@@ -490,6 +494,11 @@ impl ScalingDriver for AmdDriver {
             Ok(())
         })
     }
+}
+
+fn is_full_panel(setting: &Value) -> bool {
+    Setting::deserialize(setting)
+        .is_ok_and(|setting| setting.gpu_scaling && setting.mode == Some(FULL_PANEL))
 }
 
 impl VibranceDriver for AmdDriver {
@@ -653,6 +662,17 @@ mod tests {
         assert_eq!(number(offset_of!(CustomColor, saturation_range)), 8);
         assert_eq!(number(offset_of!(CustomColor, saturation)), 9);
         assert_eq!(number(offset_of!(CustomColor, set_saturation)), 10);
+    }
+
+    #[test]
+    fn full_panel_counts_only_while_the_graphics_card_scales() {
+        let set = |gpu_scaling, mode| {
+            is_full_panel(&serde_json::to_value(Setting { gpu_scaling, mode }).unwrap())
+        };
+        assert!(set(true, Some(FULL_PANEL)));
+        assert!(!set(false, Some(FULL_PANEL)));
+        assert!(!set(true, Some(FULL_PANEL + 1)) && !set(true, None));
+        assert!(!is_full_panel(&Value::Null));
     }
 
     #[test]

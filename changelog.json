@@ -13,7 +13,7 @@
       },
       {
         "kind": "new",
-        "text": "Turn on full-screen scaling in your graphics driver from the game's page. It works on NVIDIA cards. On AMD cards it is experimental and nobody has tried it yet, so please tell us how it goes."
+        "text": "Turn on full-screen scaling in your graphics driver from the game's page. If it is on already, your driver is left as it is, so the monitor doesn't go dark for that. It works on NVIDIA cards. On AMD cards it is experimental and nobody has tried it yet, so please tell us how it goes."
       },
       {
         "kind": "new",

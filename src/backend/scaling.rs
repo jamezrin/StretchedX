@@ -26,6 +26,11 @@ pub trait ScalingDriver: Send + Sync {
     /// another vendor's card are left out, because a computer can have both.
     fn settings(&self) -> Result<Vec<(String, Value)>, AppError>;
 
+    /// Whether a monitor with this setting, from [`Self::settings`], already gets every picture
+    /// stretched over all of it. Then there is nothing to change, and a change could make the
+    /// monitor go dark for a moment.
+    fn fills_screen(&self, setting: &Value) -> bool;
+
     /// Makes the graphics card stretch every picture over the whole monitor.
     fn fill_screen(&self, display_id: &str) -> Result<(), AppError>;
 
@@ -40,6 +45,10 @@ impl<T: ScalingDriver + ?Sized> ScalingDriver for Arc<T> {
 
     fn settings(&self) -> Result<Vec<(String, Value)>, AppError> {
         (**self).settings()
+    }
+
+    fn fills_screen(&self, setting: &Value) -> bool {
+        (**self).fills_screen(setting)
     }
 
     fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
@@ -74,8 +83,9 @@ impl<B: DisplayBackend> ScaledBackend<B> {
         }
     }
 
-    /// The driver of a monitor and how it is set, or `None` when no driver has that monitor.
-    fn scaling_of(&self, display_id: &str) -> Result<Option<DriverScaling>, AppError> {
+    /// What has to change for a monitor to be filled: its driver and how it is set. `None` when no
+    /// driver has that monitor, or when it is filled already.
+    fn scaling_to_change(&self, display_id: &str) -> Result<Option<DriverScaling>, AppError> {
         let mut failure = None;
         for driver in &self.drivers {
             match driver.settings() {
@@ -84,7 +94,7 @@ impl<B: DisplayBackend> ScaledBackend<B> {
                         .into_iter()
                         .find(|(id, _)| id.eq_ignore_ascii_case(display_id));
                     if let Some((display_id, setting)) = found {
-                        return Ok(Some(DriverScaling {
+                        return Ok((!driver.fills_screen(&setting)).then(|| DriverScaling {
                             vendor: driver.vendor(),
                             display_id,
                             setting,
@@ -145,8 +155,9 @@ impl<B: DisplayBackend> DisplayBackend for ScaledBackend<B> {
                 Vec::new()
             });
             for display in &mut displays {
-                if settings.iter().any(|(id, _)| *id == display.id) {
+                if let Some((_, setting)) = settings.iter().find(|(id, _)| *id == display.id) {
                     display.scaling_driver = Some(driver.vendor());
+                    display.scaling_on = driver.fills_screen(setting);
                 }
             }
         }
@@ -156,7 +167,7 @@ impl<B: DisplayBackend> DisplayBackend for ScaledBackend<B> {
     async fn snapshot(&self, profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         let mut snapshot = self.screen.snapshot(profile).await?;
         if wants_scaling(&profile.display_settings) {
-            match self.scaling_of(&profile.target_display_id) {
+            match self.scaling_to_change(&profile.target_display_id) {
                 Ok(scaling) => snapshot.driver_scaling.extend(scaling),
                 // Without the old setting it is not changed either.
                 Err(error) => self.failed(NOT_TURNED_ON, &error),

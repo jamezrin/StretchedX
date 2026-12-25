@@ -879,6 +879,7 @@ fn display_from_target(
         available_modes,
         primary,
         scaling_driver: None,
+        scaling_on: false,
         vibrance_driver: None,
     })
 }
