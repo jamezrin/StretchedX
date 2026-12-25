@@ -310,6 +310,10 @@ impl Windows {
             let bounds = cx.update(|cx| Bounds::centered(None, with_edges(SIZE), cx));
             (WindowBounds::Windowed(bounds), Page::default())
         });
+        let wanted = match bounds {
+            WindowBounds::Windowed(bounds) => Some(bounds.size),
+            _ => None,
+        };
         let options = WindowOptions {
             window_bounds: Some(bounds),
             window_min_size: Some(with_edges(SMALLEST)),
@@ -341,6 +345,14 @@ impl Windows {
             .await?;
         self.window = Some(window);
         window.update(cx, |_, window, cx| {
+            // GPUI creates the window on a monitor that Windows picks and then moves it. If the
+            // two monitors have different scales, Windows changes the size on the way.
+            if cfg!(windows)
+                && let Some(wanted) = wanted
+                && differs(window.viewport_size(), wanted)
+            {
+                window.resize(wanted);
+            }
             cx.activate(true);
             window.activate_window();
         })
@@ -402,6 +414,12 @@ impl Windows {
             });
         }
     }
+}
+
+/// Whether two sizes differ by more than rounding to whole pixels explains.
+fn differs(one: Size<Pixels>, other: Size<Pixels>) -> bool {
+    let apart = |one: Pixels, other: Pixels| (one - other).abs() > px(1.);
+    apart(one.width, other.width) || apart(one.height, other.height)
 }
 
 /// On Linux the window's own shadow is a part of it.
