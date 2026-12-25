@@ -222,7 +222,15 @@ How to read this:
 | Closed to the tray | 9.7 MB | 18 MB | 0.87% | within 15 MB, just over 0.8% |
 | Started hidden | 6.6 MB | 11 MB | 1.1% | within 15 MB, over 0.8% |
 
-The app lists the running programs twice a second to notice games. That is the likely cause of the processor use while hidden, not yet proven.
+That build listed the running programs twice a second to notice games. Since `ac362eb` the app does so once a second while no game runs, and a second time after 250 ms when one seems to have started. Measured in the same few minutes (15 s to settle, then 40 s):
+
+| State | Private working set | Processor, of one core |
+| --- | --- | --- |
+| Before, started hidden | 6.6 MB | 1.33% |
+| After, started hidden | 6.6 MB | 0.55% |
+| After, closed to the tray | 9.1 MB | 0.39% |
+
+Both hidden states are now within the limits. Not used: WMI events, because WMI polls as well and Microsoft recommends more than 5 minutes between its polls; ETW, because it needs administrator rights or the Performance Log Users group.
 
 What a GPUI version would have to handle:
 
