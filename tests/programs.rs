@@ -4,7 +4,10 @@ use stretchedx_lib::{
     app::FoundGames,
     error::AppError,
     integrations::steam::SteamGame,
-    programs::{Program, icon_png, installed_steam_game, listable_programs, program_name},
+    process::{is_wine, program_in_wine},
+    programs::{
+        Program, icon_png, installed_steam_game, linux_games, listable_programs, program_name,
+    },
 };
 
 const WINDOWS: &str = r"C:\Windows";
@@ -192,4 +195,70 @@ fn a_failure_to_list_running_programs_does_not_hide_steam_games() {
     assert!(found.running.is_empty());
     assert_eq!(found.steam[0].name, "Rust");
     assert_eq!(found.errors, [failure]);
+}
+
+#[test]
+fn on_linux_games_are_found_by_their_steam_folder_or_through_wine() {
+    let rust = steam_game(252_490, "Rust", "/home/player/Steam/steamapps/common/Rust");
+    let games = |paths: &[&str]| {
+        let paths = paths.iter().map(|path| (*path).to_owned());
+        linux_games(paths, std::slice::from_ref(&rust))
+            .into_iter()
+            .map(|program| (program.name, program.executable_name, program.steam_app_id))
+            .collect::<Vec<_>>()
+    };
+    let found = |name: &str, file: &str, id| (name.to_owned(), file.to_owned(), id);
+
+    // Native, and in both ways that Proton writes the same place.
+    for path in [
+        "/home/player/Steam/steamapps/common/Rust/RustClient.exe",
+        r"Z:\home\player\Steam\steamapps\common\Rust\RustClient.exe",
+        r"S:\common\Rust\RustClient.exe",
+    ] {
+        assert_eq!(
+            games(&[path]),
+            [found("Rust", "RustClient.exe", Some(252_490))],
+            "{path}"
+        );
+    }
+    // From another launcher.
+    assert_eq!(
+        games(&[r"C:\Program Files\Diablo IV\Diablo IV.exe"]),
+        [found("Diablo IV", "Diablo IV.exe", None)]
+    );
+    assert_eq!(
+        games(&[
+            "/usr/bin/bash",
+            "/usr/lib/firefox/firefox",
+            r"C:\windows\system32\services.exe",
+            r"c:\windows\system32\steam.exe",
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            "/home/player/Steam/steamapps/common/Rust/UnityCrashHandler64.exe",
+        ]),
+        []
+    );
+}
+
+#[test]
+fn a_program_in_wine_goes_by_its_own_name() {
+    for wine in [
+        "/opt/proton/files/bin/wine64-preloader",
+        "/usr/lib/wine/x86_64-unix/wine",
+        "/usr/bin/wine",
+    ] {
+        assert!(is_wine(wine), "{wine}");
+    }
+    assert!(!is_wine("/usr/bin/wineserver64"));
+    assert!(!is_wine("/usr/bin/swine"));
+
+    let named = |line: &[u8]| program_in_wine(line);
+    assert_eq!(
+        named(b"S:\\common\\Rust\\RustClient.exe\0-window\0").as_deref(),
+        Some(r"S:\common\Rust\RustClient.exe")
+    );
+    assert_eq!(
+        named(b"/usr/bin/wine\0Game.EXE\0").as_deref(),
+        Some("Game.EXE")
+    );
+    assert_eq!(named(b"/usr/bin/wine\0--version\0"), None);
 }

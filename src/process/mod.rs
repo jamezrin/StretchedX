@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(windows))]
+pub(crate) use system::running_programs;
 pub use system::{SystemProcessSource, system_name};
 pub use watcher::{ProcessSource, ProcessWatcher};
 
@@ -130,4 +132,21 @@ pub fn normalize_executable_name(
         ExecutableCaseSensitivity::Sensitive => file_name.to_owned(),
         ExecutableCaseSensitivity::Insensitive => file_name.to_lowercase(),
     }
+}
+
+/// Whether this file is what Wine runs Windows programs with.
+pub fn is_wine(executable: &str) -> bool {
+    let name = executable.rsplit('/').next().unwrap_or(executable);
+    name.starts_with("wine") && !name.starts_with("wineserver")
+}
+
+/// The Windows program in the command line of one of Wine's processes.
+pub fn program_in_wine(command_line: &[u8]) -> Option<String> {
+    command_line
+        .split(|byte| *byte == 0)
+        // Until Wine has started, its own name comes first.
+        .take(2)
+        .map(String::from_utf8_lossy)
+        .find(|argument| argument.to_lowercase().ends_with(".exe"))
+        .map(|program| program.into_owned())
 }
