@@ -606,11 +606,11 @@ fn a_test_asks_until_when_or_what_to_do_when_it_cannot_end() {
     assert_eq!(test_question(&testing(None, true)), None);
     assert_eq!(
         test_question(&testing(Some(2), false)).unwrap(),
-        "Your desktop comes back in 2 seconds unless you keep it."
+        "Your desktop comes back in 2 seconds."
     );
     assert_eq!(
         test_question(&testing(Some(1), false)).unwrap(),
-        "Your desktop comes back in 1 second unless you keep it."
+        "Your desktop comes back in 1 second."
     );
     assert_eq!(
         test_question(&testing(Some(9), true)).unwrap(),

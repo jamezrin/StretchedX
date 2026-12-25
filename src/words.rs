@@ -74,7 +74,7 @@ pub fn desktop_not_restored(status: &AppStatus) -> bool {
         )
 }
 
-/// What a test asks, or `None` when there is none.
+/// What a test says, or `None` when there is none.
 pub fn test_question(status: &AppStatus) -> Option<String> {
     let seconds = status.test_seconds_remaining?;
     // The test is over, but its screen is still there.
@@ -84,9 +84,7 @@ pub fn test_question(status: &AppStatus) -> Option<String> {
         );
     }
     let unit = if seconds == 1 { "second" } else { "seconds" };
-    Some(format!(
-        "Your desktop comes back in {seconds} {unit} unless you keep it."
-    ))
+    Some(format!("Your desktop comes back in {seconds} {unit}."))
 }
 
 /// The desktop is back, but watching for games could not start again.
@@ -119,7 +117,7 @@ pub fn missing(status: &AppStatus) -> Option<(&'static str, &'static str)> {
 }
 
 /// The text in the title bar. `running` holds the profiles that automation switched for, as opposed
-/// to those applied by hand. `None` where nothing is watched.
+/// to one that is being tested. `None` where nothing is watched.
 pub fn status_line(
     status: &AppStatus,
     profiles: &[GameProfile],

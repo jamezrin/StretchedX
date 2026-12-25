@@ -136,7 +136,8 @@ async fn turning_off_the_other_monitors_needs_others(cx: &mut TestAppContext) {
 
     // While they are off, the choice does not vanish.
     backend.connect(vec![monitor()]);
-    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.watch();
+    screen.programs.start("RustClient");
     screen.until(cx, |model| model.displays().len() == 1).await;
     assert!(screen.window(cx).has("other-monitors-off"));
 }
@@ -203,7 +204,8 @@ async fn a_changed_screen_has_to_come_back_before_the_way_changes(cx: &mut TestA
     screen
         .until(cx, |model| !model.status().unwrap().launch_only())
         .await;
-    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.watch();
+    screen.programs.start("RustClient");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
 
     view.press("settings");

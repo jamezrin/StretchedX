@@ -135,7 +135,7 @@ async fn what_someone_chooses_counts_without_a_restart() {
     for keep in [true, false] {
         game.display_settings.keep_desktop_scale = keep;
         service.save_profile(game.clone()).await.unwrap();
-        service.apply_profile(game.id).await.unwrap();
+        service.test_profile(game.id).await.unwrap();
         let area = now().await.layout.areas[0].clone();
         assert_eq!(area.outputs[0].mode.resolution, mode.id.resolution);
         assert_eq!(area.scale > 1.5, keep, "{}", area.scale);
@@ -146,7 +146,7 @@ async fn what_someone_chooses_counts_without_a_restart() {
     }
     game.display_settings.turn_off_other_monitors = true;
     service.save_profile(game.clone()).await.unwrap();
-    service.apply_profile(game.id).await.unwrap();
+    service.test_profile(game.id).await.unwrap();
     let alone = now().await.layout;
     assert_eq!(alone.areas.len(), 1);
     assert_eq!(alone.off.len(), scaled.layout.areas.len() - 1);

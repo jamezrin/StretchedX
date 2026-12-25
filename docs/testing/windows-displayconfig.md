@@ -119,7 +119,7 @@ journal:
 2. In Stretched X, choose the non-primary display and an enumerated game resolution, output
    resolution, and refresh rate.
    For two different sizes, choose **Custom** under **Shape**, and Stretch or Fit.
-3. Select **Apply now**.
+3. Select **Test for 15 seconds**, or start the game to have more time for the next steps.
 4. Confirm the selected display reaches the requested source/output sizes and refresh.
 5. Confirm the unrelated display retains its resolution, refresh, rotation, and active state. Its
    desktop position may change: Windows allows no gaps between displays, so it moves a neighbour
@@ -132,9 +132,9 @@ snapshot.
 ### 2. Primary and position preservation
 
 1. Make the left-most display primary and place the other display above or to the right of it.
-2. Apply and restore a profile on the non-primary display.
+2. Start and close a game whose profile is on the non-primary display.
 3. Repeat on the primary display.
-4. After both apply and restore, inspect Windows Display Settings and confirm the primary display,
+4. After both the switch and the restore, inspect Windows Display Settings and confirm the primary display,
    orientation, and path order did not change. After restore, confirm the signed desktop coordinates
    too.
 
@@ -144,7 +144,7 @@ position is exactly the baseline value.
 ### 3. Unsupported mode validation
 
 1. On the game's page choose **Custom** and type a game size that the monitor does not list.
-2. Confirm the game's page names the size that does not work, then select **Apply now**.
+2. Confirm the game's page names the size that does not work, then select **Test for 15 seconds**.
 3. Watch both displays, and look for the error in **Copy diagnostics**.
 
 Pass: Stretched X returns `unlisted_game_size`, never calls the applying configuration, produces

@@ -234,7 +234,7 @@ async fn a_game_follows_another_monitor_and_remembers_it(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn there_is_no_status_no_automation_and_no_apply(cx: &mut TestAppContext) {
+async fn there_is_no_status_no_automation_and_no_test(cx: &mut TestAppContext) {
     let mut game = rust();
     // Saved on Windows.
     game.enabled = true;
@@ -246,7 +246,6 @@ async fn there_is_no_status_no_automation_and_no_apply(cx: &mut TestAppContext) 
     assert_eq!(view.all("Switch"), [""; 0]);
     for id in [
         "pause-game",
-        "apply",
         "test",
         "add-program",
         "stretch-help",

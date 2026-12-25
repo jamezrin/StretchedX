@@ -303,7 +303,8 @@ struct RuntimeStatus {
 }
 
 enum ActiveChangeKind {
-    Applied,
+    /// A test that was kept, so that it does not end by itself any more.
+    Kept,
     Test {
         token: Uuid,
         deadline: time::Instant,
@@ -595,15 +596,8 @@ impl AppService {
         self.inner.backend.list_displays().await
     }
 
-    pub async fn apply_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
-        self.apply_change(profile_id, false).await
-    }
-
+    /// Puts a game's settings on for [`TEST_DURATION`]. Only its program does so for longer.
     pub async fn test_profile(&self, profile_id: Uuid) -> Result<(), AppError> {
-        self.apply_change(profile_id, true).await
-    }
-
-    async fn apply_change(&self, profile_id: Uuid, is_test: bool) -> Result<(), AppError> {
         self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
@@ -614,7 +608,7 @@ impl AppService {
         {
             return Err(AppError::validation(
                 "display_change_active",
-                "Restore the active display change before applying another profile.",
+                "Restore the active display change before testing a profile.",
             ));
         }
         // Resolve the profile only after display admission so a concurrent
@@ -680,12 +674,8 @@ impl AppService {
         *self.inner.active_change.lock().await = Some(ActiveChange {
             profile_id,
             baseline: baseline.clone(),
-            kind: if is_test {
-                ActiveChangeKind::Test { token, deadline }
-            } else {
-                ActiveChangeKind::Applied
-            },
-            cancel: is_test.then_some(cancel),
+            kind: ActiveChangeKind::Test { token, deadline },
+            cancel: Some(cancel),
         });
         {
             let mut status = self.inner.status.write().await;
@@ -693,18 +683,15 @@ impl AppService {
             status.recovery = RecoveryState::Active {
                 summary: baseline.summary,
             };
-            status.test_seconds_remaining = is_test.then_some(15);
+            status.test_seconds_remaining = Some(15);
         }
         self.emit_status().await;
-        if is_test {
-            self.register_test_timeout(TestSession {
-                profile_id,
-                token,
-                cancelled,
-            })
-            .await?;
-        }
-        Ok(())
+        self.register_test_timeout(TestSession {
+            profile_id,
+            token,
+            cancelled,
+        })
+        .await
     }
 
     async fn register_test_timeout(&self, session: TestSession) -> Result<(), AppError> {
@@ -828,10 +815,10 @@ impl AppService {
             })?;
             match change.kind {
                 ActiveChangeKind::Test { .. } => {
-                    change.kind = ActiveChangeKind::Applied;
+                    change.kind = ActiveChangeKind::Kept;
                     change.cancel.take()
                 }
-                ActiveChangeKind::Applied => {
+                ActiveChangeKind::Kept => {
                     return Err(AppError::validation(
                         "no_active_test",
                         "The active display change is already committed.",
