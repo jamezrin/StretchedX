@@ -39,6 +39,7 @@ A fix that cannot wait takes the same way from a branch that starts at `main`, w
 
 | File | For |
 | --- | --- |
+| `stretchedx-X.Y.Z-windows-x64-setup.exe` | People. Installs the program on Windows, from [`installer.iss`](scripts/release/installer.iss) |
 | `stretchedx-X.Y.Z-windows-x64.zip`, `stretchedx-X.Y.Z-linux-x64.tar.gz` | People |
 | `stretchedx-X.Y.Z-….update` | The app: the program alone |
 | `latest.json` | The app: the version, its notes, and the size and SHA-256 of each `.update` file, signed. Only a published release has it |

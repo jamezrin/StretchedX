@@ -1,6 +1,9 @@
-//! What ties the app to the system it runs on: one running copy, starting at sign-in, the tray.
+//! What ties the app to the system it runs on: one running copy, starting at sign-in, the tray,
+//! what the installer left.
 
 pub mod autostart;
+#[cfg(windows)]
+pub mod installation;
 pub mod single_instance;
 #[cfg(windows)]
 pub mod tray;

@@ -58,10 +58,14 @@ fn start() -> Result<(), String> {
     };
     let _log = observability::initialize(&folder).map_err(|error| error.message)?;
     tracing::info!(folder = %folder.display(), version = env!("CARGO_PKG_VERSION"), "starting Stretched X");
+    #[cfg(windows)]
+    stretchedx_lib::system::installation::announce();
     // Asked now, because Linux has no good answer any more once the file was replaced.
     let program = std::env::current_exe().ok();
     if let Some(program) = &program {
         update::clean_up(program);
+        #[cfg(windows)]
+        stretchedx_lib::system::installation::refresh_version(program);
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

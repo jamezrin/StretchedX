@@ -20,6 +20,8 @@ The declarations in `src/backend/windows/amd.rs`, after ADLX, Copyright Advanced
 
 On Linux, `aws-lc-rs` and the AWS-LC library in it, Copyright Amazon.com, Inc. or its affiliates, under the ISC License and the Apache License, Version 2.0; and Mozilla's list of certificate authorities in `webpki-roots`, under the Community Data License Agreement, Permissive, Version 2.0.
 
+The Windows installer is made with Inno Setup, Copyright 1997 - 2026 Jordan Russell and 2000 - 2026 Martijn Laan, under the Inno Setup License, https://jrsoftware.org/files/is/license.txt.
+
 The other Rust packages it is built from are listed with their versions in `Cargo.lock`. Each names its licence on https://crates.io.
 
 # SIL Open Font License, Version 1.1

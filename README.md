@@ -21,10 +21,12 @@ Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, V
 
 Download the newest version from the [releases](https://github.com/jamezrin/StretchedX/releases/latest). If there is none yet, [build it yourself](#build-and-test).
 
-- **Windows:** get the file that ends in `-windows-x64.zip`, unpack it to a folder of your own, such as `%LOCALAPPDATA%\Programs\StretchedX`, and start `stretchedx.exe`. The program is not signed for Windows, so SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**.
+- **Windows:** get the file that ends in `-windows-x64-setup.exe` and run it. It installs Stretched X for you alone, needs no administrator rights and adds it to the Start menu. It is not signed for Windows, so SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**. If you would rather not install anything, unpack the file that ends in `-windows-x64.zip` to a folder of your own and start `stretchedx.exe`.
 - **Linux:** get the file that ends in `-linux-x64.tar.gz`, unpack it to a folder of your own, such as `~/.local/opt`, and start `stretchedx`. It needs glibc 2.39 or newer, which is in Ubuntu 24.04 and everything of about that age.
 
 The files that end in `.update` are for the app itself. You do not need them.
+
+**To remove it** on Windows, quit Stretched X first and then uninstall it in Windows' settings. Your games and settings are kept in `%APPDATA%\com.jamezrin.stretchedx`; delete that folder too if you do not want them.
 
 **To update,** open **Settings** and select **Check for updates**. Stretched X shows what is new, downloads the new version, and starts again as that version when you tell it to. While a game's settings are on, the restart waits. If the program is in a folder where you may not change files, such as `Program Files`, replace it by hand. What changed in each version is in the [releases](https://github.com/jamezrin/StretchedX/releases) and in [`changelog.json`](changelog.json).
 
@@ -139,7 +141,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   storage/         profiles, settings and the recovery file
 src/rules/         shapes, choices and new games, as plain functions
 src/words.rs       what the window says about a state or a problem
-src/system/        one copy only, starting with Windows, the tray
+src/system/        one copy only, starting with Windows, the tray, the installed copy
 src/update/        new versions from GitHub, and putting them in place
 src/ui/            the window
   model.rs         what it shows and can do; goes on while the window is closed
@@ -156,7 +158,7 @@ Each backend reports what it can do, and the window only offers that.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
-- There is no installer, and the Windows program is not signed for Windows.
+- The Windows program and its installer are not signed for Windows.
 - Updating itself was tried on Linux only. There are no programs for ARM.
 
 ## Licence

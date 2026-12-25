@@ -103,7 +103,8 @@ test("notes start with the introduction and group the changes", () => {
 
 test("a release has exactly its own files", () => {
   const names = assetNames("1.2.3");
-  assert.equal(names.length, 4);
+  assert.equal(names.length, 5);
+  assert.ok(names.includes("stretchedx-1.2.3-windows-x64-setup.exe"));
   checkAssets(names, "1.2.3");
   assert.throws(() => checkAssets(names.slice(1), "1.2.3"), /missing/);
   assert.throws(() => checkAssets([...names, "notes.txt"], "1.2.3"), /not part/);
