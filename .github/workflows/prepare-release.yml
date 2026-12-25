@@ -1,0 +1,188 @@
+name: Prepare release
+
+# A release label on a pull request into main builds a candidate. Merging that pull request opens the
+# one that carries the version, and merging that one publishes. RELEASING.md describes the whole way.
+#
+# This event runs with the workflows and tools of the default branch, and may write. It must not run
+# anything from a pull request except in the build jobs, which cannot write.
+on:
+  pull_request_target:
+    types: [labeled, unlabeled, synchronize, closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  plan:
+    name: Find the version
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository && (
+        (github.event.action == 'synchronize' && (
+          startsWith(github.event.pull_request.head.ref, 'release/') ||
+          contains(join(github.event.pull_request.labels.*.name, ' '), 'release/')
+        )) ||
+        ((github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+          startsWith(github.event.label.name, 'release/') &&
+          !startsWith(github.event.pull_request.head.ref, 'release/'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+      LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the version
+        id: version
+        run: |
+          if [[ "$BRANCH" == release/* ]]; then
+            node scripts/release/cli.mjs branch-version --branch "$BRANCH"
+            exit
+          fi
+          prereleases=$(gh release list --limit 200 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease) | .tagName')
+          if ! node scripts/release/cli.mjs policy --labels "$LABELS" \
+            --tags "$(git tag --list 'v*')" --prereleases "$prereleases"; then
+            gh pr comment "$PR" --body "No candidate was built. Use only one of \`release/patch\`, \`release/minor\` and \`release/major\`."
+            exit 1
+          fi
+
+      - name: Check that nothing else uses this version
+        if: steps.version.outputs.version != '' && !startsWith(github.event.pull_request.head.ref, 'release/')
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          owner=$(gh pr list --base main --head "release/$VERSION" --state all --json number,state \
+            --jq '[.[] | select(.state != "CLOSED")][0].number // empty')
+          if [ -n "$owner" ]; then
+            gh pr comment "$PR" --body "No candidate was built: #$owner already prepares \`$VERSION\`. Publish or close it first."
+            exit 1
+          fi
+
+      # The program of a release has to say the version it is released as.
+      - name: Check that the release branch has its version
+        if: startsWith(github.event.pull_request.head.ref, 'release/')
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GH_REPO/contents/Cargo.toml?ref=$HEAD" > Cargo.toml
+          test "$(node scripts/release/cli.mjs version)" = "version=$VERSION"
+
+      - name: Tell that the label is gone
+        if: github.event.action == 'unlabeled' && steps.version.outputs.version == ''
+        run: gh pr comment "$PR" --body "There is no release label any more, so merging this will not start a release."
+
+  candidate:
+    name: Candidate
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    # The newest commit counts.
+    concurrency:
+      group: candidate-${{ needs.plan.outputs.version }}
+      cancel-in-progress: true
+    permissions: &candidate-permissions
+      contents: write
+      statuses: write
+      pull-requests: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/candidate.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      pr: ${{ github.event.pull_request.number }}
+
+  cut:
+    name: Open the release pull request
+    if: >-
+      github.event.action == 'closed' && github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.head.ref, 'release/') &&
+      contains(join(github.event.pull_request.labels.*.name, ' '), 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: cut-release
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.open.outputs.sha }}
+      pr: ${{ steps.open.outputs.pr }}
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      # What was merged is on main, so it can be trusted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the version
+        id: version
+        run: |
+          prereleases=$(gh release list --limit 200 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease) | .tagName')
+          node scripts/release/cli.mjs policy --labels "$LABELS" \
+            --tags "$(git tag --list 'v*')" --prereleases "$prereleases"
+
+      - name: Open the release pull request
+        id: open
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LABEL: ${{ steps.version.outputs.label }}
+        run: |
+          branch=release/$VERSION
+          owner=$(gh pr list --base main --head "$branch" --state all --json number,state \
+            --jq '[.[] | select(.state != "CLOSED")][0].number // empty')
+          if [ -n "$owner" ]; then
+            gh pr comment "$PR" --body "No release was started: #$owner already prepares \`$VERSION\`."
+            exit 1
+          fi
+          node scripts/release/cli.mjs prepare --version "$VERSION" --date "$(date -u +%F)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$branch"
+          git add Cargo.toml Cargo.lock changelog.json
+          # The commit has to exist, also when an earlier attempt left nothing to change.
+          git commit --allow-empty --message "chore: release $VERSION"
+          git push --force "https://x-access-token:$GH_TOKEN@github.com/$GH_REPO" "HEAD:refs/heads/$branch"
+          url=$(gh pr create --base main --head "$branch" --title "chore: release $VERSION" \
+            --label "$LABEL" \
+            --body "The version and the date of \`$VERSION\`, prepared by #$PR. Try the candidate, then merge this with a merge commit to publish it.")
+          echo "pr=${url##*/}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # A pull request that a workflow opened starts no workflows, so its candidate is built from here.
+  release-candidate:
+    name: Release candidate
+    needs: cut
+    concurrency:
+      group: candidate-${{ needs.cut.outputs.version }}
+      cancel-in-progress: true
+    permissions: *candidate-permissions
+    uses: ./.github/workflows/candidate.yml
+    with:
+      ref: ${{ needs.cut.outputs.sha }}
+      version: ${{ needs.cut.outputs.version }}
+      pr: ${{ fromJSON(needs.cut.outputs.pr) }}
