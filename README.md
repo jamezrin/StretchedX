@@ -15,7 +15,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, VRR, custom modes, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, VRR, adding new sizes to a monitor, and editing Steam's `localconfig.vdf`.
 
 There is no release yet. For now you have to build it yourself.
 
@@ -55,6 +55,8 @@ The tests open the real window on a pretend screen, press its buttons and read i
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
+**For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
+
 **Stretch needs full-screen scaling in your graphics driver.** Windows treats scaling as a wish, and the driver's own setting wins. On a game's page you can:
 
 - select **Turn it on**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver refuses, the game is still switched for.
@@ -67,7 +69,7 @@ The screen changes when any of those programs starts and changes back when the l
 You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `-H`, `-f` and `-S`; older versions without `-S` cannot do this.
 
 1. Select **Add game** and pick an installed Steam game.
-2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. Stretched X knows your monitor's size. If it could not detect the monitor, choose its size under **Monitor**.
+2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
 3. Select **Copy launch options**.
 4. In Steam, open the game's **Properties → General → Launch Options** and paste the text.
 

@@ -90,6 +90,8 @@ async fn a_game_only_gets_choices_that_gnome_has(cx: &mut TestAppContext) {
     // The monitor gets the game's size, so there is no second one to choose.
     view.press("shape-Custom");
     assert!(view.has("game-size") && !view.has("screen-size"));
+    // GNOME only switches to sizes that it lists.
+    assert!(!view.has("Type a game size"));
     view.press("shape-Native");
     assert!(!view.says("Your monitor does the stretching."));
 }

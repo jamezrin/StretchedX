@@ -247,6 +247,12 @@ impl BackendCapabilities {
         self.launch_wrapping && !self.physical_switching
     }
 
+    /// Whether a game's size can be one that its monitor does not list. A monitor that changes to
+    /// the game's size can only use its own.
+    pub const fn takes_unlisted_game_sizes(&self) -> bool {
+        self.game_resolution && !self.signal_follows_game
+    }
+
     /// Whether a game can get another shape than the monitor's.
     pub const fn can_change_shape(&self) -> bool {
         self.game_resolution && self.output_resolution && (self.scaling_stretch || self.scaling_fit)

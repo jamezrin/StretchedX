@@ -56,6 +56,8 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 
 `Native`, `16:9`, `16:10`, `4:3`, `5:4` and `Custom`, as far as the monitor can show them. On Windows a shape uses the largest of the monitor's own sizes that fits. With Gamescope it uses the monitor's full height. `Custom` changes nothing by itself; it shows the two sizes so that they can be chosen one by one.
 
+Beside the game's size is [a field to type any other](typed-size.png), from 320 × 200 to 15360 × 8640. Gamescope draws all of them. On Windows a size that the monitor does not list is kept too, and the page says that it has to be added in the graphics driver first. On GNOME there is no field, because GNOME only switches to sizes it lists. The size of a monitor that was not detected can be typed as well. What cannot be understood stays in the field, with one sentence below it.
+
 ## On Linux
 
 There is no status, no automatic switching, nothing to pause, no program and no test. Instead the page shows the text to paste into Steam. It changes together with every choice. If no monitor was detected, the page asks for its size. If Gamescope is missing or too old, the page says what to do about it.

@@ -18,6 +18,7 @@ use super::{
     model::Model,
     programs::programs_field,
     shell::Shell,
+    size_field::size_field,
     theme::{self, BAD, EDGE, INK, LINE, RAIL, SOFT, STRONG},
 };
 use crate::{
@@ -129,7 +130,9 @@ impl Shell {
         }
     }
 
-    fn choose_size(&self, side: Side, chosen: Resolution, cx: &mut Context<Self>) {
+    fn choose_size(&mut self, side: Side, chosen: Resolution, cx: &mut Context<Self>) {
+        // The sizes may make up a shape now, but someone is still choosing them here.
+        self.custom = true;
         self.change_settings(cx, |settings, screen, can| {
             let (game, output) = match side {
                 Side::Game => (chosen, settings.output_resolution),
@@ -137,6 +140,12 @@ impl Shell {
             };
             with_sizes(settings, game, output, screen, can)
         });
+    }
+
+    /// What was typed may be about a game that is no longer the chosen one.
+    fn is_chosen(&self, id: Uuid, cx: &gpui::App) -> bool {
+        let chosen = self.model.read(cx).selected();
+        chosen.is_some_and(|game| game.id == id)
     }
 
     fn choose_display(&self, id: &str, cx: &mut Context<Self>) {
@@ -334,14 +343,27 @@ impl Shell {
                 settings.output_resolution,
             )
         });
-        group("sizes", "Sizes").child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(game)
-                .children(output),
-        )
+        let sizes = group("sizes", "Sizes");
+        if !page.can.takes_unlisted_game_sizes() {
+            return sizes.child(game);
+        }
+        let id = page.game.id;
+        let shell = cx.weak_entity();
+        sizes.items_start().child(size_field(
+            format!("typed-game-size-{id}"),
+            "Type a game size",
+            game,
+            output,
+            page.usable,
+            move |typed, _, cx| {
+                // The window may be gone by now, and then there is nothing to change.
+                let _ = shell.update(cx, |shell, cx| {
+                    if shell.is_chosen(id, cx) {
+                        shell.choose_size(Side::Game, typed, cx);
+                    }
+                });
+            },
+        ))
     }
 
     fn scaling(
@@ -451,14 +473,35 @@ impl Shell {
             page.usable,
             choose,
         );
-        group("monitors", "Monitor").child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(self.which_monitor(page, cx))
-                .children(page.can.refresh_rate.then_some(rates)),
-        )
+        let rates = page.can.refresh_rate.then_some(rates);
+        let which = self.which_monitor(page, cx);
+        let monitor = group("monitors", "Monitor");
+        if !page.unknown_monitor() {
+            return monitor.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(which)
+                    .children(rates),
+            );
+        }
+        let id = page.game.id;
+        let shell = cx.weak_entity();
+        monitor.items_start().child(size_field(
+            format!("typed-screen-size-{id}"),
+            "Type a screen size",
+            which,
+            rates,
+            page.usable,
+            move |typed, _, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    if shell.is_chosen(id, cx) {
+                        shell.choose_monitor_size(typed, cx);
+                    }
+                });
+            },
+        ))
     }
 
     fn automatic(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {

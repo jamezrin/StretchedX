@@ -356,9 +356,22 @@ fn a_page_says_what_keeps_the_game_from_switching() {
     assert_eq!(
         notice(&odd, &[display("main")]),
         Some(bad(
-            "LG UltraGear can’t show 1234 × 1000. Choose another size."
+            "LG UltraGear doesn’t list 1234 × 1000. Add that size in your graphics driver’s settings, such as NVIDIA Control Panel or AMD Software, or choose another one."
         ))
     );
+    let cannot_show = Some(bad(
+        "LG UltraGear can’t show 1234 × 1000. Choose another size.",
+    ));
+    // Nothing can be added where the monitor itself changes to the game's size.
+    let mut gnome = windows();
+    gnome.capabilities.signal_follows_game = true;
+    assert_eq!(
+        page_notice(&odd, &gnome, &[display("main")], &NOBODY),
+        cannot_show
+    );
+    let mut screen = rust.clone();
+    screen.display_settings.output_resolution = size("1234x1000");
+    assert_eq!(notice(&screen, &[display("main")]), cannot_show);
 
     let mut without_program = rust.clone();
     without_program.game.executable_matchers.clear();
@@ -497,6 +510,10 @@ fn problems_are_told_without_internal_terms() {
         (
             backend("unsupported_display_mode"),
             "Your monitor doesn’t accept this size and refresh rate. Choose another one.",
+        ),
+        (
+            backend("unlisted_game_size"),
+            "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one.",
         ),
         (
             backend("display_target_not_found"),

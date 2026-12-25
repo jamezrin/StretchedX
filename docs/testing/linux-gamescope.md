@@ -29,7 +29,7 @@ From the repository, `cargo run`. See [Build and test](../../README.md#build-and
 1. Select **Add game**.
 2. Confirm your installed Steam games are listed and that typing narrows the list. Stretched X checks standard native and Flatpak roots, parses `libraryfolders.vdf`, then reads installed `appmanifest_*.acf` files.
 3. Pick a game, choose its shape and select **Add game**. Running programs are not offered on Linux, because games are only launched through Steam's launch options.
-4. On the game's page, check that **Monitor** shows the right one, then choose a shape, how it is scaled, and the refresh rate. **Custom** shows both sizes so that you can choose them yourself. If there is a **Screen** size in place of the monitor's name, your monitor could not be detected: choose its size there. This happens when your user cannot open `/dev/dri/card*`, for example over SSH.
+4. On the game's page, check that **Monitor** shows the right one, then choose a shape, how it is scaled, and the refresh rate. **Custom** shows both sizes so that you can choose them yourself, or type any size for the game. If there is a **Screen** size in place of the monitor's name, your monitor could not be detected: choose or type its size there. This happens when your user cannot open `/dev/dri/card*`, for example over SSH.
 5. The launch options are at the bottom of the page and change together with every choice. For a 1920×1440 game stretched to a 2560×1440 monitor at 144 Hz they are:
 
 ```text
