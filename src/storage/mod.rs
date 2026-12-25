@@ -5,11 +5,40 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+use crate::error::AppError;
 
 pub use profile_store::{AppConfigV1, ProfileStore};
 pub use recovery::RecoveryJournal;
+
+/// Loads a file, or says why not and what to use in its place. Only a damaged file is replaced, of
+/// which the store keeps a copy. One that cannot be opened may be fine: another program, such as a
+/// virus scanner, can hold it for a moment.
+pub(crate) async fn load_or_reset<T: Default>(
+    load: impl Fn() -> Result<T, AppError>,
+    save: impl Fn(&T) -> Result<(), AppError>,
+) -> (T, Vec<AppError>) {
+    let busy = |error: &AppError| error.code().starts_with("read_");
+    let mut loaded = load();
+    for _ in 0..5 {
+        if !loaded.as_ref().is_err_and(busy) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        loaded = load();
+    }
+    let error = match loaded {
+        Ok(loaded) => return (loaded, Vec::new()),
+        Err(error) => error,
+    };
+    let standard = T::default();
+    let copied = !busy(&error) && !error.code().ends_with("_preservation_failed");
+    let reset = if copied { save(&standard) } else { Ok(()) };
+    let errors = std::iter::once(error).chain(reset.err()).collect();
+    (standard, errors)
+}
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
     let parent = parent_directory(path);
@@ -114,10 +143,37 @@ pub(crate) fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::sync_parent_directory;
+    use std::cell::Cell;
 
+    use super::load_or_reset;
+    use crate::error::AppError;
+
+    /// Without a copy, writing an empty list would destroy what is left of the old one.
+    #[tokio::test(start_paused = true)]
+    async fn a_damaged_file_is_only_replaced_when_there_is_a_copy() {
+        for (code, replaced) in [
+            ("invalid_profile_document", true),
+            ("invalid_profile_document_preservation_failed", false),
+            ("read_profile_document_failed", false),
+        ] {
+            let saved = Cell::new(false);
+            let load = || Err::<Vec<u8>, _>(AppError::storage(code, "damaged"));
+            let save = |_: &Vec<u8>| {
+                saved.set(true);
+                Ok(())
+            };
+
+            let (list, errors) = load_or_reset(load, save).await;
+
+            assert!(list.is_empty());
+            assert_eq!(errors.len(), 1);
+            assert_eq!(saved.get(), replaced, "{code}");
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn directory_sync_propagates_a_supported_platform_open_failure() {
         let missing_directory = tempfile::tempdir()
@@ -125,6 +181,6 @@ mod tests {
             .path()
             .join("directory-that-does-not-exist");
 
-        assert!(sync_parent_directory(&missing_directory).is_err());
+        assert!(super::sync_parent_directory(&missing_directory).is_err());
     }
 }

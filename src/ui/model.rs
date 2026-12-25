@@ -3,12 +3,12 @@
 //! This outlives the window, which is destroyed whenever it is closed. Edits show at once and are
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
-use std::{collections::BTreeSet, future::Future, path::Path, rc::Rc, sync::Arc};
+use std::{collections::BTreeSet, future::Future, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use futures::{
     FutureExt as _,
     channel::mpsc,
-    future::{BoxFuture, Shared},
+    future::{BoxFuture, Shared, join_all},
 };
 use gpui::{Context, Task, Window};
 use uuid::Uuid;
@@ -26,6 +26,8 @@ use crate::{
 
 /// Enough for a report, without growing for as long as the computer runs.
 const KEPT_PROBLEMS: usize = 20;
+/// Windows waits five seconds for a program when someone signs out.
+const END_WITHIN: Duration = Duration::from_secs(4);
 
 /// What has to happen outside the window: in the tray, to the window itself, or on another thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -373,17 +375,15 @@ impl Model {
         cx.notify();
     }
 
-    /// The next change that is not on disk yet.
-    fn unsaved(&self) -> Option<Unsaved> {
-        self.profiles
-            .iter()
-            .find(|profile| find(&self.saved_profiles, profile.id) != Some(*profile))
+    /// The changes that are not on disk yet.
+    fn unsaved(&self) -> impl Iterator<Item = Unsaved> {
+        let profiles = self.profiles.iter();
+        let profiles = profiles
+            .filter(|profile| find(&self.saved_profiles, profile.id) != Some(*profile))
             .cloned()
-            .map(Unsaved::Profile)
-            .or_else(|| {
-                (self.settings != self.saved_settings)
-                    .then(|| Unsaved::Settings(self.settings.clone()))
-            })
+            .map(Unsaved::Profile);
+        let settings = (self.settings != self.saved_settings).then(|| self.settings.clone());
+        profiles.chain(settings.map(Unsaved::Settings))
     }
 
     /// Saves until nothing is left. Changes made meanwhile are included, and only the newest version
@@ -392,7 +392,7 @@ impl Model {
         if let Some(saving) = &self.saving {
             return saving.clone();
         }
-        if self.unsaved().is_none() {
+        if self.unsaved().next().is_none() {
             return Task::ready(Ok(())).shared();
         }
         let saving = cx
@@ -400,7 +400,8 @@ impl Model {
                 let mut outcome = Ok(());
                 loop {
                     let next = this.update(cx, |model, cx| {
-                        let next = model.unsaved().map(|next| (model.write(&next), next));
+                        let next = model.unsaved().next();
+                        let next = next.map(|next| (model.write(&next), next));
                         if next.is_none() {
                             model.saving = None;
                             cx.notify();
@@ -613,6 +614,15 @@ impl Model {
         self.then(cx, work, Self::restored);
     }
 
+    /// Leaves the screen as it is, because the saved desktop does not fit it any more.
+    pub fn keep_desktop(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move {
+            service.forget_saved_desktop().await
+        });
+        self.then(cx, work, Self::restored);
+    }
+
     fn restored(&mut self, restored: Result<(), AppError>, cx: &mut Context<Self>) {
         self.settled(restored, Origin::Restoring, cx);
     }
@@ -639,6 +649,30 @@ impl Model {
             }
             ended
         })
+    }
+
+    /// Does what [`quit`](Self::quit) does while the system ends the app, which leaves no time for
+    /// anything else. What does not succeed is up to the next start.
+    pub fn end(&self) {
+        if self.service.shutdown_complete() {
+            return;
+        }
+        let saves: Vec<_> = self.unsaved().map(|change| self.write(&change)).collect();
+        let service = self.service.clone();
+        let (done, ended) = std::sync::mpsc::channel();
+        self.runtime.spawn(async move {
+            for error in join_all(saves).await.into_iter().filter_map(Result::err) {
+                tracing::error!(code = error.code(), message = %error.message, "could not save");
+            }
+            let _ = done.send(service.shutdown().await);
+        });
+        match ended.recv_timeout(END_WITHIN) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(code = error.code(), message = %error.message, "could not end well");
+            }
+            Err(_) => tracing::error!("there was no time to end well"),
+        }
     }
 
     pub fn find_games(&self) -> impl Future<Output = FoundGames> + use<> {

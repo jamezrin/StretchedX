@@ -69,7 +69,7 @@ fn start() -> Result<(), String> {
         token,
     });
 
-    // Quitting has done this already. The system can also end the interface by itself.
+    // Quitting has done this already, so here it only tells how that went.
     let ended = runtime.block_on(service.shutdown());
     runtime.shutdown_timeout(Duration::from_secs(1));
     ended.map_err(|error| explain(&error))

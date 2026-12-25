@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     automation::{AutomationEngine, AutomationEvent},
-    backend::DisplayBackend,
+    backend::{DisplayBackend, does_not_fit},
     domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
     error::AppError,
     integrations::steam::{SteamDiscovery, SteamGame},
@@ -26,7 +26,7 @@ use crate::{
     process::{ProcessSnapshot, ProcessSource, ProcessWatcher},
     programs::{self, Program},
     settings::{AppSettings, SettingsStore},
-    storage::{AppConfigV1, ProfileStore, RecoveryJournal},
+    storage::{AppConfigV1, ProfileStore, RecoveryJournal, load_or_reset},
 };
 
 pub const TEST_DURATION: Duration = Duration::from_secs(15);
@@ -153,6 +153,8 @@ pub struct AppStatus {
     pub recovery: RecoveryState,
     /// Putting the desktop back was tried and did not work, so the screen may still be changed.
     pub restore_failed: bool,
+    /// Restoring failed because other monitors are connected than when the desktop was saved.
+    pub does_not_fit: bool,
     pub startup_errors: Vec<AppError>,
     pub test_seconds_remaining: Option<u8>,
     pub shutting_down: bool,
@@ -260,6 +262,7 @@ struct RuntimeStatus {
     active_profile_ids: BTreeSet<Uuid>,
     recovery: RecoveryState,
     restore_failed: bool,
+    does_not_fit: bool,
     startup_errors: Vec<AppError>,
     test_seconds_remaining: Option<u8>,
 }
@@ -434,36 +437,20 @@ impl AppService {
                 ),
             };
         let mut startup_errors = recovery_error.into_iter().collect::<Vec<_>>();
-        let profiles = match ProfileStore::new(paths.profiles_path()).load() {
-            Ok(config) => config.profiles,
-            Err(error) => {
-                startup_errors.push(error);
-                if let Err(reset_error) =
-                    ProfileStore::new(paths.profiles_path()).save(&AppConfigV1::default())
-                {
-                    startup_errors.push(reset_error);
-                }
-                Vec::new()
-            }
-        };
-        let settings = match SettingsStore::new(paths.settings_path()).load() {
-            Ok(settings) => settings,
-            Err(error) => {
-                startup_errors.push(error);
-                let defaults = AppSettings::default();
-                if let Err(reset_error) = SettingsStore::new(paths.settings_path()).save(&defaults)
-                {
-                    startup_errors.push(reset_error);
-                }
-                defaults
-            }
-        };
+        let store = ProfileStore::new(paths.profiles_path());
+        let (config, errors): (AppConfigV1, _) =
+            load_or_reset(|| store.load(), |empty| store.save(empty)).await;
+        startup_errors.extend(errors);
+        let store = SettingsStore::new(paths.settings_path());
+        let (settings, errors): (AppSettings, _) =
+            load_or_reset(|| store.load(), |standard| store.save(standard)).await;
+        startup_errors.extend(errors);
         let close_to_tray = settings.close_to_tray;
         let shared_backend = SharedBackend(backend);
         let engine = AutomationEngine::new(
             shared_backend.clone(),
             RecoveryJournal::new(paths.recovery_path()),
-            profiles,
+            config.profiles,
         );
         let service = Self {
             inner: Arc::new(AppServiceInner {
@@ -480,6 +467,7 @@ impl AppService {
                     active_profile_ids: BTreeSet::new(),
                     recovery: recovery_state,
                     restore_failed: false,
+                    does_not_fit: false,
                     startup_errors: startup_errors.clone(),
                     test_seconds_remaining: None,
                 }),
@@ -516,6 +504,7 @@ impl AppService {
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
             restore_failed: status.restore_failed,
+            does_not_fit: status.does_not_fit,
             startup_errors: status.startup_errors.clone(),
             test_seconds_remaining: status.test_seconds_remaining,
             shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
@@ -901,17 +890,25 @@ impl AppService {
         self.restore_desktop_internal(RestoreReason::User).await
     }
 
-    /// Gives up on a saved desktop that cannot be read, and watches for games again. The damaged
-    /// file was copied when it was found. A desktop that can still be restored is never forgotten.
+    /// Gives up on a saved desktop that cannot be read or that belongs to other monitors, and
+    /// watches for games again. The file is kept under another name: a damaged one was copied when
+    /// it was found. A desktop that can still be restored is never forgotten.
     pub async fn forget_saved_desktop(&self) -> Result<(), AppError> {
         self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
-        let unreadable = matches!(
-            &self.inner.status.read().await.recovery,
-            RecoveryState::Failed { error } if RecoveryJournal::is_unreadable(error)
-        );
-        if !unreadable {
+        let (unreadable, does_not_fit) = {
+            let status = self.inner.status.read().await;
+            let unreadable = matches!(
+                &status.recovery,
+                RecoveryState::Failed { error } if RecoveryJournal::is_unreadable(error)
+            );
+            (unreadable, status.does_not_fit)
+        };
+        if does_not_fit {
+            RecoveryJournal::new(self.inner.paths.recovery_path()).set_aside()?;
+            self.inner.active_change.lock().await.take();
+        } else if !unreadable {
             return Err(AppError::validation(
                 "nothing_to_forget",
                 "Your saved desktop can still be restored.",
@@ -950,8 +947,7 @@ impl AppService {
         };
         if let Some(snapshot) = saved {
             if let Err(error) = self.inner.backend.restore(&snapshot).await {
-                self.report_failed_restore(&error).await;
-                return Err(error);
+                return self.failed_restore(error, reason).await;
             }
         } else if reason == RestoreReason::Shutdown
             || !self.inner.status.read().await.automation_paused
@@ -961,6 +957,17 @@ impl AppService {
         self.clear_journal_and_restart(reason).await
     }
 
+    /// A desktop that does not fit cannot keep anyone from quitting: staying open would not help.
+    /// Its file stays, so the next start tries again.
+    async fn failed_restore(&self, error: AppError, reason: RestoreReason) -> Result<(), AppError> {
+        if reason == RestoreReason::Shutdown && does_not_fit(&error) {
+            tracing::warn!(code = error.code(), message = %error.message, "left the screen as it is");
+            return Ok(());
+        }
+        self.report_failed_restore(&error).await;
+        Err(error)
+    }
+
     async fn restore_change(
         &self,
         change: ActiveChange,
@@ -968,8 +975,7 @@ impl AppService {
     ) -> Result<(), AppError> {
         if let Err(error) = self.inner.backend.restore(&change.baseline).await {
             *self.inner.active_change.lock().await = Some(change);
-            self.report_failed_restore(&error).await;
-            return Err(error);
+            return self.failed_restore(error, reason).await;
         }
         self.clear_journal_and_restart(reason).await
     }
@@ -991,6 +997,7 @@ impl AppService {
             status.active_profile_ids.clear();
             status.recovery = RecoveryState::None;
             status.restore_failed = false;
+            status.does_not_fit = false;
             status.test_seconds_remaining = None;
             status.automation_paused = false;
         }
@@ -1006,8 +1013,14 @@ impl AppService {
         Ok(())
     }
 
+    async fn note_failed_restore(&self, error: &AppError) {
+        let mut status = self.inner.status.write().await;
+        status.restore_failed = true;
+        status.does_not_fit = does_not_fit(error);
+    }
+
     async fn report_failed_restore(&self, error: &AppError) {
-        self.inner.status.write().await.restore_failed = true;
+        self.note_failed_restore(error).await;
         self.inner.events.emit(AppEvent::Critical(error.clone()));
         self.emit_status().await;
     }
@@ -1120,7 +1133,7 @@ impl AppService {
                 for event in events {
                     if let AutomationEvent::Critical { error, .. } = &event {
                         service.set_paused(true).await;
-                        service.inner.status.write().await.restore_failed = true;
+                        service.note_failed_restore(error).await;
                         service.inner.events.emit(AppEvent::Critical(error.clone()));
                     }
                     service.inner.events.emit(AppEvent::Automation(event));

@@ -10,6 +10,14 @@ pub mod gamescope;
 mod linux_displays;
 pub mod windows;
 
+/// Whether a saved desktop cannot be put back for as long as the same monitors are connected as now.
+pub fn does_not_fit(error: &AppError) -> bool {
+    matches!(
+        error.code(),
+        "unsafe_windows_restore_topology" | "invalid_windows_snapshot" | "wrong_snapshot_backend"
+    )
+}
+
 /// Platform-neutral boundary for display discovery and reversible changes.
 #[async_trait]
 pub trait DisplayBackend: Send + Sync {

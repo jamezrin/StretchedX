@@ -19,6 +19,7 @@ use gpui::{
 use super::{
     model::{Command, Model, System},
     shell::{self, Page, Shell},
+    text_field::Leave,
     title_bar,
 };
 use crate::{
@@ -188,6 +189,13 @@ impl Windows {
             shell::prepare(cx);
             cx.set_app_identity(APP_ID, NAME);
             let model = self.model.clone();
+            // GPUI ends the program right after this when Windows shuts down or someone signs out.
+            cx.on_app_quit(move |cx| {
+                model.update(cx, |model, _| model.end());
+                async {}
+            })
+            .detach();
+            let model = self.model.clone();
             cx.on_system_notification_response(move |_, cx| {
                 model.read(cx).send(Command::Show(None));
             });
@@ -257,6 +265,7 @@ impl Windows {
                 false
             }
             Command::CloseWindow | Command::Quit => {
+                self.leave_field(cx);
                 let ended = cx.update(|cx| self.model.update(cx, Model::quit)).await;
                 ended.is_ok() || self.show_or_quit(None, cx).await
             }
@@ -335,7 +344,17 @@ impl Windows {
         })
     }
 
+    /// What is typed counts once its field is left.
+    fn leave_field(&self, cx: &mut AsyncApp) {
+        if let Some(window) = self.window {
+            let _ = window.update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(Leave), cx);
+            });
+        }
+    }
+
     async fn hide(&mut self, cx: &mut AsyncApp) -> gpui::Result<()> {
+        self.leave_field(cx);
         if let Some(window) = self.window.take() {
             self.left = Some(window.update(cx, |shell, window, _| {
                 let left = (window.window_bounds(), shell.page());

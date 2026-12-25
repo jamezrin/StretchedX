@@ -20,6 +20,8 @@ use super::theme::{EDGE, INK, RAIL, SIGNAL, SOFT};
 actions!(
     text_field,
     [
+        /// The window goes, and the field with it.
+        Leave,
         Backspace,
         Delete,
         Left,
@@ -569,6 +571,7 @@ impl Render for TextField {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(|_, _: &Leave, _, cx| cx.emit(TextFieldEvent::Left)))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

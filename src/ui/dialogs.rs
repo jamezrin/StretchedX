@@ -76,6 +76,7 @@ pub struct Question {
 pub enum About {
     Test,
     Removal(Uuid),
+    OtherMonitors,
     Stretching,
     Licences,
 }
@@ -103,6 +104,7 @@ impl Shell {
         match question.about {
             About::Test => self.test_question(question, cx).into_any_element(),
             About::Removal(id) => self.removal(question, id, cx).into_any_element(),
+            About::OtherMonitors => other_monitors(question, cx).into_any_element(),
             About::Stretching => stretching(question, cx).into_any_element(),
             About::Licences => licences(question, cx).into_any_element(),
         }
@@ -160,6 +162,22 @@ impl Shell {
         )
         .role(Role::AlertDialog)
     }
+}
+
+/// What to do about a saved desktop that belongs to other monitors.
+fn other_monitors(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    const ABOUT: &str = "The desktop it saved doesn’t fit the monitors that are connected now. Connect the same ones as before and try again, or keep your screen as it is.";
+    let again = primary("restore-again", "Try again").px(px(14.)).py(px(9.));
+    let again = question.first(again, true).press(
+        true,
+        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::restore)),
+    );
+    let keep = answer("keep-desktop", "Keep my screen as it is").press(
+        true,
+        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::keep_desktop)),
+    );
+    let title = "Stretched X can’t put your desktop back";
+    ask(question, title, text!(ABOUT), [again, keep]).role(Role::AlertDialog)
 }
 
 /// How to turn on what stretching needs.

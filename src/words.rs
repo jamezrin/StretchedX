@@ -336,6 +336,12 @@ pub fn explain(error: &AppError) -> String {
         "invalid_profile_document" => {
             "Stretched X couldn’t read your saved games, so the list is empty. The old file was kept."
         }
+        "read_profile_document_failed" | "invalid_profile_document_preservation_failed" => {
+            "Stretched X couldn’t open your saved games. They’re still on your disk: quit, then open Stretched X again."
+        }
+        "read_settings_failed" | "invalid_settings_document_preservation_failed" => {
+            "Stretched X couldn’t open its settings, so it uses the standard ones for now."
+        }
         "invalid_settings_document" => {
             "Stretched X couldn’t read its settings, so it uses the standard ones. The old file was kept."
         }

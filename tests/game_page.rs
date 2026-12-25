@@ -10,7 +10,7 @@ use stretchedx_lib::{
     domain::{BackendCapabilities, Display, GameProfile, Resolution, ScalingMode},
     error::AppError,
     programs::Program,
-    ui::model::System,
+    ui::model::{Command, System},
 };
 use support::{
     FakeBackend, display, profile,
@@ -414,6 +414,39 @@ async fn a_program_that_was_typed_counts_without_enter(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn a_program_that_was_typed_survives_closing_and_quitting(cx: &mut TestAppContext) {
+    for quit in [false, true] {
+        // Behind another window the field keeps the focus, and is not left either.
+        for in_front in [true, false] {
+            let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+            let mut view = screen.window(cx);
+            view.cx.update(|window, _| window.activate_window());
+            view.press("add-program");
+            view.cx.simulate_input("rust.exe");
+            if !in_front {
+                view.cx.deactivate_window();
+            }
+
+            if quit {
+                screen.send(Command::Quit, cx);
+                screen
+                    .wait(cx, |_| screen.service.shutdown_complete())
+                    .await;
+            } else {
+                screen.send(Command::CloseWindow, cx);
+                screen.wait(cx, |cx| cx.windows().is_empty()).await;
+            }
+
+            assert_eq!(
+                programs(&saved(&screen, cx).await),
+                ["game.exe", "rust.exe"],
+                "quit {quit}, in front {in_front}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 async fn without_a_program_the_page_asks_for_one(cx: &mut TestAppContext) {
     let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
     let mut view = screen.window(cx);
@@ -713,4 +746,26 @@ async fn an_edit_that_cannot_be_saved_is_undone_and_explained(cx: &mut TestAppCo
 
     let mut view = screen.see(cx, |view| view.has("dismiss-problem")).await;
     assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+}
+
+#[gpui::test]
+async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext) {
+    let mut on_the_side = game("Rust");
+    on_the_side.target_display_id = "display-2".into();
+    let backend = backend(vec![main_monitor(), side_monitor()]);
+    let screen = open(backend.clone(), vec![on_the_side], cx).await;
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+    view.press("monitor");
+    assert_eq!(view.all("ListBoxOption").len(), 2);
+
+    view.cx.deactivate_window();
+    backend.connect(vec![main_monitor()]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen
+        .see(cx, |view| view.all("ListBoxOption").len() == 1)
+        .await;
+    view.keys("enter");
+
+    assert_eq!(saved(&screen, cx).await.target_display_id, "display-1");
 }

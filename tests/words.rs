@@ -68,6 +68,7 @@ fn windows() -> AppStatus {
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
+        does_not_fit: false,
         startup_errors: Vec::new(),
         test_seconds_remaining: None,
         shutting_down: false,
@@ -508,6 +509,14 @@ fn problems_are_told_without_internal_terms() {
         (
             AppError::storage("invalid_profile_document", "line 1"),
             "Stretched X couldn’t read your saved games, so the list is empty. The old file was kept.",
+        ),
+        (
+            AppError::storage("read_profile_document_failed", "Access is denied."),
+            "Stretched X couldn’t open your saved games. They’re still on your disk: quit, then open Stretched X again.",
+        ),
+        (
+            AppError::storage("read_settings_failed", "Access is denied."),
+            "Stretched X couldn’t open its settings, so it uses the standard ones for now.",
         ),
         (
             AppError::storage("invalid_settings_document", "line 1"),

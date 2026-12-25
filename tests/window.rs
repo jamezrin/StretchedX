@@ -341,3 +341,31 @@ async fn a_failed_switch_notifies_only_when_nobody_is_looking(cx: &mut TestAppCo
     });
     assert!(failed(&mut screen.see(cx, |_| true).await));
 }
+
+/// Signing out of Windows ends the app without asking and without waiting for the interface.
+#[gpui::test]
+async fn the_system_ending_the_app_still_saves_and_restores(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let [playing, other] = [game("Rust"), game("Quake")];
+    let id = other.id;
+    let screen = open(backend.clone(), vec![playing, other], cx).await;
+    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen
+        .until(cx, |model| {
+            !model.status().unwrap().active_profile_ids.is_empty()
+        })
+        .await;
+    screen.model.update(cx, |model, cx| {
+        model.select(id, cx);
+        model.edit(|game| game.game.name = "Quake II".into(), cx);
+        model.change_settings(|settings| settings.close_to_tray = false, cx);
+    });
+
+    cx.quit();
+
+    assert!(screen.service.shutdown_complete());
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
+    assert_eq!(screen.on_disk()[1].game.name, "Quake II");
+    let settings = std::fs::read_to_string(screen.folder.path().join("settings.json")).unwrap();
+    assert!(settings.contains(r#""closeToTray": false"#), "{settings}");
+}

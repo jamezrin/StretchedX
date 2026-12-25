@@ -59,7 +59,11 @@ impl Dialog {
     }
 
     fn is_test(&self) -> bool {
-        matches!(self, Self::Question(question) if question.about == About::Test)
+        self.asks(About::Test)
+    }
+
+    fn asks(&self, about: About) -> bool {
+        matches!(self, Self::Question(question) if question.about == about)
     }
 }
 
@@ -82,6 +86,8 @@ pub struct Shell {
     /// What opened the list or the dialog, which gets the focus back.
     opener: Option<FocusHandle>,
     dialog: Option<Dialog>,
+    /// Someone was asked what to do about a desktop that does not fit.
+    asked: bool,
     /// The title bar is pressed, so the window goes with the pointer.
     pub(super) moving: bool,
 }
@@ -96,6 +102,7 @@ impl Shell {
         cx.observe_in(&model, window, |shell, _, window, cx| {
             shell.follow_choice(cx);
             shell.follow_test(window, cx);
+            shell.follow_restore(window, cx);
             cx.notify();
         })
         .detach();
@@ -130,10 +137,12 @@ impl Shell {
             list: cx.focus_handle(),
             opener: None,
             dialog: None,
+            asked: false,
             moving: false,
         };
         shell.follow_choice(cx);
         shell.follow_test(window, cx);
+        shell.follow_restore(window, cx);
         shell
     }
 
@@ -209,7 +218,7 @@ impl Shell {
                     restore.is_some(),
                     cx.listener(|shell, _, window, cx| {
                         shell.close_menu(window, cx);
-                        shell.model.update(cx, |model, cx| model.restore(cx));
+                        shell.restore(window, cx);
                     }),
                 ))
                 .child(rule())
@@ -270,6 +279,39 @@ impl Shell {
             self.ask(About::Test, window, cx);
         } else if asking && !testing {
             self.close_dialog(window, cx);
+        }
+    }
+
+    /// Asks once by itself what to do about a saved desktop that does not fit, and stops asking when
+    /// that is over.
+    fn follow_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let about = About::OtherMonitors;
+        if !self.does_not_fit(cx) {
+            self.asked = false;
+            if self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.asks(about))
+            {
+                self.close_dialog(window, cx);
+            }
+        } else if !self.asked && self.dialog.is_none() {
+            self.asked = true;
+            self.ask(about, window, cx);
+        }
+    }
+
+    fn does_not_fit(&self, cx: &App) -> bool {
+        let status = self.model.read(cx).status();
+        status.is_some_and(|status| status.does_not_fit)
+    }
+
+    pub(super) fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.does_not_fit(cx) {
+            self.asked = true;
+            self.ask(About::OtherMonitors, window, cx);
+        } else {
+            self.model.update(cx, Model::restore);
         }
     }
 

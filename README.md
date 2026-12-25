@@ -71,7 +71,7 @@ To undo it, delete that text in Steam. Stretched X never writes to Steam's files
 
 - **Every change saves itself.** It counts from the game's next start. While a game is running its settings are locked.
 - **It is always on.** While Stretched X runs, it watches for your games. Turn off **Switch when … starts** to leave one game out, or quit to stop it.
-- **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again.
+- **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. If other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
 - **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. On Linux closing quits, because nothing has to run in the background.
 - **Opening it again** shows the window that is already there. There is never a second copy.
 - **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
@@ -81,7 +81,7 @@ To undo it, delete that text in Steam. Stretched X never writes to Steam's files
 
 - There is no account, no cloud service, no telemetry and no update check. Stretched X does not use the network.
 - Games, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
-- Files are replaced in one step, so a crash cannot leave half a file. One that cannot be read is kept as a copy ending in `.invalid`.
+- Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
 - The diagnostics leave out game names and device paths.
 
 ## How it is built

@@ -80,9 +80,7 @@ impl Shell {
                 .px(px(11.))
                 .press(
                     true,
-                    cx.listener(|shell, _, _, cx| {
-                        shell.model.update(cx, |model, cx| model.restore(cx));
-                    }),
+                    cx.listener(|shell, _, window, cx| shell.restore(window, cx)),
                 )
         });
         let name = button("app-menu", "Stretched X")

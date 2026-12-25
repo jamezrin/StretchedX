@@ -140,8 +140,11 @@ restore succeeds, and reports a critical/recovery error if restoration fails.
 1. Launch the game and wait for the profile to become active.
 2. Select **Quit** in the tray menu while the game is still running.
 
+3. Repeat, but sign out of Windows instead of quitting, and sign in again.
+
 Pass: graceful quit restores the baseline before process exit. Relaunching Stretched X finds no stale
-active journal after a successful restore.
+active journal after a successful restore. Signing out does the same within four seconds, or leaves
+the journal for the next start.
 
 ### 6. Reboot recovery
 
@@ -161,6 +164,8 @@ current identifiers, restores both displays' baseline topology, and clears the j
 success. If the baseline is already active, recovery performs no SetDisplayConfig call. If monitor
 paths were added, removed, duplicated, or the source/clone mapping became ambiguous, Stretched X must
 retain the journal and report `unsafe_windows_restore_topology` instead of submitting stale LUIDs.
+The window then asks whether to try again or keep the screen as it is. Quitting works too, and the
+next start tries again. Keeping the screen renames the journal, so that it ends in `.old`.
 
 ### 7. Clone-topology safety
 

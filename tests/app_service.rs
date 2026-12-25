@@ -1260,12 +1260,158 @@ async fn a_readable_saved_desktop_is_never_forgotten() {
     let journal = RecoveryJournal::new(temp.path().join("recovery.json"));
     let backend = FakeBackend::default();
     journal.write(&backend.snapshot().await.unwrap()).unwrap();
-    let service = service(&temp, backend, Arc::default()).await;
+    let service = service(&temp, backend.clone(), Arc::default()).await;
 
     let error = service.forget_saved_desktop().await.unwrap_err();
 
     assert_eq!(error.code(), "nothing_to_forget");
     assert!(journal.load().unwrap().is_some());
+
+    // Trying again may help after any other failure.
+    backend.fail_restore();
+    service.restore_desktop().await.unwrap_err();
+    let error = service.forget_saved_desktop().await.unwrap_err();
+    assert_eq!(error.code(), "nothing_to_forget");
+    assert!(journal.load().unwrap().is_some());
+}
+
+/// Every file beside the recovery file that holds the same.
+fn copies_of(saved: &str, folder: &TempDir) -> usize {
+    let files = fs::read_dir(folder.path()).unwrap();
+    files
+        .filter(|file| {
+            fs::read_to_string(file.as_ref().unwrap().path()).is_ok_and(|text| text == saved)
+        })
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_desktop_that_fits_other_monitors_can_be_left_behind() {
+    let temp = TempDir::new().unwrap();
+    let journal = temp.path().join("recovery.json");
+    let backend = FakeBackend::default();
+    RecoveryJournal::new(&journal)
+        .write(&snapshot("Docked"))
+        .unwrap();
+    let saved = fs::read_to_string(&journal).unwrap();
+    backend.change_monitors(true);
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    service.recover_at_startup().await;
+    assert!(service.get_status().await.restore_failed);
+
+    service.forget_saved_desktop().await.unwrap();
+
+    assert!(!journal.exists());
+    assert_eq!(copies_of(&saved, &temp), 1);
+    let status = service.get_status().await;
+    assert_eq!(status.recovery, RecoveryState::None);
+    assert!(!status.restore_failed && !status.does_not_fit);
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    backend.change_monitors(false);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_applied_profile_can_be_left_on_when_the_monitors_changed() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let id = Uuid::new_v4();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.apply_profile(id).await.unwrap();
+    backend.change_monitors(true);
+    service.restore_desktop().await.unwrap_err();
+
+    service.forget_saved_desktop().await.unwrap();
+
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+    // Nothing is left of it, so it can be applied again.
+    service.apply_profile(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn changed_monitors_do_not_keep_the_app_from_quitting() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let id = Uuid::new_v4();
+    let service = service(&temp, backend.clone(), Arc::default()).await;
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.apply_profile(id).await.unwrap();
+    backend.change_monitors(true);
+
+    service.shutdown().await.unwrap();
+
+    assert!(service.shutdown_complete());
+    // The next start tries again, perhaps with the old monitors.
+    let journal = RecoveryJournal::new(temp.path().join("recovery.json"));
+    assert!(journal.load().unwrap().is_some());
+
+    let service = AppService::new(
+        AppPaths::in_directory(temp.path()),
+        Arc::new(backend.clone()),
+        BackendDescriptor::test("Fake display backend"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    service.recover_at_startup().await;
+    service.shutdown().await.unwrap();
+    assert!(journal.load().unwrap().is_some());
+}
+
+/// Links to itself, so it is there and cannot be opened.
+#[cfg(unix)]
+fn lock(path: &std::path::Path) {
+    std::os::unix::fs::symlink(path, path).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn files_that_cannot_be_opened_are_left_alone() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    lock(paths.profiles_path());
+    lock(paths.settings_path());
+
+    let service = service(&temp, FakeBackend::default(), Arc::default()).await;
+
+    assert!(paths.profiles_path().is_symlink());
+    assert!(paths.settings_path().is_symlink());
+    let status = service.get_status().await;
+    let codes: Vec<_> = status.startup_errors.iter().map(AppError::code).collect();
+    assert_eq!(
+        codes,
+        ["read_profile_document_failed", "read_settings_failed"]
+    );
+    // Nor is the list replaced later by one with a single game.
+    let game = profile(Uuid::new_v4(), "game.exe");
+    service.save_profile(game).await.unwrap_err();
+    assert!(paths.profiles_path().is_symlink());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_is_busy_for_a_moment_is_read_after_all() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    let ready = temp.path().join("ready.json");
+    let game = profile(Uuid::new_v4(), "game.exe");
+    let config = AppConfigV1::new(vec![game]);
+    ProfileStore::new(&ready).save(&config).unwrap();
+    lock(paths.profiles_path());
+    let busy = paths.profiles_path().to_owned();
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        fs::rename(ready, busy).unwrap();
+    });
+
+    let service = service(&temp, FakeBackend::default(), Arc::default()).await;
+
+    freed.join().unwrap();
+    assert!(service.get_status().await.startup_errors.is_empty());
+    assert_eq!(service.list_profiles().await.unwrap(), config.profiles);
 }
 
 #[tokio::test]

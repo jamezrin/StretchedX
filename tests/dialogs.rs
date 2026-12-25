@@ -3,11 +3,15 @@
 mod support;
 
 use gpui::TestAppContext;
-use stretchedx_lib::{domain::GameProfile, ui::model::Command};
+use stretchedx_lib::{
+    app::AppPaths, domain::GameProfile, storage::RecoveryJournal, ui::model::Command,
+};
 use support::{
     FakeBackend, profile,
-    screen::{Screen, View, open},
+    screen::{Screen, View, open, open_in},
+    snapshot,
 };
+use tempfile::TempDir;
 use uuid::Uuid;
 
 const RESTORED: &str = "restore:Desktop before Stretched X";
@@ -202,4 +206,100 @@ async fn the_stretch_help_covers_nvidia_and_amd(cx: &mut TestAppContext) {
     view.keys("escape");
     assert!(!view.has("dialog"));
     assert_eq!(view.focus(), "Show me how");
+}
+
+const DOES_NOT_FIT: &str = "Stretched X can’t put your desktop back";
+
+/// The app after a game was played on monitors that are no longer connected.
+async fn undocked(backend: &FakeBackend, cx: &mut TestAppContext) -> Screen {
+    let folder = TempDir::new().unwrap();
+    RecoveryJournal::new(AppPaths::in_directory(folder.path()).recovery_path())
+        .write(&snapshot("Desktop before Stretched X"))
+        .unwrap();
+    backend.change_monitors(true);
+    open_in(folder, backend.clone(), vec![game("Rust")], 0, cx).await
+}
+
+#[gpui::test]
+async fn a_desktop_that_fits_other_monitors_can_be_tried_again(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = undocked(&backend, cx).await;
+
+    window(&screen, cx).press("restore");
+
+    let mut view = screen.see(cx, |view| view.has("dialog")).await;
+    assert_eq!(view.the("AlertDialog"), DOES_NOT_FIT);
+    assert!(view.says_exactly("The desktop it saved doesn’t fit the monitors that are connected now. Connect the same ones as before and try again, or keep your screen as it is."));
+    assert_eq!(view.focus(), "Try again");
+    view.press("restore-again");
+    screen.wait(cx, |_| backend.count(RESTORED) == 2).await;
+    assert!(screen.window(cx).has("dialog"));
+
+    backend.change_monitors(false);
+    screen.window(cx).press("restore-again");
+
+    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+    assert!(!view.has("restore"));
+    assert_eq!(view.the("Status"), "Watching for 1 game");
+}
+
+#[gpui::test]
+async fn a_screen_can_be_kept_when_the_monitors_changed(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = undocked(&backend, cx).await;
+    window(&screen, cx).press("restore");
+    let mut view = screen.see(cx, |view| view.has("dialog")).await;
+
+    view.press("keep-desktop");
+
+    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+    assert!(!view.has("restore"));
+    assert_eq!(view.the("Status"), "Watching for 1 game");
+    assert_eq!(backend.count(RESTORED), 1);
+}
+
+#[gpui::test]
+async fn changed_monitors_are_asked_about_each_time(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = undocked(&backend, cx).await;
+    window(&screen, cx).press("restore");
+    let mut view = screen.see(cx, |view| view.has("dialog")).await;
+    view.press("keep-desktop");
+    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+
+    view.press("apply");
+    let mut view = screen.see(cx, |view| view.has("restore")).await;
+    view.press("restore");
+
+    let mut view = screen.see(cx, |view| view.has("dialog")).await;
+    assert_eq!(view.the("AlertDialog"), DOES_NOT_FIT);
+}
+
+#[gpui::test]
+async fn the_question_about_other_monitors_waits_for_its_turn(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = undocked(&backend, cx).await;
+    let mut view = window(&screen, cx);
+    view.press("add-game");
+    assert_eq!(view.the("Dialog"), "Add game");
+
+    // From the icon next to the clock.
+    screen.send(Command::Restore, cx);
+    screen
+        .until(cx, |model| model.status().unwrap().restore_failed)
+        .await;
+
+    let mut view = screen.window(cx);
+    assert_eq!(view.the("Dialog"), "Add game");
+    view.keys("escape");
+    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+    // The button asks at once, and Escape puts it off.
+    view.press("restore");
+    assert_eq!(view.the("AlertDialog"), DOES_NOT_FIT);
+    assert_eq!(backend.count(RESTORED), 1);
+    view.keys("escape");
+    assert!(!view.has("dialog"));
+    screen.send(Command::Restore, cx);
+    screen.wait(cx, |_| backend.count(RESTORED) == 2).await;
+    assert!(!screen.window(cx).has("dialog"));
 }

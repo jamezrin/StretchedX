@@ -145,6 +145,7 @@ fn status(capabilities: BackendCapabilities) -> AppStatus {
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
+        does_not_fit: false,
         startup_errors: Vec::new(),
         test_seconds_remaining: None,
         shutting_down: false,

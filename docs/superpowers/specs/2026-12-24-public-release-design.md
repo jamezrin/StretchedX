@@ -276,6 +276,14 @@ Stretched X asked for Stretch (3) and Windows reports Identity (1). It is still 
 - Three faults were found and corrected: the keyboard focus filled plain controls with yellow, it could not be seen on the yellow button, and without Gamescope the window said so twice, once with a system error.
 - One test asked for a screen change before the one before it was over, and failed about once in twelve runs. The tests now wait, as the window's own buttons do.
 
+A review of the whole branch by a fresh reader found five faults, all corrected with tests that failed before:
+
+- After a monitor was unplugged during a game, the desktop could not be restored, switching stayed off, and the app refused to quit. It now asks whether to try again or keep the screen as it is, and quits.
+- The app crashed when the marked monitor disappeared while its list was open.
+- A program name that was typed but not confirmed was lost when the window closed.
+- Signing out of Windows ended the app before it had saved and restored.
+- A games file that could not be opened for a moment at the start was replaced by an empty one.
+
 The Windows build has its icon, version, product name and manifest. Under Wine it starts, keeps running, and a second start hands over to the first and ends. Wine cannot show the window, because it lacks a part of Windows that GPUI needs (Direct Manipulation).
 
 **Not tried with this build:** anything on a real Windows PC. That includes memory with the window open, hidden and started hidden, switching for a game, the test countdown, restoring during a game, the icon next to the clock, snapping and the layout picker, a resolution change with the window open, and notifications. No Linux PC with a monitor attached and no real Gamescope launch were tried either.

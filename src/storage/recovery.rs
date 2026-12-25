@@ -6,7 +6,7 @@ use std::{
 use crate::{
     domain::DisplaySnapshot,
     error::AppError,
-    storage::{atomic_write, preserve_invalid, sync_parent_directory},
+    storage::{atomic_write, preserve_invalid, sibling_path, sync_parent_directory},
 };
 
 pub struct RecoveryJournal {
@@ -56,6 +56,13 @@ impl RecoveryJournal {
 
         atomic_write(&self.path, &contents)
             .map_err(|error| recovery_io_error("write_recovery_journal_failed", &self.path, error))
+    }
+
+    /// Keeps the saved desktop under another name, where nothing looks for it.
+    pub fn set_aside(&self) -> Result<(), AppError> {
+        fs::rename(&self.path, sibling_path(&self.path, "old")).map_err(|error| {
+            recovery_io_error("set_recovery_journal_aside_failed", &self.path, error)
+        })
     }
 
     pub fn clear(&self) -> Result<(), AppError> {

@@ -565,7 +565,9 @@ fn select_list(
     let SelectState {
         at, list, scroll, ..
     } = state.read(cx);
-    let (at, last) = (*at, options.len().saturating_sub(1));
+    let last = options.len().saturating_sub(1);
+    // A monitor can go while its list is open.
+    let at = (*at).min(last);
     let pick = {
         let state = state.clone();
         Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {

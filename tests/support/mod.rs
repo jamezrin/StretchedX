@@ -39,6 +39,8 @@ pub struct FakeBackend {
     pub applied: Arc<Mutex<Vec<DisplaySettings>>>,
     pub fail_apply: Arc<AtomicBool>,
     pub fail_restore: Arc<AtomicBool>,
+    /// The saved desktop belongs to monitors that are not connected.
+    pub other_monitors: Arc<AtomicBool>,
     pub capabilities: Option<BackendCapabilities>,
     /// What Linux has instead of a display that can be switched.
     pub gamescope: Option<GamescopeBackend>,
@@ -72,6 +74,10 @@ impl FakeBackend {
 
     pub fn fail_restore(&self) {
         self.fail_restore.store(true, Ordering::Release);
+    }
+
+    pub fn change_monitors(&self, changed: bool) {
+        self.other_monitors.store(changed, Ordering::Release);
     }
 
     pub fn allow_restore(&self) {
@@ -145,6 +151,12 @@ impl DisplayBackend for FakeBackend {
             .lock()
             .unwrap()
             .push(format!("restore:{}", snapshot.summary));
+        if self.other_monitors.load(Ordering::Acquire) {
+            return Err(AppError::validation(
+                "unsafe_windows_restore_topology",
+                "The saved Windows topology cannot be safely restored: the set of monitors changed",
+            ));
+        }
         if self.fail_restore.load(Ordering::Acquire) {
             return Err(AppError::backend(
                 "fake_restore_failed",
