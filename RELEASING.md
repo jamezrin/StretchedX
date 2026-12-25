@@ -51,6 +51,8 @@ GitHub also records which workflow run built them: `gh attestation verify FILE -
 
 The app reads `latest.json` from the latest release, which is never a prerelease. It checks the signature with [`src/update/public-key.txt`](src/update/public-key.txt), and takes only a higher version. The program is downloaded next to the running one, compared with its hash, and put in place when the app ends. See [`src/update/`](src/update/mod.rs).
 
+An updater that does not work cannot be repaired by an update. So [**Update test**](.github/workflows/update-test.yml) updates real programs on Windows, unpacked and installed, whenever a pull request changes something it depends on. It can also be started by hand.
+
 The private key is the secret `UPDATE_SIGNING_KEY` of the `production` environment. **Keep a copy of it somewhere safe.** GitHub does not show it again, and without it the installed apps can never be updated: they only trust this key. To replace it, publish a release that has the new public key but is still signed with the old one. The workflow refuses a key that does not belong to the public key it finds, so do that one by hand.
 
 ## When something fails

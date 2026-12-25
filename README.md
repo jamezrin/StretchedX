@@ -159,7 +159,7 @@ Each backend reports what it can do, and the window only offers that.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
 - The Windows program and its installer are not signed for Windows.
-- Updating itself was tried on Linux only. There are no programs for ARM.
+- There are no programs for ARM.
 
 ## Licence
 
