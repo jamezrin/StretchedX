@@ -212,6 +212,7 @@ group or change either display. v0.1 does not synthesize a new source or restruc
 1. On the game's page choose **While it’s in front**, start the game and note its settings are on.
 2. Go to another window with Alt+Tab, wait two seconds, and go back. Do this five times.
 3. Pass quickly through another window, and open the Start menu.
+   Hold Alt+Tab open for five seconds, let go on the game again, and click the taskbar.
 4. Close the game while it is behind another window, and once while it is in front.
 5. Repeat with the game in exclusive full screen, borderless and in a window, and once with full-screen
    scaling in the graphics driver turned on.
@@ -223,7 +224,8 @@ group or change either display. v0.1 does not synthesize a new source or restruc
    the second monitor.
 
 Pass for steps 1 to 5: the desktop is back exactly each time another window is in front on the game's monitor, and
-the game's settings are on each time the game is in front. The screen never switches back and forth by itself, the game does not crash or stay
+the game's settings are on each time the game is in front. Alt+Tab, the Start menu and the taskbar switch
+nothing by themselves. The screen never switches back and forth by itself, the game does not crash or stay
 minimised, and `recovery.json` is there only while the game's settings are on.
 
 Pass for step 6: the short visits do not switch the screen, the long ones switch it once each way after

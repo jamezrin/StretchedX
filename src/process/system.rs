@@ -97,7 +97,7 @@ fn list_processes(
     };
 
     // Asked first, so that a program that starts in between is not in front without being listed.
-    let (in_front, front_displays) = in_front(front);
+    let (window, pid) = foreground();
     // SAFETY: the call takes no pointers, and `Owned` closes the handle it returns.
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(|handle| Owned::new(handle)) }
@@ -126,17 +126,18 @@ fn list_processes(
     // A list that was cut short would look like a game that has just closed.
     match read {
         Err(error) if error.code() != ERROR_NO_MORE_FILES.to_hresult() => Err(failed(error)),
-        _ => Ok(ProcessSnapshot::new(processes)
-            .with_in_front(in_front)
-            .with_front_displays(front_displays)),
+        _ => {
+            let (in_front, front_displays) = in_front(window, pid, &processes, front);
+            Ok(ProcessSnapshot::new(processes)
+                .with_in_front(in_front)
+                .with_front_displays(front_displays))
+        }
     }
 }
 
-/// Whose window is in front, and on which monitors. Like the list, this opens no process.
+/// The window in front and the process it belongs to, which is 0 if there is none.
 #[cfg(windows)]
-fn in_front(
-    last: &std::sync::Mutex<Option<FrontWindow>>,
-) -> (super::InFront, std::collections::BTreeSet<String>) {
+fn foreground() -> (windows::Win32::Foundation::HWND, u32) {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     let mut pid = 0;
@@ -144,10 +145,54 @@ fn in_front(
     let window = unsafe { GetForegroundWindow() };
     // SAFETY: `pid` outlives the call, which accepts a window that is gone or none at all.
     unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
-    match pid {
-        0 => (super::InFront::Unclear, Default::default()),
-        pid => (super::InFront::Process(pid), displays_of(window, last)),
+    (window, pid)
+}
+
+/// Whose window is in front, and on which monitors. Like the list, this opens no process.
+#[cfg(windows)]
+fn in_front(
+    window: windows::Win32::Foundation::HWND,
+    pid: u32,
+    processes: &[super::ProcessInfo],
+    last: &std::sync::Mutex<Option<FrontWindow>>,
+) -> (super::InFront, std::collections::BTreeSet<String>) {
+    let unclear = (super::InFront::Unclear, Default::default());
+    if pid == 0 {
+        return unclear;
     }
+    let class = window_class(window);
+    let program = processes.iter().find(|process| process.pid == pid);
+    if program.is_some_and(|program| super::is_passing_window(&program.executable, &class)) {
+        // The taskbar can come to the front only because someone minimised the window before it.
+        // Then nothing is left to see of a game, so its monitor shows the desktop.
+        return match where_last_was_minimised(last).filter(|_| is_taskbar(&class)) {
+            Some(displays) => (super::InFront::Process(pid), displays),
+            None => unclear,
+        };
+    }
+    let displays = displays_of(window, &class, last);
+    (super::InFront::Process(pid), displays)
+}
+
+#[cfg(windows)]
+fn is_taskbar(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// The monitors of the window that was in front before, if that is minimised now.
+#[cfg(windows)]
+fn where_last_was_minimised(
+    last: &std::sync::Mutex<Option<FrontWindow>>,
+) -> Option<std::collections::BTreeSet<String>> {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
+
+    let last = last
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let seen = last.as_ref()?;
+    // SAFETY: the call accepts a window that is gone.
+    let minimised = unsafe { IsIconic(HWND(seen.window as *mut _)) }.as_bool();
+    minimised.then(|| seen.displays.clone())
 }
 
 /// The monitors that show this window, or none if Windows does not say. Windows is only asked for
@@ -155,6 +200,7 @@ fn in_front(
 #[cfg(windows)]
 fn displays_of(
     window: windows::Win32::Foundation::HWND,
+    class: &str,
     last: &std::sync::Mutex<Option<FrontWindow>>,
 ) -> std::collections::BTreeSet<String> {
     use windows::Win32::{
@@ -167,7 +213,7 @@ fn displays_of(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let window_id = window.0 as isize;
-    let monitor = if is_desktop(window) {
+    let monitor = if super::is_desktop_window(class) {
         // One window lies behind everything on all monitors, so only the pointer can tell where it
         // was clicked. That counts once: afterwards the pointer may cross the game's monitor
         // without anyone going there.
@@ -205,16 +251,16 @@ fn displays_of(
     displays
 }
 
-/// Whether this is the desktop itself, with the wallpaper and the icons.
+/// What kind of window this is, as Windows names it.
 #[cfg(windows)]
-fn is_desktop(window: windows::Win32::Foundation::HWND) -> bool {
+fn window_class(window: windows::Win32::Foundation::HWND) -> String {
     use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
-    let mut name = [0; 16];
+    // The longest name that Windows allows, and the zero after it.
+    let mut name = [0; 257];
     // SAFETY: the call writes at most the length of `name`, and accepts a window that is gone.
     let length = unsafe { GetClassNameW(window, &mut name) };
-    let name = String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]);
-    name == "Progman" || name == "WorkerW"
+    String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)])
 }
 
 /// What Windows calls the part of the desktop on this monitor.

@@ -49,7 +49,8 @@ pub enum InFront {
     /// This desktop does not tell.
     #[default]
     NotTold,
-    /// Nobody's for a moment, as while windows change places or the screen is locked.
+    /// No program's for a moment, as while windows change places, someone picks one with Alt+Tab or
+    /// the screen is locked.
     Unclear,
     /// A program that nobody asked about.
     Other,
@@ -182,6 +183,31 @@ pub fn normalize_executable_name(
         ExecutableCaseSensitivity::Sensitive => file_name.to_owned(),
         ExecutableCaseSensitivity::Insensitive => file_name.to_lowercase(),
     }
+}
+
+/// Whether a window is a part of Windows that lies over the programs for a moment, such as the
+/// Alt+Tab switcher, the taskbar or the Start menu. Nobody has gone to another program yet then, and
+/// the game is still there to see. `class` is the kind of window, as Windows names it.
+pub fn is_passing_window(program: &str, class: &str) -> bool {
+    match normalize_executable_name(program, ExecutableCaseSensitivity::Insensitive).as_str() {
+        // The switcher has another name in every version of Windows, so what counts are the few
+        // windows of this program that someone stays in: its folders and the desktop.
+        "explorer.exe" => {
+            !matches!(class, "CabinetWClass" | "ExploreWClass") && !is_desktop_window(class)
+        }
+        "startmenuexperiencehost.exe"
+        | "searchhost.exe"
+        | "searchapp.exe"
+        | "searchui.exe"
+        | "shellexperiencehost.exe"
+        | "shellhost.exe" => true,
+        _ => false,
+    }
+}
+
+/// Whether this kind of window is the desktop itself, with the wallpaper and the icons.
+pub fn is_desktop_window(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW")
 }
 
 /// Whether this file is what Wine runs Windows programs with.
