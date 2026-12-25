@@ -1,6 +1,12 @@
-//! Starting with Windows.
+//! Starting when someone signs in.
 
 use std::path::Path;
+
+#[cfg(not(windows))]
+mod desktop_entry;
+
+#[cfg(not(windows))]
+pub use desktop_entry::{repair, set};
 
 #[cfg(windows)]
 use crate::error::AppError;

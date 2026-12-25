@@ -12,6 +12,9 @@ use crate::{settings::AppSettings, words::diagnostics};
 
 const BACKGROUND: &str = "Opens in the background when you sign in.";
 const MINIMISED: &str = "Opens in the tray without a window, also when you start it yourself. Start it again to see the window.";
+const SWITCHES: &str = "When a game starts, your monitor changes to its size, and your desktop comes back when it closes. Stretched X has to be running for that. Without this, you paste launch options into Steam.";
+const WATCHES_UNSEEN: &str = "Stretched X then watches for your games without a window or an icon. Open it to see the window.";
+const RUNS_UNSEEN: &str = "Stretched X goes on watching for your games without a window or an icon. Open it again to see the window, and quit in its menu.";
 const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching for your games.";
 
 impl Shell {
@@ -23,9 +26,12 @@ impl Shell {
             settings.start_minimised,
             settings.close_to_tray,
         );
+        let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
+        let has_alternative = model.status().is_some_and(|status| status.has_alternative);
+        let (can_hide, can_run_unseen) = (model.can_hide(), model.can_run_unseen());
         let mut parts = vec![heading("Settings").into_any_element()];
         // Elsewhere nothing happens while nobody is looking.
-        if model.runs_in_background() {
+        if can_hide {
             parts.push(setting(
                 switch("start-with-windows", "Start with Windows", start_with_os),
                 BACKGROUND,
@@ -48,6 +54,39 @@ impl Shell {
                 |settings| settings.close_to_tray = !settings.close_to_tray,
                 cx,
             ));
+            parts.push(rule().into_any_element());
+        }
+        if has_alternative {
+            parts.push(setting(
+                switch(
+                    "switch-desktop",
+                    "Switch my monitor instead of using Gamescope",
+                    switch_desktop,
+                ),
+                SWITCHES,
+                |settings| settings.switch_desktop = !settings.switch_desktop,
+                cx,
+            ));
+        }
+        if can_run_unseen {
+            parts.push(setting(
+                switch("start-at-sign-in", "Start when I sign in", start_with_os),
+                WATCHES_UNSEEN,
+                |settings| settings.start_with_os = !settings.start_with_os,
+                cx,
+            ));
+            parts.push(setting(
+                switch(
+                    "run-unseen",
+                    "Keep running when I close the window",
+                    run_unseen,
+                ),
+                RUNS_UNSEEN,
+                |settings| settings.run_unseen = !settings.run_unseen,
+                cx,
+            ));
+        }
+        if has_alternative || can_run_unseen {
             parts.push(rule().into_any_element());
         }
         parts.push(self.help(cx).into_any_element());

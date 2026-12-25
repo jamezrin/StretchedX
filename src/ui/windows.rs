@@ -114,6 +114,8 @@ pub fn system() -> System {
 
     System {
         set_autostart: crate::system::autostart::set,
+        has_tray: true,
+        exe_only: true,
         choose_program: Some(Rc::new(|window, steam_app_id| {
             let owner = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
                 Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut _),
@@ -130,6 +132,9 @@ pub fn system() -> System {
 #[cfg(not(windows))]
 pub fn system() -> System {
     System {
+        set_autostart: crate::system::autostart::set,
+        has_tray: false,
+        exe_only: false,
         find_games: Arc::new(FoundGames::look),
         ..System::default()
     }
@@ -260,7 +265,7 @@ impl Windows {
                 false
             }
             Command::Show(token) => self.show_or_quit(token, cx).await,
-            Command::CloseWindow if self.tray.is_some() && self.service.close_to_tray() => {
+            Command::CloseWindow if self.stays_when_closed(cx) => {
                 if let Err(error) = self.hide(cx).await {
                     tracing::error!(%error, "could not give back what the window needed");
                 }
@@ -272,6 +277,16 @@ impl Windows {
                 ended.is_ok() || self.show_or_quit(None, cx).await
             }
         }
+    }
+
+    fn stays_when_closed(&self, cx: &mut AsyncApp) -> bool {
+        if self.tray.is_some() {
+            return self.service.close_to_tray();
+        }
+        cx.update(|cx| {
+            let model = self.model.read(cx);
+            model.can_run_unseen() && model.settings().run_unseen
+        })
     }
 
     /// Without a window and without an icon next to the clock there is no way to use the app, so it
@@ -373,8 +388,8 @@ impl Windows {
 
     /// Tells what someone should know and cannot see in the window.
     fn notify(&self, event: &AppEvent, cx: &mut App) {
-        // Elsewhere nothing happens while nobody is looking.
-        if !self.service.runs_in_background() {
+        // Elsewhere nothing happens while nobody is looking, except right after a crash.
+        if !self.service.runs_in_background() && *event != AppEvent::DesktopRecovered {
             return;
         }
         let looking = self

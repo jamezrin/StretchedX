@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use tokio::{
     sync::{Mutex, Notify, RwLock, watch},
     task::JoinHandle,
@@ -20,7 +19,11 @@ use uuid::Uuid;
 use crate::backend::scaling::ScaledBackend;
 use crate::{
     automation::{AutomationEngine, AutomationEvent},
-    backend::{DisplayBackend, does_not_fit},
+    backend::{
+        DisplayBackend,
+        choice::{Choice, Way},
+        does_not_fit,
+    },
     domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
     error::AppError,
     integrations::steam::{SteamDiscovery, SteamGame},
@@ -30,6 +33,8 @@ use crate::{
     settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal, load_or_reset},
 };
+#[cfg(not(target_os = "windows"))]
+use {crate::backend::choice::SAVED_BY_ANOTHER, async_trait::async_trait};
 
 pub const TEST_DURATION: Duration = Duration::from_secs(15);
 /// The process list can fail for a moment. Only a lasting failure is worth telling the user about.
@@ -87,6 +92,7 @@ impl AppPaths {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {
     WindowsNative,
+    Gnome,
     Gamescope,
     Unsupported,
     Test,
@@ -137,8 +143,53 @@ impl DisplayBackend for UnavailableBackend {
     }
 
     async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
-        Err(self.error.clone())
+        Err(AppError::validation(
+            SAVED_BY_ANOTHER,
+            "The backend that saved this desktop is not available.",
+        ))
     }
+}
+
+/// Launch options are the standard on Linux, because they work on every desktop and leave it alone.
+#[cfg(target_os = "linux")]
+fn launch_options() -> (Arc<dyn DisplayBackend>, BackendDescriptor) {
+    use crate::backend::gamescope::GamescopeBackend;
+
+    match GamescopeBackend::probe() {
+        Ok(backend) => (
+            Arc::new(backend),
+            BackendDescriptor {
+                kind: BackendKind::Gamescope,
+                name: "Gamescope launch wrapping".into(),
+            },
+        ),
+        Err(error) => {
+            let name = format!("Gamescope unavailable: {}", error.message);
+            (
+                Arc::new(UnavailableBackend { error }),
+                BackendDescriptor {
+                    kind: BackendKind::Unsupported,
+                    name,
+                },
+            )
+        }
+    }
+}
+
+/// Switching the monitor instead, where that is possible.
+#[cfg(target_os = "linux")]
+async fn desktop_switching() -> Option<(Arc<dyn DisplayBackend>, BackendDescriptor)> {
+    use crate::backend::gnome::{GnomeBackend, SessionBus};
+
+    SessionBus::is_there().await.then(|| {
+        (
+            Arc::new(GnomeBackend::new(SessionBus)) as Arc<dyn DisplayBackend>,
+            BackendDescriptor {
+                kind: BackendKind::Gnome,
+                name: "GNOME display settings".into(),
+            },
+        )
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +204,8 @@ pub enum RecoveryState {
 pub struct AppStatus {
     pub backend: BackendDescriptor,
     pub capabilities: BackendCapabilities,
+    /// Whether [`AppSettings::switch_desktop`] makes a difference on this computer.
+    pub has_alternative: bool,
     /// Automation is waiting, because the desktop has to be restored first.
     pub automation_paused: bool,
     pub active_profile_ids: BTreeSet<Uuid>,
@@ -169,7 +222,7 @@ pub struct AppStatus {
 impl AppStatus {
     /// Whether games only get launch options, because the screen itself is never switched.
     pub fn launch_only(&self) -> bool {
-        self.capabilities.launch_wrapping && !self.capabilities.physical_switching
+        self.capabilities.launch_only()
     }
 }
 
@@ -236,36 +289,6 @@ impl FoundGames {
     }
 }
 
-#[derive(Clone)]
-struct SharedBackend(Arc<dyn DisplayBackend>);
-
-#[async_trait]
-impl DisplayBackend for SharedBackend {
-    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
-        self.0.capabilities().await
-    }
-
-    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
-        self.0.list_displays().await
-    }
-
-    async fn snapshot(&self, profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
-        self.0.snapshot(profile).await
-    }
-
-    async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError> {
-        self.0.apply(profile, before).await
-    }
-
-    async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
-        self.0.restore(snapshot).await
-    }
-
-    fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
-        self.0.launch_options(settings)
-    }
-}
-
 struct RuntimeStatus {
     automation_paused: bool,
     active_profile_ids: BTreeSet<Uuid>,
@@ -321,19 +344,19 @@ struct ShutdownState {
 
 struct AppServiceInner {
     paths: AppPaths,
-    backend: SharedBackend,
-    descriptor: BackendDescriptor,
-    capabilities: BackendCapabilities,
+    backend: Choice,
     events: Arc<dyn EventSink>,
     profile_gate: Mutex<()>,
     display_gate: Mutex<()>,
     settings: RwLock<AppSettings>,
     status: RwLock<RuntimeStatus>,
     active_change: Mutex<Option<ActiveChange>>,
-    engine: Mutex<Option<AutomationEngine<SharedBackend>>>,
+    engine: Mutex<Option<AutomationEngine<Choice>>>,
     /// Bumped whenever profiles or the engine change, so the watcher re-reports running games.
     automation_epoch: AtomicU64,
     automation_task: Mutex<Option<AutomationTask>>,
+    /// Waits here while there is nothing to watch for.
+    idle_source: Mutex<Option<Arc<dyn ProcessSource>>>,
     test_task: Mutex<Option<JoinHandle<()>>>,
     close_to_tray: AtomicBool,
     shutting_down: AtomicBool,
@@ -374,34 +397,13 @@ impl AppService {
         }
         #[cfg(target_os = "linux")]
         {
-            match crate::backend::gamescope::GamescopeBackend::probe() {
-                Ok(backend) => {
-                    Self::new(
-                        paths,
-                        Arc::new(backend),
-                        BackendDescriptor {
-                            kind: BackendKind::Gamescope,
-                            name: "Gamescope launch wrapping".into(),
-                        },
-                        events,
-                    )
-                    .await
-                }
-                Err(error) => {
-                    Self::new(
-                        paths,
-                        Arc::new(UnavailableBackend {
-                            error: error.clone(),
-                        }),
-                        BackendDescriptor {
-                            kind: BackendKind::Unsupported,
-                            name: format!("Gamescope unavailable: {}", error.message),
-                        },
-                        events,
-                    )
-                    .await
-                }
-            }
+            let (backend, descriptor) = launch_options();
+            let standard = Way::new(backend, descriptor).await?;
+            let alternative = match desktop_switching().await {
+                Some((backend, descriptor)) => Some(Way::new(backend, descriptor).await?),
+                None => None,
+            };
+            Self::with_choice(paths, Choice::new(standard, alternative), events).await
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
@@ -430,7 +432,16 @@ impl AppService {
         descriptor: BackendDescriptor,
         events: Arc<dyn EventSink>,
     ) -> Result<Self, AppError> {
-        let capabilities = backend.capabilities().await?;
+        let only = Way::new(backend, descriptor).await?;
+        Self::with_choice(paths, Choice::new(only, None), events).await
+    }
+
+    /// Starts in the way that the settings ask for.
+    pub async fn with_choice(
+        paths: AppPaths,
+        backend: Choice,
+        events: Arc<dyn EventSink>,
+    ) -> Result<Self, AppError> {
         // Recovery is safety-critical and must remain available even when an
         // unrelated configuration document is malformed.
         let (recovery_state, automation_paused, recovery_error) =
@@ -461,18 +472,16 @@ impl AppService {
             load_or_reset(|| store.load(), |standard| store.save(standard)).await;
         startup_errors.extend(errors);
         let close_to_tray = settings.close_to_tray;
-        let shared_backend = SharedBackend(backend);
+        backend.use_alternative(settings.switch_desktop);
         let engine = AutomationEngine::new(
-            shared_backend.clone(),
+            backend.clone(),
             RecoveryJournal::new(paths.recovery_path()),
             config.profiles,
         );
         let service = Self {
             inner: Arc::new(AppServiceInner {
                 paths,
-                backend: shared_backend,
-                descriptor,
-                capabilities,
+                backend,
                 events,
                 profile_gate: Mutex::new(()),
                 display_gate: Mutex::new(()),
@@ -490,6 +499,7 @@ impl AppService {
                 engine: Mutex::new(Some(engine)),
                 automation_epoch: AtomicU64::new(0),
                 automation_task: Mutex::new(None),
+                idle_source: Mutex::new(None),
                 test_task: Mutex::new(None),
                 close_to_tray: AtomicBool::new(close_to_tray),
                 shutting_down: AtomicBool::new(false),
@@ -513,8 +523,9 @@ impl AppService {
     pub async fn get_status(&self) -> AppStatus {
         let status = self.inner.status.read().await;
         AppStatus {
-            backend: self.inner.descriptor.clone(),
-            capabilities: self.inner.capabilities.clone(),
+            backend: self.inner.backend.descriptor().clone(),
+            capabilities: self.inner.backend.can().clone(),
+            has_alternative: self.inner.backend.has_alternative(),
             automation_paused: status.automation_paused,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
@@ -534,7 +545,7 @@ impl AppService {
 
     pub async fn save_profile(&self, profile: GameProfile) -> Result<(), AppError> {
         self.ensure_running()?;
-        profile.validate(&self.inner.capabilities)?;
+        profile.validate(self.inner.backend.can())?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
         self.ensure_profile_not_in_use(profile.id).await?;
@@ -601,7 +612,7 @@ impl AppService {
         // Resolve the profile only after display admission so a concurrent
         // save/delete cannot leave this operation using a stale clone.
         let profile = self.profile(profile_id).await?;
-        profile.validate(&self.inner.capabilities)?;
+        profile.validate(self.inner.backend.can())?;
 
         let was_paused = self.inner.status.read().await.automation_paused;
         self.set_paused(true).await;
@@ -1017,7 +1028,11 @@ impl AppService {
             status.automation_paused = false;
         }
         self.emit_status().await;
-        if let Err(error) = self.reset_engine(reason).await {
+        let running = match reason {
+            RestoreReason::User => self.running_programs().await,
+            _ => None,
+        };
+        if let Err(error) = self.reset_engine(running).await {
             self.set_paused(true).await;
             self.inner.events.emit(AppEvent::Critical(error.clone()));
             self.emit_status().await;
@@ -1060,6 +1075,7 @@ impl AppService {
             return Ok(());
         }
         if !self.runs_in_background() {
+            *self.inner.idle_source.lock().await = Some(source);
             return Ok(());
         }
         let poll_interval =
@@ -1197,21 +1213,69 @@ impl AppService {
     pub async fn save_settings(&self, settings: AppSettings) -> Result<(), AppError> {
         self.ensure_running()?;
         settings.validate()?;
-        let previous_interval = self.inner.settings.read().await.watcher_poll_interval_ms;
+        let now = self.get_settings().await;
+        let other_way =
+            self.inner.backend.has_alternative() && now.switch_desktop != settings.switch_desktop;
+        if !other_way && now.watcher_poll_interval_ms == settings.watcher_poll_interval_ms {
+            return self.store_settings(settings).await;
+        }
+        // The watcher waits for the display, so it has to stop before anyone else holds that.
+        let source = self.stop_automation().await;
+        let saved = if other_way {
+            self.change_way(settings, source.as_deref()).await
+        } else {
+            self.store_settings(settings).await
+        };
+        if let Some(source) = source {
+            self.start_automation(source).await?;
+        }
+        saved
+    }
+
+    async fn store_settings(&self, settings: AppSettings) -> Result<(), AppError> {
         SettingsStore::new(self.inner.paths.settings_path()).save(&settings)?;
         self.inner
             .close_to_tray
             .store(settings.close_to_tray, Ordering::Release);
-        let restart_watcher = previous_interval != settings.watcher_poll_interval_ms;
         *self.inner.settings.write().await = settings;
-        if restart_watcher && let Some(source) = self.stop_automation().await {
-            self.start_automation(source).await?;
-        }
         Ok(())
     }
 
+    /// Goes from launch options to switching the monitor, or back. A game that is running already
+    /// is left alone until it starts again.
+    async fn change_way(
+        &self,
+        settings: AppSettings,
+        source: Option<&dyn ProcessSource>,
+    ) -> Result<(), AppError> {
+        let _display_gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
+        let changed = {
+            let status = self.inner.status.read().await;
+            status.automation_paused || status.recovery != RecoveryState::None
+        };
+        if changed || self.inner.active_change.lock().await.is_some() {
+            return Err(AppError::validation(
+                "display_change_active",
+                "Restore the active display change before changing how games are shown.",
+            ));
+        }
+        let wanted = settings.switch_desktop;
+        self.store_settings(settings).await?;
+        self.inner.backend.use_alternative(wanted);
+        let running = match source {
+            Some(source) => source.snapshot().await.ok(),
+            None => None,
+        };
+        let reset = self.reset_engine(running).await;
+        self.emit_status().await;
+        reset
+    }
+
     async fn stop_automation(&self) -> Option<Arc<dyn ProcessSource>> {
-        let task = self.inner.automation_task.lock().await.take()?;
+        let Some(task) = self.inner.automation_task.lock().await.take() else {
+            return self.inner.idle_source.lock().await.take();
+        };
         let _ = task.cancel.send(true);
         let _ = task.handle.await;
         Some(task.source)
@@ -1225,7 +1289,18 @@ impl AppService {
     /// Whether Stretched X does anything useful without its window. Launch wrapping does not: the
     /// game carries its own settings, so there is nothing to watch or restore.
     pub fn runs_in_background(&self) -> bool {
-        self.inner.capabilities.physical_switching && self.inner.capabilities.snapshot_restoration
+        let can = self.inner.backend.can();
+        can.physical_switching && can.snapshot_restoration
+    }
+
+    /// Whether a start at sign-in can end right away: games only get launch options now, and nothing
+    /// is left to put back. A window that nobody asked for would only be in the way.
+    pub async fn is_not_needed_unseen(&self) -> bool {
+        if self.runs_in_background() {
+            return false;
+        }
+        self.recover_at_startup().await;
+        self.inner.status.read().await.recovery == RecoveryState::None
     }
 
     /// Whether to begin without a window. `asked` is set for a start at sign-in.
@@ -1361,12 +1436,10 @@ impl AppService {
         source?.snapshot().await.ok()
     }
 
-    async fn reset_engine(&self, reason: RestoreReason) -> Result<(), AppError> {
+    /// Starts over with the saved games. Those that are `running` are left alone until they start
+    /// again.
+    async fn reset_engine(&self, running: Option<ProcessSnapshot>) -> Result<(), AppError> {
         let profiles = self.list_profiles().await?;
-        let running = match reason {
-            RestoreReason::User => self.running_programs().await,
-            _ => None,
-        };
         if let Some(engine) = self.inner.engine.lock().await.as_mut() {
             engine.reset(profiles);
             if let Some(running) = &running {

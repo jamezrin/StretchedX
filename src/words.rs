@@ -90,6 +90,12 @@ pub fn missing(status: &AppStatus) -> Option<(&'static str, &'static str)> {
     if status.capabilities.physical_switching || status.capabilities.launch_wrapping {
         return None;
     }
+    if status.has_alternative {
+        return Some((
+            "Gamescope is missing or too old",
+            "Install or update it with your package manager, then open Stretched X again. Or let Stretched X switch your monitor instead: turn that on in Settings.",
+        ));
+    }
     Some(if status.backend.kind == BackendKind::Gamescope {
         (
             "Gamescope is too old",
@@ -110,7 +116,8 @@ pub fn status_line(
     profiles: &[GameProfile],
     running: &BTreeSet<Uuid>,
 ) -> Option<StatusLine> {
-    if !status.capabilities.physical_switching {
+    // A desktop can still be changed from before someone went back to launch options.
+    if !status.capabilities.physical_switching && !desktop_not_restored(status) {
         return None;
     }
     if desktop_not_restored(status) {
@@ -169,7 +176,7 @@ pub fn page_notice(
     displays: &[Display],
     running: &BTreeSet<Uuid>,
 ) -> Option<StatusLine> {
-    if status.launch_only() {
+    if status.launch_only() && !desktop_not_restored(status) {
         return None;
     }
     let bad = |text: String| Some(StatusLine::new(Tone::Bad, text));
@@ -177,7 +184,7 @@ pub fn page_notice(
     let name = &profile.game.name;
 
     if restore_action(status) == Some(RestoreAction::StartWatchingAgain) {
-        return bad("Stretched X can’t read the desktop it saved, so it can’t put it back. Check your screen in Windows’ display settings, then start watching again.".into());
+        return bad("Stretched X can’t read the desktop it saved, so it can’t put it back. Check your screen in your system’s display settings, then start watching again.".into());
     }
     if desktop_not_restored(status) {
         return bad("Stretched X couldn’t put your desktop back, so automatic switching has stopped. Restore your desktop to start it again.".into());
@@ -206,7 +213,7 @@ pub fn page_notice(
             format!("{NOT_CONNECTED} Connect it, or choose another one below.")
         });
     };
-    let screen = screen_for(profile, displays, false);
+    let screen = screen_for(profile, displays, &status.capabilities);
     let settings = &profile.display_settings;
     [settings.game_resolution, settings.output_resolution]
         .into_iter()
@@ -337,6 +344,9 @@ pub fn explain(error: &AppError) -> String {
         }
         "display_target_not_found" => NOT_CONNECTED,
         "windows_display_config_failed" => "Windows couldn’t change the screen.",
+        "gnome_display_config_failed"
+        | "gnome_display_config_unclear"
+        | "display_topology_verification_failed" => "The screen couldn’t be changed as asked.",
         "manual_apply_and_rollback_failed"
         | "display_apply_and_rollback_failed"
         | "apply_and_rollback_failed" => "Stretched X couldn’t put your desktop back.",

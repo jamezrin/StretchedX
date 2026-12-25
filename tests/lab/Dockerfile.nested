@@ -1,0 +1,7 @@
+# Mutter 46, the oldest one tried, with pretend monitors inside a pretend X11 screen.
+FROM ubuntu:24.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    mutter xvfb xwayland dbus libgl1-mesa-dri gsettings-desktop-schemas \
+ && apt-get clean
+RUN userdel -r ubuntu; useradd -m -u 1000 player

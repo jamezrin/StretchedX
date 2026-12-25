@@ -72,6 +72,7 @@ fn new_game_screen(status: &AppStatus, displays: &[Display]) -> Screen {
         ),
         modes: display.map_or_else(Vec::new, |display| display.available_modes.clone()),
         any_game_size: status.launch_only(),
+        signal_follows_game: status.capabilities.signal_follows_game,
     }
 }
 
@@ -102,10 +103,11 @@ pub fn new_game_profile(
             scaling_mode: preferred_scaling(&status.capabilities).unwrap_or(ScalingMode::Native),
             fullscreen: true,
             use_driver_scaling: false,
+            keep_desktop_scale: false,
+            turn_off_other_monitors: false,
         },
-        &screen.modes,
+        &screen,
     );
-    let watched = status.capabilities.physical_switching;
     Ok(GameProfile {
         schema_version: SCHEMA_VERSION,
         id: Uuid::new_v4(),
@@ -125,10 +127,11 @@ pub fn new_game_profile(
         target_display_id: display.map_or_else(String::new, |display| display.id.clone()),
         display_settings: apply_shape(game.shape, &at_native_size, &screen, &status.capabilities),
         automation_rules: AutomationRules {
-            apply_on_process_start: watched && game.switch_on_start,
-            restore_on_final_process_exit: watched && game.restore_on_exit,
+            apply_on_process_start: game.switch_on_start,
+            restore_on_final_process_exit: game.restore_on_exit,
         },
-        enabled: watched && !game.programs.is_empty(),
+        // Kept where only launch options are prepared too, for when someone changes to switching.
+        enabled: !game.programs.is_empty(),
     })
 }
 

@@ -110,6 +110,13 @@ pub struct DisplaySettings {
     /// settings are on. Only someone who asked for it gets that.
     #[serde(default)]
     pub use_driver_scaling: bool,
+    /// Keep the scale of the desktop while this game's settings are on. A game then sees fewer
+    /// pixels than its size on a scaled desktop, but everything next to it stays as large.
+    #[serde(default)]
+    pub keep_desktop_scale: bool,
+    /// Turn the other monitors off while this game's settings are on.
+    #[serde(default)]
+    pub turn_off_other_monitors: bool,
 }
 
 impl DisplaySettings {
@@ -224,6 +231,8 @@ mod tests {
                     scaling_mode: ScalingMode::Stretch,
                     fullscreen: true,
                     use_driver_scaling: false,
+                    keep_desktop_scale: false,
+                    turn_off_other_monitors: false,
                 },
                 automation_rules: AutomationRules {
                     apply_on_process_start: true,

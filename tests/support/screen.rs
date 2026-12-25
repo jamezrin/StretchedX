@@ -64,7 +64,7 @@ pub async fn open_in(
     open_app(folder, system(), backend, profiles, late, cx).await
 }
 
-async fn open_app(
+pub async fn open_app(
     folder: TempDir,
     system: System,
     backend: FakeBackend,
