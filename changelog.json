@@ -1,6 +1,6 @@
 [
   {
-    "version": "0.1.0",
+    "version": "1.0.0",
     "description": "This is the first release of Stretched X. It keeps a screen setup for each of your PC games, from any launcher, and puts your desktop back when you stop playing.",
     "changes": [
       {

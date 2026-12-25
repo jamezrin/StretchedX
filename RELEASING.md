@@ -23,7 +23,7 @@ The notes of a release come only from [`changelog.json`](changelog.json). The ap
 ## The way
 
 1. Open a pull request from `develop` into `main`.
-2. Add **one** of `release/patch`, `release/minor` and `release/major`. The version is counted from the newest published tag, not from `Cargo.toml`. The first release is `0.1.0`, with `release/minor`.
+2. Add **one** of `release/patch`, `release/minor` and `release/major`. The version is counted from the newest published tag, not from `Cargo.toml`. The first release is `1.0.0`, with `release/major`.
 3. **Prepare release** runs the checks, builds the program for Windows and Linux as that version, and publishes a prerelease `vX.Y.Z`. It comments on the pull request when it is ready. Every push builds it again.
 4. Try it. For a change that touches switching, that includes the [hardware checklist](docs/testing/windows-displayconfig.md).
 5. Merge with a **merge commit**. **Prepare release** opens a pull request from `release/X.Y.Z` that has the version and the date, and builds its candidate.
