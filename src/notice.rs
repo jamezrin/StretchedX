@@ -86,8 +86,8 @@ mod tests {
         backend::{
             scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
             vibrance::{
-                DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED,
-                NOT_APPLIED as VIBRANCE_NOT_APPLIED, NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
+                DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED, NOT_APPLIED as VIBRANCE_NOT_APPLIED,
+                NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
             },
         },
         error::AppError,
