@@ -78,7 +78,8 @@ fn a_damaged_library_list_does_not_hide_the_main_library() {
 #[test]
 fn a_scan_that_finds_nothing_because_of_errors_reports_the_error() {
     let directory = tempdir().unwrap();
-    fs::write(directory.path().join("steamapps"), "not a folder").unwrap();
+    // A folder cannot be read as a file, on any system.
+    fs::create_dir_all(directory.path().join("steamapps/libraryfolders.vdf")).unwrap();
 
     let error = SteamDiscovery::scan(&[directory.path().to_owned()]).unwrap_err();
 
