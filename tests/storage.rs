@@ -166,6 +166,18 @@ fn settings_save_round_trips_atomically_and_replaces_the_destination() {
 }
 
 #[test]
+fn settings_from_before_start_minimised_still_open_the_window() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    fs::write(&path, br#"{"schemaVersion":1,"startWithOs":true}"#).unwrap();
+
+    let settings = SettingsStore::new(&path).load().unwrap();
+
+    assert!(settings.start_with_os);
+    assert!(!settings.start_minimised);
+}
+
+#[test]
 fn invalid_settings_json_is_preserved_and_reported() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("settings.json");

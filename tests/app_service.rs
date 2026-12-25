@@ -1125,6 +1125,17 @@ async fn a_clean_startup_does_not_touch_the_display() {
     assert!(!events.events().contains(&AppEvent::DesktopRecovered));
 }
 
+/// Prepares launch options and never switches the screen, like Gamescope.
+fn launch_only() -> FakeBackend {
+    let mut capabilities = BackendCapabilities::all();
+    capabilities.physical_switching = false;
+    capabilities.snapshot_restoration = false;
+    FakeBackend {
+        capabilities: Some(capabilities),
+        ..FakeBackend::default()
+    }
+}
+
 #[tokio::test]
 async fn closing_the_window_only_hides_it_when_there_is_background_work() {
     let temp = TempDir::new().unwrap();
@@ -1133,21 +1144,33 @@ async fn closing_the_window_only_hides_it_when_there_is_background_work() {
     assert!(switching.close_to_tray());
 
     let temp = TempDir::new().unwrap();
-    let mut launch_only = BackendCapabilities::all();
-    launch_only.physical_switching = false;
-    launch_only.snapshot_restoration = false;
-    let gamescope = service(
-        &temp,
-        FakeBackend {
-            capabilities: Some(launch_only),
-            ..FakeBackend::default()
-        },
-        Arc::default(),
-    )
-    .await;
+    let gamescope = service(&temp, launch_only(), Arc::default()).await;
     assert!(gamescope.get_settings().await.close_to_tray);
     assert!(!gamescope.runs_in_background());
     assert!(!gamescope.close_to_tray());
+}
+
+#[tokio::test]
+async fn starting_minimised_is_asked_for_or_a_setting() {
+    let minimised = AppSettings {
+        start_minimised: true,
+        ..AppSettings::default()
+    };
+    let temp = TempDir::new().unwrap();
+    let switching = service(&temp, FakeBackend::default(), Arc::default()).await;
+    assert!(!switching.starts_minimised(false).await);
+    assert!(switching.starts_minimised(true).await);
+
+    switching.save_settings(minimised.clone()).await.unwrap();
+    assert!(switching.starts_minimised(false).await);
+    assert!(switching.starts_minimised(true).await);
+
+    // Without a tray nobody could get to the window.
+    let temp = TempDir::new().unwrap();
+    let gamescope = service(&temp, launch_only(), Arc::default()).await;
+    gamescope.save_settings(minimised).await.unwrap();
+    assert!(!gamescope.starts_minimised(false).await);
+    assert!(!gamescope.starts_minimised(true).await);
 }
 
 #[tokio::test]
@@ -1161,6 +1184,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
     let settings = AppSettings {
         schema_version: SCHEMA_VERSION,
         start_with_os: true,
+        start_minimised: true,
         close_to_tray: false,
         watcher_poll_interval_ms: 750,
     };

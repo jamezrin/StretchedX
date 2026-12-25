@@ -71,6 +71,21 @@ async fn a_refused_registration_turns_the_switch_back_and_says_so(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn start_minimised_is_saved(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    assert!(view.says("Opens in the tray without a window"));
+    assert!(!on(&mut view, "Start minimised"));
+
+    view.press("start-minimised");
+
+    assert!(on(&mut view, "Start minimised"));
+    assert!(!on(&mut view, "Start with Windows"));
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(saved(&screen)["startMinimised"], true);
+}
+
+#[gpui::test]
 async fn keep_running_when_closed_is_saved(cx: &mut TestAppContext) {
     let screen = open(FakeBackend::default(), Vec::new(), cx).await;
     let mut view = settings(&screen, cx);

@@ -35,6 +35,9 @@ fn start() -> Result<(), String> {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
     // Must stay first: a second copy ends here, before it can touch the display or the recovery
     // file that the running one owns.
+    //
+    // The setting to start minimised does not count here: starting it by hand again always shows
+    // the window of the running copy.
     let claimed = claim(&folder, !minimised, token.as_deref())
         .map_err(|error| format!("It can’t use its folder {}: {error}", folder.display()))?;
     let listener = match claimed {
@@ -59,7 +62,7 @@ fn start() -> Result<(), String> {
     runtime.spawn(watch(service.clone()));
 
     windows::run(Start {
-        minimised: minimised && service.runs_in_background(),
+        minimised: runtime.block_on(service.starts_minimised(minimised)),
         service: service.clone(),
         runtime: runtime.handle().clone(),
         sender,
