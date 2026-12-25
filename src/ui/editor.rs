@@ -224,7 +224,7 @@ impl Shell {
         parts.push(self.fields(&page, window, cx).into_any_element());
         parts.push(match &launch {
             Some(options) => launch_options(&page.game.game.name, options, cx).into_any_element(),
-            None => self.automatic(&page, cx).into_any_element(),
+            None => self.automatic(&page, window, cx).into_any_element(),
         });
         let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
             body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
@@ -461,7 +461,12 @@ impl Shell {
         )
     }
 
-    fn automatic(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn automatic(
+        &self,
+        page: &Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let game = &page.game;
         let rules = &game.automation_rules;
         let programs: Vec<String> = game
@@ -472,7 +477,12 @@ impl Shell {
             .collect();
         let id = game.id;
         let model = self.model.clone();
-        let on_start = format!("Switch when {} starts", game.game.name);
+        let in_front = page.can.follows_front && rules.only_in_front;
+        let on_start = if in_front {
+            format!("Switch when {} is in front", game.game.name)
+        } else {
+            format!("Switch when {} starts", game.game.name)
+        };
         let on_close = "Put my desktop back when it closes";
         div()
             .flex()
@@ -498,7 +508,8 @@ impl Shell {
                             }),
                         ),
                     )
-                    .child(
+                    // In front only, the desktop always comes back.
+                    .children((!in_front).then(|| {
                         switch(
                             "restore-on-close",
                             on_close,
@@ -513,9 +524,10 @@ impl Shell {
                                         !rules.restore_on_final_process_exit;
                                 });
                             }),
-                        ),
-                    ),
+                        )
+                    })),
             )
+            .children(page.can.follows_front.then(|| when(page, window, cx)))
             .child(
                 group(
                     "programs",
@@ -540,6 +552,21 @@ impl Shell {
     fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut GameProfile)) {
         self.model.update(cx, |model, cx| model.edit(change, cx));
     }
+}
+
+/// When a game has its settings: for as long as it runs, or only while someone is in it.
+fn when(page: &Page, window: &Window, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    let now = page.game.automation_rules.only_in_front;
+    let choices = [(false, "While it runs"), (true, "While it’s in front")];
+    let choices = choices.into_iter().map(|(in_front, label)| {
+        segment("when", label, in_front == now, page.usable, window).press(
+            page.usable,
+            cx.listener(move |shell, _, _, cx| {
+                shell.edit(cx, |game| game.automation_rules.only_in_front = in_front);
+            }),
+        )
+    });
+    group("when", "Settings on").child(div().flex().flex_wrap().gap(px(4.)).children(choices))
 }
 
 /// What was done, and what can be done next. The buttons stay where they are, whatever it says.

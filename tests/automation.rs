@@ -17,7 +17,8 @@ use stretchedx_lib::{
     },
     error::AppError,
     process::{
-        ExecutableCaseSensitivity, ProcessInfo, ProcessSnapshot, ProcessWatcher, executable_matches,
+        ExecutableCaseSensitivity, InFront, ProcessInfo, ProcessSnapshot, ProcessWatcher,
+        executable_matches,
     },
     storage::RecoveryJournal,
 };
@@ -171,6 +172,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
         automation_rules: AutomationRules {
             apply_on_process_start: true,
             restore_on_final_process_exit: true,
+            only_in_front: false,
         },
         enabled: true,
     }
@@ -619,4 +621,160 @@ fn watcher_looks_less_often_until_a_game_shows_up() {
         "a game that restarts itself needs the time"
     );
     assert_eq!(wait_after(&empty), slow);
+}
+
+/// Two games whose settings are only on while they are in front, and what the engine does.
+fn in_front_only(directory: &Path) -> (FakeBackend, AutomationEngine<FakeBackend>) {
+    let journal_path = directory.join("recovery.json");
+    let backend = FakeBackend::new(&journal_path);
+    let games = [("A", "game-a.exe", 1), ("B", "game-b.exe", 2)].map(|(name, program, id)| {
+        let mut game = profile(name, program, id);
+        game.automation_rules.only_in_front = true;
+        game
+    });
+    let engine = AutomationEngine::with_case_sensitivity(
+        backend.clone(),
+        RecoveryJournal::new(&journal_path),
+        games.into(),
+        ExecutableCaseSensitivity::Insensitive,
+    );
+    (backend, engine)
+}
+
+fn both_running(in_front: InFront) -> ProcessSnapshot {
+    processes(&[(1, "game-a.exe"), (2, "game-b.exe")]).with_in_front(in_front)
+}
+
+impl FakeBackend {
+    fn screen(&self) -> String {
+        self.state.lock().unwrap().current.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_game_that_is_only_switched_for_in_front_follows_every_change_of_window() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+    let journal = directory.path().join("recovery.json");
+
+    for (in_front, screen) in [
+        (InFront::Other, "desktop"),
+        (InFront::Process(1), "A"),
+        (InFront::Other, "desktop"),
+        (InFront::Process(1), "A"),
+        // Straight to the other game.
+        (InFront::Process(2), "B"),
+        // Nothing is known for a moment, so nothing changes.
+        (InFront::Unclear, "B"),
+        (InFront::Other, "desktop"),
+        (InFront::Unclear, "desktop"),
+    ] {
+        engine.reconcile(both_running(in_front)).await;
+        assert_eq!(backend.screen(), screen, "{in_front:?}");
+        assert_eq!(journal.exists(), screen != "desktop", "{in_front:?}");
+    }
+    // The second game never took the first one's screen for the desktop.
+    assert!(!backend.operations().contains(&"snapshot:A".to_owned()));
+}
+
+#[tokio::test]
+async fn a_game_in_front_gives_the_desktop_back_when_it_closes_whatever_the_other_switch_says() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+    let mut game = profile("A", "game-a.exe", 1);
+    game.automation_rules.only_in_front = true;
+    game.automation_rules.restore_on_final_process_exit = false;
+    engine.update_profiles(vec![game]);
+
+    let snapshot = processes(&[(1, "game-a.exe")]).with_in_front(InFront::Process(1));
+    engine.reconcile(snapshot).await;
+    assert_eq!(backend.screen(), "A");
+    engine
+        .reconcile(ProcessSnapshot::empty().with_in_front(InFront::Unclear))
+        .await;
+
+    assert_eq!(backend.screen(), "desktop");
+}
+
+#[tokio::test]
+async fn where_nobody_tells_what_is_in_front_running_counts() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+
+    engine.reconcile(processes(&[(1, "game-a.exe")])).await;
+    assert_eq!(backend.screen(), "A");
+    engine.reconcile(ProcessSnapshot::empty()).await;
+    assert_eq!(backend.screen(), "desktop");
+}
+
+#[tokio::test]
+async fn a_game_that_could_not_be_switched_for_is_tried_again_only_after_a_change() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+    let front = || both_running(InFront::Process(1));
+    let elsewhere = || both_running(InFront::Other);
+    backend.fail_next_apply();
+
+    let events = engine.reconcile(front()).await;
+    assert!(matches!(events[..], [AutomationEvent::ApplyFailed { .. }]));
+    engine.reconcile(elsewhere()).await;
+    assert_eq!(engine.reconcile(front()).await, []);
+
+    let mut game = profile("A", "game-a.exe", 1);
+    game.automation_rules.only_in_front = true;
+    game.display_settings.refresh_rate_millihertz = Some(60_000);
+    engine.reconcile(elsewhere()).await;
+    engine.update_profiles(vec![game]);
+    engine.reconcile(front()).await;
+    assert_eq!(backend.screen(), "A");
+}
+
+#[tokio::test]
+async fn a_game_whose_desktop_was_restored_by_hand_stays_alone_until_it_starts_again() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+    let front = || processes(&[(1, "game-a.exe")]).with_in_front(InFront::Process(1));
+    engine.leave_running(&front());
+
+    engine.reconcile(front()).await;
+    assert_eq!(backend.screen(), "desktop");
+
+    engine.reconcile(ProcessSnapshot::empty()).await;
+    engine.reconcile(front()).await;
+    assert_eq!(backend.screen(), "A");
+}
+
+#[test]
+fn what_is_in_front_only_matters_for_a_game_that_follows_it() {
+    let directory = tempdir().unwrap();
+    let (_, mut engine) = in_front_only(directory.path());
+    let watched = |engine: &AutomationEngine<FakeBackend>, pid| {
+        engine
+            .watched_processes(both_running(InFront::Process(pid)))
+            .in_front
+    };
+    assert_eq!(watched(&engine, 1), InFront::Process(1));
+    assert_eq!(watched(&engine, 77), InFront::Other);
+
+    engine.update_profiles(vec![profile("A", "game-a.exe", 1)]);
+    assert_eq!(watched(&engine, 1), InFront::NotTold);
+}
+
+#[test]
+fn watcher_reports_another_window_after_two_looks_and_looks_again_sooner() {
+    let regular = Duration::from_millis(500);
+    let mut watcher = ProcessWatcher::debouncer();
+    let game = || both_running(InFront::Process(1));
+    let elsewhere = || both_running(InFront::Other);
+    watcher.observe(game());
+    assert!(watcher.observe(game()).is_some());
+
+    // Passing through another window is not worth a switch.
+    assert_eq!(watcher.observe(elsewhere()), None);
+    assert_eq!(watcher.next_look(regular), regular / 2);
+    assert_eq!(watcher.observe(game()), None);
+
+    assert_eq!(watcher.observe(elsewhere()), None);
+    assert_eq!(watcher.observe(elsewhere()), Some(elsewhere()));
+    assert_eq!(watcher.next_look(regular), regular);
 }

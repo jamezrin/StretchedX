@@ -92,6 +92,7 @@ impl GamescopeBackend {
             signal_follows_game: false,
             desktop_scale: false,
             other_monitors_off: false,
+            follows_front: false,
         };
         let supports_fullscreen = has_option(help, "-f", "--fullscreen");
         let mut capabilities = capabilities;

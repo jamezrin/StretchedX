@@ -42,15 +42,40 @@ impl ProcessInfo {
     }
 }
 
+/// Whose window is in front.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InFront {
+    /// This desktop does not tell.
+    #[default]
+    NotTold,
+    /// Nobody's for a moment, as while windows change places or the screen is locked.
+    Unclear,
+    /// A program that nobody asked about.
+    Other,
+    Process(u32),
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessSnapshot {
     pub processes: Vec<ProcessInfo>,
+    #[serde(default)]
+    pub in_front: InFront,
 }
 
 impl ProcessSnapshot {
     pub fn new(processes: Vec<ProcessInfo>) -> Self {
-        Self { processes }.normalized()
+        Self {
+            processes,
+            in_front: InFront::NotTold,
+        }
+        .normalized()
+    }
+
+    pub fn with_in_front(mut self, in_front: InFront) -> Self {
+        self.in_front = in_front;
+        self
     }
 
     pub fn empty() -> Self {
@@ -74,6 +99,13 @@ impl ProcessSnapshot {
         let watched = self.matching_process_ids(executable_names, case_sensitivity);
         self.processes
             .retain(|process| watched.contains(&process.pid));
+        self.in_front = match self.in_front {
+            InFront::NotTold => InFront::NotTold,
+            // While none of them runs, none can come to the front or leave it.
+            _ if watched.is_empty() => InFront::Other,
+            InFront::Process(pid) if !watched.contains(&pid) => InFront::Other,
+            in_front => in_front,
+        };
         self
     }
 

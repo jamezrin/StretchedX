@@ -62,6 +62,8 @@ The screen changes when any of those programs starts and changes back when the l
 
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
+**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window, your desktop comes back after about a second, and the game's settings are on again when you return. The screen may go black for a moment each time. The standard is **While it runs**, which leaves your screen alone until the game closes.
+
 ## Linux: launch options for Steam
 
 You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `-H`, `-f` and `-S`; older versions without `-S` cannot do this.
@@ -90,7 +92,7 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 
 ## How it behaves
 
-- **Every change saves itself.** It counts from the game's next start. While a game is running its settings are locked.
+- **Every change saves itself.** It counts from the game's next start. While a game's settings are on, they are locked. A game that has them only in front can be changed while you are in another window, and that counts when you go back to it.
 - **It is always on.** While Stretched X runs, it watches for your games. To leave one game out, right-click it and choose **Pause game**, or select that on its page. It keeps its settings, and **Resume game** brings it back from its next start. Quit to stop watching for all of them.
 - **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. If other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
 - **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. At sign-in it always starts in the tray; **Start minimised** makes it do the same when you start it yourself, and starting it again shows the window. On Linux closing quits, unless you switch your monitor and ask it to keep running.
@@ -132,6 +134,7 @@ Each backend reports what it can do, and the window only offers that.
 - Scaling in the driver was tried on one NVIDIA card and on no AMD card. Two AMD monitors with the same name cannot be told apart, so they are left alone.
 - Steam only names a launcher for some games. When Stretched X cannot tell which program is the game, start the game or choose its `.exe` once.
 - On GNOME, switching was tried on virtual monitors with Mutter 46 and the current one, not on a real monitor or with a real game. Whether the picture is stretched is up to the monitor and the graphics driver.
+- Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
 - There is no installer, no signed build and no updater yet.
