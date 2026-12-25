@@ -76,6 +76,11 @@ impl ProcessWatcher {
         None
     }
 
+    /// Whether the last poll saw what was reported last, so no transition is under way.
+    pub fn is_settled(&self) -> bool {
+        self.emitted.is_some() && self.candidate.is_none()
+    }
+
     /// How long to wait before the next poll. `regular` is the wait while a game runs.
     ///
     /// Listing every program costs processor time, and most of the day no game runs. So the polls

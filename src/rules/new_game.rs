@@ -130,6 +130,7 @@ pub fn new_game_profile(
             apply_on_process_start: game.switch_on_start,
             restore_on_final_process_exit: game.restore_on_exit,
             only_in_front: false,
+            wait_before_switching: false,
         },
         // Kept where only launch options are prepared too, for when someone changes to switching.
         enabled: !game.programs.is_empty(),

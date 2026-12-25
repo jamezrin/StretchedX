@@ -406,14 +406,27 @@ async fn a_game_can_have_its_settings_only_while_it_is_in_front(cx: &mut TestApp
         ["4:3", "Stretch", "While it’s in front"]
     );
     // The desktop always comes back then, so there is nothing to choose about that.
-    assert_eq!(view.all("Switch"), ["Switch when Rust is in front"]);
+    assert_eq!(
+        view.all("Switch"),
+        [
+            "Switch when Rust is in front",
+            "Wait a few seconds when I change windows"
+        ]
+    );
     assert_eq!(
         places(&mut view).map(|at| at.unwrap().origin),
         place.map(|at| at.unwrap().origin)
     );
-    assert!(saved(&screen, cx).await.automation_rules.only_in_front);
+    let rules = saved(&screen, cx).await.automation_rules;
+    assert!(rules.only_in_front && !rules.wait_before_switching);
 
     let mut view = screen.window(cx);
+    view.press("wait-before-switching");
+    let rules = saved(&screen, cx).await.automation_rules;
+    assert!(rules.wait_before_switching);
+
+    let mut view = screen.window(cx);
+    view.press("wait-before-switching");
     view.press("when-While it runs");
     assert_eq!(saved(&screen, cx).await, before[0]);
 }

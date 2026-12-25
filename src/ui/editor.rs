@@ -554,7 +554,22 @@ impl Shell {
                         ),
                     )
                     // In front only, the desktop always comes back.
-                    .children((!in_front).then(|| {
+                    .child(if in_front {
+                        switch(
+                            "wait-before-switching",
+                            "Wait a few seconds when I change windows",
+                            rules.wait_before_switching,
+                        )
+                        .press(
+                            page.usable,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.edit(cx, |game| {
+                                    let rules = &mut game.automation_rules;
+                                    rules.wait_before_switching = !rules.wait_before_switching;
+                                });
+                            }),
+                        )
+                    } else {
                         switch(
                             "restore-on-close",
                             on_close,
@@ -570,7 +585,7 @@ impl Shell {
                                 });
                             }),
                         )
-                    })),
+                    }),
             )
             .children(page.can.follows_front.then(|| when(page, window, cx)))
             .child(

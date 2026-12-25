@@ -1675,3 +1675,42 @@ async fn leaving_a_game_that_counts_in_front_brings_the_desktop_back_and_unlocks
     assert_eq!(rates, [Some(240_000), Some(60_000)]);
     service.shutdown().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_game_that_waits_keeps_its_settings_until_another_window_stays_in_front() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    let mut game = profile(id, "game.exe");
+    game.automation_rules.only_in_front = true;
+    game.automation_rules.wait_before_switching = true;
+    service.save_profile(game).await.unwrap();
+    let applied = format!("apply:{id}");
+    let restored = "restore:Desktop before Stretched X";
+
+    source.go_to("game.exe");
+    source.start("game.exe");
+    let_watcher_poll(6).await;
+    assert_eq!(backend.count(&applied), 1);
+
+    source.go_to("explorer.exe");
+    let_watcher_poll(4).await;
+    source.go_to("game.exe");
+    let_watcher_poll(20).await;
+    assert_eq!(backend.count(restored), 0);
+
+    // Nothing else changes, and the desktop still comes back once the wait is over.
+    source.go_to("explorer.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(restored), 0);
+    let_watcher_poll(20).await;
+    assert_eq!(backend.count(restored), 1);
+    assert!(service.get_status().await.active_profile_ids.is_empty());
+
+    source.go_to("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 1);
+    let_watcher_poll(20).await;
+    assert_eq!(backend.count(&applied), 2);
+    service.shutdown().await.unwrap();
+}

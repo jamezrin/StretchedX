@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
 use stretchedx_lib::{
-    automation::{AutomationClock, AutomationEngine, AutomationEvent},
+    automation::{AutomationClock, AutomationEngine, AutomationEvent, WINDOW_WAIT},
     backend::DisplayBackend,
     domain::{
         AutomationRules, BackendCapabilities, Display, DisplaySettings, DisplaySnapshot,
@@ -173,6 +173,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             apply_on_process_start: true,
             restore_on_final_process_exit: true,
             only_in_front: false,
+            wait_before_switching: false,
         },
         enabled: true,
     }
@@ -777,4 +778,110 @@ fn watcher_reports_another_window_after_two_looks_and_looks_again_sooner() {
     assert_eq!(watcher.observe(elsewhere()), None);
     assert_eq!(watcher.observe(elsewhere()), Some(elsewhere()));
     assert_eq!(watcher.next_look(regular), regular);
+}
+
+/// The same two games, of which the first one waits.
+fn first_one_waits(directory: &Path) -> (FakeBackend, AutomationEngine<FakeBackend>) {
+    let (backend, mut engine) = in_front_only(directory);
+    let games = [("A", "game-a.exe", 1), ("B", "game-b.exe", 2)].map(|(name, program, id)| {
+        let mut game = profile(name, program, id);
+        game.automation_rules.only_in_front = true;
+        game.automation_rules.wait_before_switching = name == "A";
+        game
+    });
+    engine.update_profiles(games.into());
+    (backend, engine)
+}
+
+const MOMENT: Duration = Duration::from_secs(1);
+
+#[tokio::test(start_paused = true)]
+async fn a_game_that_waits_ignores_a_short_change_of_window_in_both_directions() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = first_one_waits(directory.path());
+    let (game, elsewhere) = (InFront::Process(1), InFront::Other);
+
+    // The first time counts at once.
+    engine.reconcile(both_running(game)).await;
+    assert_eq!(backend.screen(), "A");
+
+    // Each short visit starts the wait again.
+    for _ in 0..5 {
+        engine.reconcile(both_running(elsewhere)).await;
+        tokio::time::advance(MOMENT).await;
+        assert!(!engine.wait_is_over(elsewhere));
+        engine.reconcile(both_running(game)).await;
+        tokio::time::advance(MOMENT).await;
+    }
+    assert_eq!(backend.operations().len(), 2, "one snapshot, one switch");
+
+    engine.reconcile(both_running(elsewhere)).await;
+    tokio::time::advance(WINDOW_WAIT).await;
+    assert!(engine.wait_is_over(elsewhere));
+    engine.reconcile(both_running(elsewhere)).await;
+    assert_eq!(backend.screen(), "desktop");
+    assert!(!engine.wait_is_over(elsewhere));
+
+    engine.reconcile(both_running(game)).await;
+    tokio::time::advance(MOMENT).await;
+    engine.reconcile(both_running(elsewhere)).await;
+    tokio::time::advance(WINDOW_WAIT).await;
+    engine.reconcile(both_running(elsewhere)).await;
+    assert_eq!(backend.screen(), "desktop");
+
+    engine.reconcile(both_running(game)).await;
+    assert_eq!(backend.screen(), "desktop");
+    tokio::time::advance(WINDOW_WAIT).await;
+    assert!(engine.wait_is_over(game));
+    engine.reconcile(both_running(game)).await;
+    assert_eq!(backend.screen(), "A");
+    assert!(!engine.wait_is_over(game));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_that_waits_gives_the_desktop_back_at_once_when_it_closes_and_starts_at_once() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = first_one_waits(directory.path());
+    let nothing = || ProcessSnapshot::empty().with_in_front(InFront::Other);
+
+    for _ in 0..2 {
+        engine.reconcile(both_running(InFront::Process(1))).await;
+        assert_eq!(backend.screen(), "A");
+        engine.reconcile(both_running(InFront::Other)).await;
+        assert_eq!(backend.screen(), "A");
+        engine.reconcile(nothing()).await;
+        assert_eq!(backend.screen(), "desktop");
+        assert!(!engine.wait_is_over(InFront::Other));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn going_straight_to_another_game_does_not_wait() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = first_one_waits(directory.path());
+
+    engine.reconcile(both_running(InFront::Process(1))).await;
+    engine.reconcile(both_running(InFront::Process(2))).await;
+
+    assert_eq!(backend.screen(), "B");
+    // The desktop came back in between, so the second game never took "A" for it.
+    assert!(!backend.operations().contains(&"snapshot:A".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_goes_on_while_it_is_unclear_what_is_in_front() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = first_one_waits(directory.path());
+    engine.reconcile(both_running(InFront::Process(1))).await;
+    engine.reconcile(both_running(InFront::Other)).await;
+    engine.reconcile(both_running(InFront::Unclear)).await;
+    tokio::time::advance(WINDOW_WAIT).await;
+
+    // Nothing can be decided yet, so nobody has to look at it again and again.
+    assert!(!engine.wait_is_over(InFront::Unclear));
+    engine.reconcile(both_running(InFront::Unclear)).await;
+    assert_eq!(backend.screen(), "A");
+
+    engine.reconcile(both_running(InFront::Other)).await;
+    assert_eq!(backend.screen(), "desktop");
 }

@@ -215,10 +215,15 @@ group or change either display. v0.1 does not synthesize a new source or restruc
 4. Close the game while it is behind another window, and once while it is in front.
 5. Repeat with the game in exclusive full screen, borderless and in a window, and once with full-screen
    scaling in the graphics driver turned on.
+6. Turn on **Wait a few seconds when I change windows**. Go to another window and back within two
+   seconds, five times. Then stay in each for five seconds. Close the game right after leaving it.
 
-Pass: the desktop is back exactly each time the game is not in front, and the game's settings are on
+Pass for steps 1 to 5: the desktop is back exactly each time the game is not in front, and the game's settings are on
 each time it is. The screen never switches back and forth by itself, the game does not crash or stay
 minimised, and `recovery.json` is there only while the game's settings are on.
+
+Pass for step 6: the short visits do not switch the screen, the long ones switch it once each way after
+about three seconds, and closing the game brings the desktop back without that wait.
 
 ## Result record
 

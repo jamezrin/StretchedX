@@ -1139,15 +1139,17 @@ impl AppService {
                 if watched_epoch.replace(epoch) != Some(epoch) {
                     watcher = ProcessWatcher::default();
                 }
-                let watched = service
-                    .inner
-                    .engine
-                    .lock()
-                    .await
-                    .as_ref()
-                    .expect("automation engine is not concurrently owned")
-                    .watched_processes(processes);
-                let change = watcher.observe(watched);
+                let change = {
+                    let slot = service.inner.engine.lock().await;
+                    let engine = slot
+                        .as_ref()
+                        .expect("automation engine is not concurrently owned");
+                    let watched = engine.watched_processes(processes);
+                    let wait_is_over = engine.wait_is_over(watched.in_front);
+                    let change = watcher.observe(watched.clone());
+                    // Someone who seems to be going back just now keeps the screen as it is.
+                    change.or_else(|| (wait_is_over && watcher.is_settled()).then_some(watched))
+                };
                 next_look = watcher.next_look(poll_interval);
                 let Some(snapshot) = change else {
                     continue;

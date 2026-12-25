@@ -64,7 +64,7 @@ The screen changes when any of those programs starts and changes back when the l
 
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
-**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window, your desktop comes back after about a second, and the game's settings are on again when you return. The screen may go black for a moment each time. The standard is **While it runs**, which leaves your screen alone until the game closes.
+**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window, your desktop comes back after about a second, and the game's settings are on again when you return. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
 
 ## Linux: launch options for Steam
 
