@@ -615,6 +615,8 @@ async fn the_picture_takes_its_new_shape_smoothly(cx: &mut TestAppContext) {
     let mut view = screen.window(cx);
     let width = |view: &mut View| view.place("picture").unwrap().size.width;
     let stretched = width(&mut view);
+    // The computer running this may have animations turned off, as GitHub's Windows ones do.
+    view.cx.update(|_, cx| cx.set_reduce_motion(false));
 
     view.press("scaling-Fit");
     let first = width(&mut view);
