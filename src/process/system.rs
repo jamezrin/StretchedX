@@ -129,7 +129,8 @@ fn list_processes(system: &std::sync::Mutex<sysinfo::System>) -> Result<ProcessS
         true,
         ProcessRefreshKind::nothing()
             .without_tasks()
-            .with_exe(UpdateKind::OnlyIfNotSet),
+            // A script that starts a game often becomes the game, under the same number.
+            .with_exe(UpdateKind::Always),
     );
     let processes = system
         .processes()
@@ -139,8 +140,32 @@ fn list_processes(system: &std::sync::Mutex<sysinfo::System>) -> Result<ProcessS
                 || process.name().to_string_lossy().into_owned(),
                 |path| path.to_string_lossy().into_owned(),
             );
-            super::ProcessInfo::new(pid.as_u32(), executable)
+            super::ProcessInfo::new(pid.as_u32(), windows_program(pid.as_u32(), executable))
         })
         .collect();
     Ok(ProcessSnapshot::new(processes))
+}
+
+/// Wine and Proton run every Windows program as the same file, and name the program itself in the
+/// command line.
+#[cfg(target_os = "linux")]
+fn windows_program(pid: u32, executable: String) -> String {
+    if !super::is_wine(&executable) {
+        return executable;
+    }
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()
+        .and_then(|line| super::program_in_wine(&line))
+        .unwrap_or(executable)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn windows_program(_: u32, executable: String) -> String {
+    executable
+}
+
+/// The programs that run now, with their paths where those can be read.
+#[cfg(not(windows))]
+pub fn running_programs() -> Result<ProcessSnapshot, AppError> {
+    list_processes(&std::sync::Mutex::default())
 }

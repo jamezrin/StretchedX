@@ -12,10 +12,65 @@ pub use win32::{choose, running};
 use crate::error::AppError;
 use crate::integrations::steam::SteamGame;
 
-/// Other platforms only support launch options, which do not need a program.
 #[cfg(not(windows))]
-pub fn running(_steam_games: &[SteamGame]) -> Result<Vec<Program>, AppError> {
-    Ok(Vec::new())
+pub fn running(steam_games: &[SteamGame]) -> Result<Vec<Program>, AppError> {
+    let running = crate::process::running_programs()?.processes;
+    let paths = running.into_iter().map(|process| process.executable);
+    Ok(linux_games(paths, steam_games))
+}
+
+/// Narrows running programs to likely games. Wayland does not tell which programs have a window, so
+/// these are the ones in a Steam game's folder and those that Wine or Proton runs.
+pub fn linux_games(
+    paths: impl IntoIterator<Item = String>,
+    steam_games: &[SteamGame],
+) -> Vec<Program> {
+    const HELPERS: [&str; 5] = [
+        "crashhandler",
+        "crashreport",
+        "crashpad",
+        "crashsender",
+        "launcherhelper",
+    ];
+    let mut seen = BTreeSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()))
+        .filter(|path| {
+            let name = file_name(path).to_lowercase();
+            !HELPERS.iter().any(|helper| name.contains(helper))
+        })
+        .filter_map(|path| {
+            let on_linux = unix_path(&path, steam_games);
+            let in_wine = path.contains('\\');
+            let of_wine = is_inside(&path, r"C:\windows")
+                || is_inside(&path, r"C:\Program Files (x86)\Steam");
+            let program = Program::at(&on_linux, None, None, steam_games);
+            (program.steam_app_id.is_some() || in_wine && !of_wine).then_some(program)
+        })
+        .collect()
+}
+
+/// Where a program that Wine runs really is. Wine shows the whole disk as `Z:`, and Proton the
+/// folder of a Steam library as `S:`.
+fn unix_path(path: &str, steam_games: &[SteamGame]) -> String {
+    let forward = path.replace('\\', "/");
+    if let Some(rest) = forward.strip_prefix("Z:") {
+        return rest.to_owned();
+    }
+    let in_library = forward
+        .strip_prefix("S:/common/")
+        .and_then(|rest| rest.split_once('/'));
+    let found = in_library.and_then(|(folder, rest)| {
+        let mut games = steam_games.iter();
+        let game = games.find(|game| {
+            game.install_dir
+                .file_name()
+                .is_some_and(|name| name == folder)
+        })?;
+        Some(format!("{}/{rest}", game.install_dir.display()))
+    });
+    found.unwrap_or_else(|| path.to_owned())
 }
 
 /// A program a profile can watch for.
