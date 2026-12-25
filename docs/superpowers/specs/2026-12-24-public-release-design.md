@@ -214,6 +214,16 @@ How to read this:
 - GPUI's processor use with the window open comes from waking up on every refresh of the monitor (240 Hz here). It stops when the window is hidden.
 - On Linux with the window open: 285 MB for the Tauri app and 71 MB for the trial (PSS, same GNOME session).
 
+**The finished GPUI app on the same PC, 2026-12-25** (build of `5050d0a`; 20 s to settle, then 45 s; MB of 1,048,576 bytes):
+
+| State | Private working set | Private bytes | Processor, of one core | Against the limits |
+| --- | --- | --- | --- | --- |
+| Window open, in the background | 23.6 MB | 79 MB | 2.0% | within 30 MB |
+| Closed to the tray | 9.7 MB | 18 MB | 0.87% | within 15 MB, just over 0.8% |
+| Started hidden | 6.6 MB | 11 MB | 1.1% | within 15 MB, over 0.8% |
+
+The app lists the running programs twice a second to notice games. That is the likely cause of the processor use while hidden, not yet proven.
+
 What a GPUI version would have to handle:
 
 - GPUI cannot hide a window. It has to be closed and opened again (about 95 ms on the test PC), so everything must be kept outside the window.
