@@ -21,6 +21,9 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub start_with_os: bool,
+    /// Also begin without a window when started by hand. A start at sign-in always does.
+    #[serde(default)]
+    pub start_minimised: bool,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
     #[serde(default = "default_watcher_poll_interval_ms")]
@@ -49,6 +52,7 @@ impl Default for AppSettings {
         Self {
             schema_version: SCHEMA_VERSION,
             start_with_os: false,
+            start_minimised: false,
             close_to_tray: true,
             watcher_poll_interval_ms: default_watcher_poll_interval_ms(),
         }

@@ -8,51 +8,46 @@ use super::{
     shell::Shell,
     theme::{INK, LINE, SOFT, STRONG},
 };
-use crate::words::diagnostics;
+use crate::{settings::AppSettings, words::diagnostics};
 
 const BACKGROUND: &str = "Opens in the background when you sign in.";
+const MINIMISED: &str = "Opens in the tray without a window, also when you start it yourself. Start it again to see the window.";
 const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching for your games.";
 
 impl Shell {
     pub(super) fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let model = self.model.read(cx);
         let settings = model.settings();
-        let (start_with_os, close_to_tray) = (settings.start_with_os, settings.close_to_tray);
+        let (start_with_os, start_minimised, close_to_tray) = (
+            settings.start_with_os,
+            settings.start_minimised,
+            settings.close_to_tray,
+        );
         let mut parts = vec![heading("Settings").into_any_element()];
         // Elsewhere nothing happens while nobody is looking.
         if model.runs_in_background() {
-            let start = switch("start-with-windows", "Start with Windows", start_with_os)
-                .aria_description(BACKGROUND)
-                .press(
-                    true,
-                    cx.listener(|shell, _, _, cx| {
-                        shell.model.update(cx, |model, cx| {
-                            model.change_settings(
-                                |settings| settings.start_with_os = !settings.start_with_os,
-                                cx,
-                            );
-                        });
-                    }),
-                );
-            let keep = switch(
-                "keep-running",
-                "Keep running when I close the window",
-                close_to_tray,
-            )
-            .aria_description(KEEPS_RUNNING)
-            .press(
-                true,
-                cx.listener(|shell, _, _, cx| {
-                    shell.model.update(cx, |model, cx| {
-                        model.change_settings(
-                            |settings| settings.close_to_tray = !settings.close_to_tray,
-                            cx,
-                        );
-                    });
-                }),
-            );
-            parts.push(explained(start, BACKGROUND).into_any_element());
-            parts.push(explained(keep, KEEPS_RUNNING).into_any_element());
+            parts.push(setting(
+                switch("start-with-windows", "Start with Windows", start_with_os),
+                BACKGROUND,
+                |settings| settings.start_with_os = !settings.start_with_os,
+                cx,
+            ));
+            parts.push(setting(
+                switch("start-minimised", "Start minimised", start_minimised),
+                MINIMISED,
+                |settings| settings.start_minimised = !settings.start_minimised,
+                cx,
+            ));
+            parts.push(setting(
+                switch(
+                    "keep-running",
+                    "Keep running when I close the window",
+                    close_to_tray,
+                ),
+                KEEPS_RUNNING,
+                |settings| settings.close_to_tray = !settings.close_to_tray,
+                cx,
+            ));
             parts.push(rule().into_any_element());
         }
         parts.push(self.help(cx).into_any_element());
@@ -130,8 +125,21 @@ fn about(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         ))
 }
 
-/// A switch and what it means, below its name.
-fn explained(switch: Stateful<Div>, meaning: &'static str) -> impl IntoElement {
+/// A switch that changes the settings, and what it means below its name.
+fn setting(
+    switch: Stateful<Div>,
+    meaning: &'static str,
+    change: fn(&mut AppSettings),
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let switch = switch.aria_description(meaning).press(
+        true,
+        cx.listener(move |shell, _, _, cx| {
+            shell
+                .model
+                .update(cx, |model, cx| model.change_settings(change, cx));
+        }),
+    );
     div()
         .flex()
         .flex_col()
@@ -145,6 +153,7 @@ fn explained(switch: Stateful<Div>, meaning: &'static str) -> impl IntoElement {
                 .text_color(rgb(SOFT))
                 .child(text!(id = meaning, meaning)),
         )
+        .into_any_element()
 }
 
 fn rule() -> impl IntoElement {
