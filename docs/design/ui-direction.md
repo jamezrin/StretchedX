@@ -49,7 +49,7 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 - **List of games:** the games, **Add game** and **Settings**.
 - **A game's page:** the picture and its sentence, shape, scaling, monitor and refresh rate, automatic switching, programs. At the bottom, whether everything is saved, and the actions.
 - **Dialogs** open below the title bar, so **Restore desktop** stays within reach: adding a game, a running test, removing a game, how to turn on scaling, licences. Escape closes them. During a test it ends the test.
-- **Settings:** starting with Windows, running without a window, diagnostics, logs, version and licences.
+- **Settings:** starting with Windows, starting minimised, running without a window, diagnostics, logs, version and licences. [This is how it looks on Windows](settings-page.png), drawn on Linux with a pretend monitor.
 
 ## Shapes
 
