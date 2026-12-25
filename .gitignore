@@ -1,11 +1,46 @@
+# Build output
 /target/
+*.rs.bk
+*.pdb
+
+# Worktrees, and the source of similar apps to read
+/.worktrees/
+/references/
+
+# What agents keep for themselves. Shared settings in .claude/ can be committed.
+/.superpowers/
+/.claude/worktrees/
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Logs, crash dumps and measurements
 *.log
-.DS_Store
+*.dmp
+/perf.data*
+/flamegraph.svg
+*.profraw
+
+# Secrets
 .env
 .env.*
 !.env.example
-/references/
-/.worktrees/
+
+# Editors
+/.idea/
+/.vscode/
+/.zed/
+*.swp
+*~
+
+# Left by merges and patches
+*.orig
+*.rej
+
+# Operating systems
+.DS_Store
+Thumbs.db
+[Dd]esktop.ini
+
 # Left on disk by checkouts from before the move to GPUI. They can be deleted.
 /node_modules/
 /dist/
