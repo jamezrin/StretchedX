@@ -107,6 +107,7 @@ pub fn run(start: Start) {
 /// What this computer can do for the app.
 #[cfg(windows)]
 pub fn system() -> System {
+    use crate::integrations::{steam::SteamDiscovery, steam_program::find_program};
     use futures::FutureExt as _;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
@@ -121,6 +122,7 @@ pub fn system() -> System {
             crate::programs::choose(owner, steam_app_id).boxed()
         })),
         find_games: Arc::new(FoundGames::look),
+        find_program: Arc::new(|game| find_program(&SteamDiscovery::standard_roots(), game)),
     }
 }
 

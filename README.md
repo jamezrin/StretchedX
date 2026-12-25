@@ -49,7 +49,7 @@ The tests open the real window on a pretend screen, press its buttons and read i
 
 1. Select **Add game**. The list shows the programs that are running now and your installed Steam games. Type to search it.
 2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
-3. Check the name, the program Stretched X watches for, and the shape, then select **Add game**. A game can have several programs, such as a launcher and the game itself.
+3. Check the name, the program Stretched X watches for, and the shape, then select **Add game**. For a Steam game that is not running, Stretched X fills in the program Steam starts, or the only one in the game's folder. If that is a launcher or there is any doubt, it asks you instead. A game can have several programs, such as a launcher and the game itself.
 4. On the game's page, select **Test for 15 seconds**. Your desktop comes back by itself unless you keep the change.
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
@@ -114,7 +114,7 @@ Each backend reports what it can do, and the window only offers that.
 
 - On Windows, switching and restoring work on one tested PC. The [hardware checklist](docs/testing/windows-displayconfig.md) has not been run yet.
 - Scaling in the driver was tried on one NVIDIA card and on no AMD card. Two AMD monitors with the same name cannot be told apart, so they are left alone.
-- Steam does not say which program a game runs as. On Windows, start the game or choose its `.exe` once.
+- Steam only names a launcher for some games. When Stretched X cannot tell which program is the game, start the game or choose its `.exe` once.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
 - There is no installer, no signed build and no updater yet.
