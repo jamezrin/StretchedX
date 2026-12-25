@@ -468,6 +468,7 @@ fn log(event: &AppEvent) {
         // The model writes down every error it hears of.
         AppEvent::Critical(_)
         | AppEvent::DriverScaling(_)
+        | AppEvent::DriverVibrance(_)
         | AppEvent::Status(_)
         | AppEvent::TestCountdown { .. } => {}
     }

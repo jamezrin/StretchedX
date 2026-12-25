@@ -103,6 +103,10 @@ impl GameProfile {
     }
 }
 
+pub const MIN_VIBRANCE: u8 = 0;
+pub const NEUTRAL_VIBRANCE: u8 = 50;
+pub const MAX_VIBRANCE: u8 = 100;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplaySettings {
@@ -115,6 +119,10 @@ pub struct DisplaySettings {
     /// settings are on. Only someone who asked for it gets that.
     #[serde(default)]
     pub use_driver_scaling: bool,
+    /// Color vibrance percentage (0..=100, where 50 is neutral and 100 is maximum boost) applied
+    /// in the graphics driver while this game's settings are on. `None` leaves it untouched.
+    #[serde(default)]
+    pub color_vibrance: Option<u8>,
     /// Keep the scale of the desktop while this game's settings are on. A game then sees fewer
     /// pixels than its size on a scaled desktop, but everything next to it stays as large.
     #[serde(default)]
@@ -170,6 +178,16 @@ impl DisplaySettings {
             return Err(AppError::unsupported(
                 "unsupported_refresh_rate",
                 "The selected display backend cannot set refresh rate.",
+            ));
+        }
+
+        if self
+            .color_vibrance
+            .is_some_and(|level| level > MAX_VIBRANCE)
+        {
+            return Err(AppError::validation(
+                "invalid_color_vibrance",
+                "Color vibrance must be between 0 and 100 percent.",
             ));
         }
 
@@ -244,6 +262,7 @@ mod tests {
                     scaling_mode: ScalingMode::Stretch,
                     fullscreen: true,
                     use_driver_scaling: false,
+                    color_vibrance: None,
                     keep_desktop_scale: false,
                     turn_off_other_monitors: false,
                 },
@@ -357,5 +376,19 @@ mod tests {
         let error = serde_json::from_value::<GameProfile>(json).unwrap_err();
 
         assert!(error.to_string().contains("unsupported_schema_version"));
+    }
+
+    #[test]
+    fn profile_rejects_color_vibrance_above_one_hundred() {
+        let mut profile = fixtures::stretch_profile();
+        profile.display_settings.color_vibrance = Some(101);
+
+        assert_eq!(
+            profile
+                .validate(&BackendCapabilities::all())
+                .unwrap_err()
+                .code(),
+            "invalid_color_vibrance"
+        );
     }
 }

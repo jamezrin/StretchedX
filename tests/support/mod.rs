@@ -128,6 +128,7 @@ impl DisplayBackend for FakeBackend {
             available_modes: vec![DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?],
             primary: true,
             scaling_driver: None,
+            vibrance_driver: None,
         }])
     }
 
@@ -296,6 +297,7 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
         payload: json!({ "mode": "desktop" }),
         summary: summary.into(),
         driver_scaling: Vec::new(),
+        driver_vibrance: Vec::new(),
     }
 }
 
@@ -320,6 +322,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
             use_driver_scaling: false,
+            color_vibrance: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -351,6 +354,7 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         available_modes: modes,
         primary: id == "display-1",
         scaling_driver: None,
+        vibrance_driver: None,
     }
 }
 

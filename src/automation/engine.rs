@@ -548,6 +548,7 @@ fn undoing_all<'a>(
     let mut baseline = snapshots.next()?.clone();
     for later in snapshots {
         baseline.also_undo_driver_scaling_of(later);
+        baseline.also_undo_driver_vibrance_of(later);
     }
     Some(baseline)
 }

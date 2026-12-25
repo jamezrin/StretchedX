@@ -103,6 +103,7 @@ pub fn new_game_profile(
             scaling_mode: preferred_scaling(&status.capabilities).unwrap_or(ScalingMode::Native),
             fullscreen: true,
             use_driver_scaling: false,
+            color_vibrance: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },

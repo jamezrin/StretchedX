@@ -11,6 +11,7 @@ pub mod gnome;
 #[cfg(target_os = "linux")]
 mod linux_displays;
 pub mod scaling;
+pub mod vibrance;
 pub mod windows;
 
 /// Whether a saved desktop cannot be put back for as long as the same monitors are connected as now.

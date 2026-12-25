@@ -152,6 +152,7 @@ impl<C: DisplayConfig> DisplayBackend for GnomeBackend<C> {
             payload,
             summary: format!("GNOME desktop with {count} active area(s)"),
             driver_scaling: Vec::new(),
+            driver_vibrance: Vec::new(),
         })
     }
 

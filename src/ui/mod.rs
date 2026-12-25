@@ -14,4 +14,5 @@ mod size_field;
 pub mod text_field;
 mod theme;
 mod title_bar;
+mod vibrance_field;
 pub mod windows;

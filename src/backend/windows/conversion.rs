@@ -625,7 +625,7 @@ fn all_modes_referenced(snapshot: &WindowsDisplaySnapshot) -> bool {
     referenced.into_iter().all(|value| value)
 }
 
-fn exact_topology_semantics_equal(
+pub fn exact_topology_semantics_equal(
     expected: &WindowsDisplaySnapshot,
     actual: &WindowsDisplaySnapshot,
 ) -> bool {

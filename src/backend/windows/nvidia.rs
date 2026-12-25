@@ -22,7 +22,11 @@ use super::{
     display_config::{Monitor, connected_monitor, connected_monitors},
     load_system_library,
 };
-use crate::{backend::scaling::ScalingDriver, domain::GpuVendor, error::AppError};
+use crate::{
+    backend::{scaling::ScalingDriver, vibrance::VibranceDriver},
+    domain::GpuVendor,
+    error::AppError,
+};
 
 type Status = i32;
 const OK: Status = 0;
@@ -78,11 +82,22 @@ struct SourceMode {
     contents: [u32; 8],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct DvcInfoEx {
+    version: u32,
+    current_level: i32,
+    min_level: i32,
+    max_level: i32,
+    default_level: i32,
+}
+
 const _: () = {
     assert!(size_of::<PathInfo>() == 0x30);
     assert!(size_of::<TargetInfo>() == 0x18);
     assert!(size_of::<TargetDetails>() == 0x80);
     assert!(size_of::<SourceMode>() == 0x20);
+    assert!(size_of::<DvcInfoEx>() == 0x14);
 };
 
 const fn version<T>(number: u32) -> u32 {
@@ -94,11 +109,22 @@ type Initialize = unsafe extern "C" fn() -> Status;
 type GetDisplayId = unsafe extern "C" fn(*const c_char, *mut u32) -> Status;
 type GetDisplayConfig = unsafe extern "C" fn(*mut u32, *mut PathInfo) -> Status;
 type SetDisplayConfig = unsafe extern "C" fn(u32, *mut PathInfo, u32) -> Status;
+type DisplayHandle = *mut c_void;
+type GetDisplayHandle = unsafe extern "C" fn(*const c_char, *mut DisplayHandle) -> Status;
+type GetDvcInfoEx = unsafe extern "C" fn(DisplayHandle, u32, *mut DvcInfoEx) -> Status;
+type SetDvcLevelEx = unsafe extern "C" fn(DisplayHandle, u32, *mut DvcInfoEx) -> Status;
+
+struct DvcFunctions {
+    get_display_handle: GetDisplayHandle,
+    get_dvc_info: GetDvcInfoEx,
+    set_dvc_level: SetDvcLevelEx,
+}
 
 pub struct NvidiaDriver {
     get_display_id: GetDisplayId,
     get_display_config: GetDisplayConfig,
     set_display_config: SetDisplayConfig,
+    dvc: Option<DvcFunctions>,
 }
 
 /// The whole display setup as the driver has it. The paths point into the other lists.
@@ -126,6 +152,17 @@ impl NvidiaDriver {
                 tracing::info!(status, "NVIDIA's driver is there, but not in use");
                 return None;
             }
+            let dvc = (|| {
+                Some(DvcFunctions {
+                    get_display_handle: transmute::<*const c_void, GetDisplayHandle>(function(
+                        0x35c2_9134,
+                    )?),
+                    get_dvc_info: transmute::<*const c_void, GetDvcInfoEx>(function(0x0e45_002d)?),
+                    set_dvc_level: transmute::<*const c_void, SetDvcLevelEx>(function(
+                        0x4a82_c2b1,
+                    )?),
+                })
+            })();
             Some(Self {
                 get_display_id: transmute::<*const c_void, GetDisplayId>(function(0xae45_7190)?),
                 get_display_config: transmute::<*const c_void, GetDisplayConfig>(function(
@@ -134,6 +171,7 @@ impl NvidiaDriver {
                 set_display_config: transmute::<*const c_void, SetDisplayConfig>(function(
                     0x5d8c_f8de,
                 )?),
+                dvc,
             })
         }
     }
@@ -256,6 +294,68 @@ impl NvidiaDriver {
             ))
         }
     }
+
+    fn dvc(&self) -> Result<&DvcFunctions, AppError> {
+        self.dvc
+            .as_ref()
+            .ok_or_else(|| vibrance_failure("color vibrance is not supported by this driver", None))
+    }
+
+    fn display_handle(dvc: &DvcFunctions, monitor: &Monitor) -> Option<DisplayHandle> {
+        let name = CString::new(monitor.source_device_name.as_str()).ok()?;
+        let mut handle = ptr::null_mut();
+        // SAFETY: the name ends with a zero and both pointers are valid during the call.
+        let status = unsafe { (dvc.get_display_handle)(name.as_ptr(), &mut handle) };
+        (status == OK && !handle.is_null()).then_some(handle)
+    }
+
+    fn dvc_info(dvc: &DvcFunctions, handle: DisplayHandle) -> Result<DvcInfoEx, AppError> {
+        let mut info = DvcInfoEx {
+            version: version::<DvcInfoEx>(1),
+            ..DvcInfoEx::default()
+        };
+        // SAFETY: `info` carries its version and stays alive during the call.
+        retry_vibrance("NvAPI_GetDVCInfoEx", || unsafe {
+            (dvc.get_dvc_info)(handle, 0, &mut info)
+        })?;
+        Ok(info)
+    }
+
+    fn set_dvc(
+        &self,
+        display_id: &str,
+        choose: impl FnOnce(&DvcInfoEx) -> i32,
+    ) -> Result<(), AppError> {
+        let dvc = self.dvc()?;
+        let monitor = connected_monitor(display_id)?;
+        let handle = Self::display_handle(dvc, &monitor)
+            .ok_or_else(|| vibrance_failure("the monitor is not on an NVIDIA card", None))?;
+        let mut info = Self::dvc_info(dvc, handle)?;
+        if info.max_level <= info.min_level {
+            return Err(vibrance_failure(
+                "the monitor does not accept color vibrance",
+                None,
+            ));
+        }
+        let wanted = choose(&info).clamp(info.min_level, info.max_level);
+        if info.current_level == wanted {
+            return Ok(());
+        }
+        info.current_level = wanted;
+        // SAFETY: `info` came from the driver just now and is valid during the call.
+        retry_vibrance("NvAPI_SetDVCLevelEx", || unsafe {
+            (dvc.set_dvc_level)(handle, 0, &mut info)
+        })?;
+        let now = Self::dvc_info(dvc, handle)?.current_level;
+        if now == wanted {
+            Ok(())
+        } else {
+            Err(vibrance_failure(
+                &format!("asked for vibrance {wanted}, but the driver shows {now}"),
+                None,
+            ))
+        }
+    }
 }
 
 impl Config {
@@ -296,8 +396,68 @@ impl ScalingDriver for NvidiaDriver {
     }
 }
 
+impl VibranceDriver for NvidiaDriver {
+    fn vendor(&self) -> GpuVendor {
+        GpuVendor::Nvidia
+    }
+
+    fn settings(&self) -> Result<Vec<(String, Value)>, AppError> {
+        let Some(dvc) = &self.dvc else {
+            return Ok(Vec::new());
+        };
+        let mut settings = Vec::new();
+        for monitor in connected_monitors()? {
+            let Some(handle) = Self::display_handle(dvc, &monitor) else {
+                continue;
+            };
+            let info = Self::dvc_info(dvc, handle)?;
+            if info.max_level > info.min_level {
+                settings.push((monitor.id, Value::from(info.current_level)));
+            }
+        }
+        Ok(settings)
+    }
+
+    fn set_vibrance(&self, display_id: &str, percent: u8) -> Result<(), AppError> {
+        self.set_dvc(display_id, |info| dvc_level_for_percent(info, percent))
+    }
+
+    fn put_back(&self, display_id: &str, setting: &Value) -> Result<(), AppError> {
+        let level: i32 = serde_json::from_value(setting.clone()).map_err(|error| {
+            vibrance_failure(&format!("the saved setting is damaged: {error}"), None)
+        })?;
+        self.set_dvc(display_id, |_| level)
+    }
+}
+
+/// Maps a `0..=100` vibrance percentage (`50` is neutral) to the driver's own range.
+fn dvc_level_for_percent(info: &DvcInfoEx, percent: u8) -> i32 {
+    let percent = i64::from(percent.min(100));
+    let min = i64::from(info.min_level);
+    let max = i64::from(info.max_level);
+    let neutral = i64::from(info.default_level).clamp(min, max);
+    let raw = if percent >= 50 {
+        neutral + ((max - neutral) * (percent - 50) + 25) / 50
+    } else {
+        neutral - ((neutral - min) * (50 - percent) + 25) / 50
+    };
+    raw.clamp(min, max) as i32
+}
+
 /// Calls the driver again while the screen is still being switched.
-fn retry(operation: &str, mut call: impl FnMut() -> Status) -> Result<(), AppError> {
+fn retry(operation: &str, call: impl FnMut() -> Status) -> Result<(), AppError> {
+    retry_with(failure, operation, call)
+}
+
+fn retry_vibrance(operation: &str, call: impl FnMut() -> Status) -> Result<(), AppError> {
+    retry_with(vibrance_failure, operation, call)
+}
+
+fn retry_with(
+    make_error: fn(&str, Option<Status>) -> AppError,
+    operation: &str,
+    mut call: impl FnMut() -> Status,
+) -> Result<(), AppError> {
     let mut status = call();
     for _ in 1..BUSY_ATTEMPTS {
         if status != DEVICE_BUSY {
@@ -309,17 +469,56 @@ fn retry(operation: &str, mut call: impl FnMut() -> Status) -> Result<(), AppErr
     if status == OK {
         Ok(())
     } else {
-        Err(failure(operation, Some(status)))
+        Err(make_error(operation, Some(status)))
     }
 }
 
 fn failure(what: &str, status: Option<Status>) -> AppError {
+    driver_error("nvidia_scaling_failed", what, status)
+}
+
+fn vibrance_failure(what: &str, status: Option<Status>) -> AppError {
+    driver_error("nvidia_vibrance_failed", what, status)
+}
+
+fn driver_error(error_code: &'static str, what: &str, status: Option<Status>) -> AppError {
     let code = status.map_or_else(String::new, |status| {
         format!(" failed with status {status}")
     });
     AppError::backend(
-        "nvidia_scaling_failed",
+        error_code,
         format!("NVIDIA's driver: {what}{code}."),
         status.map(i64::from),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vibrance_percentages_map_cleanly_to_modern_and_legacy_dvc_ranges() {
+        let modern = DvcInfoEx {
+            version: 0,
+            current_level: 50,
+            min_level: 0,
+            max_level: 100,
+            default_level: 50,
+        };
+        assert_eq!(dvc_level_for_percent(&modern, 0), 0);
+        assert_eq!(dvc_level_for_percent(&modern, 50), 50);
+        assert_eq!(dvc_level_for_percent(&modern, 75), 75);
+        assert_eq!(dvc_level_for_percent(&modern, 100), 100);
+
+        let asymmetric = DvcInfoEx {
+            version: 0,
+            current_level: 0,
+            min_level: 0,
+            max_level: 63,
+            default_level: 0,
+        };
+        assert_eq!(dvc_level_for_percent(&asymmetric, 0), 0);
+        assert_eq!(dvc_level_for_percent(&asymmetric, 50), 0);
+        assert_eq!(dvc_level_for_percent(&asymmetric, 100), 63);
+    }
 }

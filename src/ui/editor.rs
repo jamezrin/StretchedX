@@ -20,6 +20,7 @@ use super::{
     shell::Shell,
     size_field::size_field,
     theme::{self, BAD, EDGE, INK, LINE, RAIL, SOFT, STRONG},
+    vibrance_field::vibrance_field,
 };
 use crate::{
     app::AppStatus,
@@ -31,7 +32,8 @@ use crate::{
     integrations::steam::launch_url,
     rules::{
         choices::{
-            monitor_sizes, rate_choices, screen_for, screen_of, size_choices, target_display,
+            VibranceChoice, derive_vibrance_choice, monitor_sizes, rate_choices, screen_for,
+            screen_of, size_choices, target_display,
         },
         shapes::{
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
@@ -67,6 +69,7 @@ struct Page {
     displays: Vec<Display>,
     screen: Screen,
     shape: Shape,
+    vibrance_choice: VibranceChoice,
     /// Whether anything can be changed now.
     usable: bool,
 }
@@ -90,6 +93,7 @@ impl Shell {
         let screen = screen_for(game, model.displays(), &status.capabilities);
         Page {
             shape: self.shape(game, &screen),
+            vibrance_choice: self.vibrance_choice(game),
             game: game.clone(),
             can: status.capabilities.clone(),
             launch_only,
@@ -104,6 +108,14 @@ impl Shell {
             Shape::Custom
         } else {
             derive_shape(&game.display_settings, screen)
+        }
+    }
+
+    fn vibrance_choice(&self, game: &GameProfile) -> VibranceChoice {
+        if self.custom_vibrance {
+            VibranceChoice::Custom
+        } else {
+            derive_vibrance_choice(game.display_settings.color_vibrance)
         }
     }
 
@@ -142,6 +154,31 @@ impl Shell {
                 Side::Screen => (settings.game_resolution, chosen),
             };
             with_sizes(settings, game, output, screen, can)
+        });
+    }
+
+    fn choose_vibrance(&mut self, choice: VibranceChoice, cx: &mut Context<Self>) {
+        self.custom_vibrance = choice == VibranceChoice::Custom;
+        cx.notify();
+        let vibrance = match choice {
+            VibranceChoice::Unchanged => Some(None),
+            VibranceChoice::Preset(level) => Some(Some(level)),
+            VibranceChoice::Custom => None,
+        };
+        if let Some(color_vibrance) = vibrance {
+            self.change_settings(cx, move |settings, _, _| DisplaySettings {
+                color_vibrance,
+                ..settings.clone()
+            });
+        }
+    }
+
+    fn choose_custom_vibrance(&mut self, level: u8, cx: &mut Context<Self>) {
+        // The percentage may match a preset, but someone is still typing it here.
+        self.custom_vibrance = true;
+        self.change_settings(cx, move |settings, _, _| DisplaySettings {
+            color_vibrance: Some(level),
+            ..settings.clone()
         });
     }
 
@@ -287,6 +324,20 @@ impl Shell {
                 fields.child(stretch_note(settings.stretches(), driver, page, cx))
             })
             .child(self.monitor(page, cx))
+            .map(|fields| {
+                let vibrance_driver = (!page.launch_only)
+                    .then(|| target_display(&page.game, &page.displays, false))
+                    .flatten()
+                    .and_then(|display| display.vibrance_driver);
+                let Some(vendor) = vibrance_driver else {
+                    return fields;
+                };
+                let custom = page.vibrance_choice == VibranceChoice::Custom;
+                fields
+                    .child(self.vibrance(page, window, cx))
+                    .children(custom.then(|| self.custom_vibrance(page, cx)))
+                    .child(vibrance_note(settings.color_vibrance.is_some(), vendor))
+            })
             .children(desktop_options(page, cx))
     }
 
@@ -504,6 +555,43 @@ impl Shell {
                 });
             },
         ))
+    }
+
+    fn vibrance(
+        &self,
+        page: &Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let choices = VibranceChoice::ALL.into_iter().map(|choice| {
+            let chosen = choice == page.vibrance_choice;
+            segment("vibrance", choice.label(), chosen, page.usable, window).press(
+                page.usable,
+                cx.listener(move |shell, _, _, cx| shell.choose_vibrance(choice, cx)),
+            )
+        });
+        group("vibrances", "Vibrance").child(div().flex().flex_wrap().gap(px(4.)).children(choices))
+    }
+
+    fn custom_vibrance(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = page.game.id;
+        let current = page.game.display_settings.color_vibrance;
+        let shell = cx.weak_entity();
+        group("custom-vibrance", "Level")
+            .items_start()
+            .child(vibrance_field(
+                format!("typed-vibrance-{id}"),
+                "Type a vibrance percentage",
+                current,
+                page.usable,
+                move |typed, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        if shell.is_chosen(id, cx) {
+                            shell.choose_custom_vibrance(typed, cx);
+                        }
+                    });
+                },
+            ))
     }
 
     fn automatic(
@@ -988,6 +1076,33 @@ fn driver_scaling(
         )
 }
 
+/// Explains that color vibrance is changed in the graphics driver and restored afterwards. Keeps
+/// its place while vibrance is left unchanged, so that nothing below it moves.
+fn vibrance_note(shown: bool, vendor: GpuVendor) -> impl IntoElement {
+    const UNTRIED: &str = "Experimental on AMD: we have no AMD card to try it on.";
+    const REPORT: &str = "Tell us how it went";
+    let about = format!(
+        "Changed in your {} driver. Your own setting comes back with your desktop.",
+        vendor_name(vendor)
+    );
+    let untried = vendor == GpuVendor::Amd;
+    let note = note_below().debug_selector(|| "vibrance-help".into());
+    if !shown {
+        return note
+            .invisible()
+            .child(about)
+            .when(untried, |note| note.child(UNTRIED).child(REPORT));
+    }
+    let report = || {
+        link("report-amd-vibrance", REPORT, INK)
+            .press(true, |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.open_url(AMD_REPORT)
+            })
+    };
+    note.child(text!(about))
+        .when(untried, |note| note.child(text!(UNTRIED)).child(report()))
+}
+
 /// The monitor with the game's picture on it, and what that means in words.
 fn stage(
     settings: &DisplaySettings,
@@ -1028,7 +1143,13 @@ fn stage(
                                 .w(px(width))
                                 .h(px(width / shape))
                                 .bg(rgb(0))
-                                .child(shown_picture(game, words.frame, window, cx)),
+                                .child(shown_picture(
+                                    game,
+                                    settings.color_vibrance,
+                                    words.frame,
+                                    window,
+                                    cx,
+                                )),
                         ),
                 ),
         )
@@ -1060,6 +1181,7 @@ type Share = (f32, f32);
 /// The test card at the picture's share of the monitor. It moves there from where it was.
 fn shown_picture(
     game: Resolution,
+    vibrance: Option<u8>,
     share: Share,
     window: &mut Window,
     cx: &mut Context<Shell>,
@@ -1088,7 +1210,7 @@ fn shown_picture(
     let (width, height) = (game.width as f32, game.height as f32);
     let card = canvas(
         |_, _, _| (),
-        move |area, (), window, _| card::paint(area, width, height, window),
+        move |area, (), window, _| card::paint(area, width, height, vibrance, window),
     )
     .size_full();
     let picture = div()

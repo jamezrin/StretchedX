@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    domain::{BackendCapabilities, Display, DisplayMode, GameProfile, Resolution},
+    domain::{BackendCapabilities, Display, DisplayMode, GameProfile, MAX_VIBRANCE, Resolution},
     rules::shapes::{Screen, available_shapes, shape_resolution},
 };
 
@@ -222,4 +222,67 @@ fn whole_hertz(millihertz: u32) -> u32 {
 
 fn off_by(millihertz: u32) -> u32 {
     millihertz.abs_diff(whole_hertz(millihertz).saturating_mul(1000))
+}
+
+/// Offered as one-click color vibrance choices (`50` is neutral, `100` is maximum boost).
+pub const VIBRANCE_PRESETS: [u8; 4] = [50, 75, 90, 100];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VibranceChoice {
+    Unchanged,
+    Preset(u8),
+    Custom,
+}
+
+impl VibranceChoice {
+    pub const ALL: [Self; 6] = [
+        Self::Unchanged,
+        Self::Preset(50),
+        Self::Preset(75),
+        Self::Preset(90),
+        Self::Preset(100),
+        Self::Custom,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unchanged => "Unchanged",
+            Self::Preset(50) => "50%",
+            Self::Preset(75) => "75%",
+            Self::Preset(90) => "90%",
+            Self::Preset(100) => "100%",
+            Self::Preset(_) | Self::Custom => "Custom",
+        }
+    }
+}
+
+pub fn derive_vibrance_choice(vibrance: Option<u8>) -> VibranceChoice {
+    match vibrance {
+        None => VibranceChoice::Unchanged,
+        Some(level) if VIBRANCE_PRESETS.contains(&level) => VibranceChoice::Preset(level),
+        Some(_) => VibranceChoice::Custom,
+    }
+}
+
+/// Why something typed is not used as a color vibrance percentage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VibranceProblem {
+    Unclear,
+    OutOfRange,
+}
+
+/// Reads a vibrance percentage as people write it: `75` or `75%`, from 0 to 100.
+pub fn typed_vibrance(text: &str) -> Result<u8, VibranceProblem> {
+    let trimmed = text.trim();
+    let digits = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
+    if digits.is_empty() || !digits.bytes().all(|letter| letter.is_ascii_digit()) {
+        return Err(VibranceProblem::Unclear);
+    }
+    let level = digits
+        .parse::<u16>()
+        .map_err(|_| VibranceProblem::OutOfRange)?;
+    u8::try_from(level)
+        .ok()
+        .filter(|level| *level <= MAX_VIBRANCE)
+        .ok_or(VibranceProblem::OutOfRange)
 }

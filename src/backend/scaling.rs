@@ -4,6 +4,8 @@
 //! that setting is changed for as long as a game's settings are on, if its profile asks for it.
 //! [`ScalingDriver`] is the seam: one adapter for each vendor, and nothing else knows them.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -29,6 +31,24 @@ pub trait ScalingDriver: Send + Sync {
 
     /// Goes back to what [`Self::settings`] once said.
     fn put_back(&self, display_id: &str, setting: &Value) -> Result<(), AppError>;
+}
+
+impl<T: ScalingDriver + ?Sized> ScalingDriver for Arc<T> {
+    fn vendor(&self) -> GpuVendor {
+        (**self).vendor()
+    }
+
+    fn settings(&self) -> Result<Vec<(String, Value)>, AppError> {
+        (**self).settings()
+    }
+
+    fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
+        (**self).fill_screen(display_id)
+    }
+
+    fn put_back(&self, display_id: &str, setting: &Value) -> Result<(), AppError> {
+        (**self).put_back(display_id, setting)
+    }
 }
 
 /// Switches the screen with `screen`, and the driver's scaling along with it.
