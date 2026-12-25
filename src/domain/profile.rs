@@ -106,9 +106,18 @@ pub struct DisplaySettings {
     pub refresh_rate_millihertz: Option<u32>,
     pub scaling_mode: ScalingMode,
     pub fullscreen: bool,
+    /// Stretched X may turn on full-screen scaling in the graphics driver while this game's
+    /// settings are on. Only someone who asked for it gets that.
+    #[serde(default)]
+    pub use_driver_scaling: bool,
 }
 
 impl DisplaySettings {
+    /// Whether the picture has another size than the screen and is to fill it anyway.
+    pub fn stretches(&self) -> bool {
+        self.scaling_mode == ScalingMode::Stretch && self.game_resolution != self.output_resolution
+    }
+
     fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
         if !self.game_resolution.is_valid() || !self.output_resolution.is_valid() {
             return Err(AppError::validation(
@@ -214,6 +223,7 @@ mod tests {
                     refresh_rate_millihertz: Some(240_000),
                     scaling_mode: ScalingMode::Stretch,
                     fullscreen: true,
+                    use_driver_scaling: false,
                 },
                 automation_rules: AutomationRules {
                     apply_on_process_start: true,

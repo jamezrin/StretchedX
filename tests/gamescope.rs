@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 
 use stretchedx_lib::{
@@ -9,6 +11,7 @@ use stretchedx_lib::{
     integrations::steam::SteamDiscovery,
 };
 use tempfile::tempdir;
+use uuid::Uuid;
 
 const GAMESCOPE_HELP: &str = r#"gamescope version 3.15.5
   -w, --nested-width <width>
@@ -44,6 +47,7 @@ fn stretch_settings() -> DisplaySettings {
         refresh_rate_millihertz: Some(240_000),
         scaling_mode: ScalingMode::Stretch,
         fullscreen: true,
+        use_driver_scaling: false,
     }
 }
 
@@ -133,7 +137,11 @@ async fn gamescope_never_claims_physical_display_lifecycle_support() {
     assert!(!backend.capabilities().physical_switching);
     assert!(!backend.capabilities().snapshot_restoration);
     assert_eq!(
-        backend.snapshot().await.unwrap_err().code(),
+        backend
+            .snapshot(&support::profile(Uuid::new_v4(), "game.exe"))
+            .await
+            .unwrap_err()
+            .code(),
         "unsupported_physical_snapshot"
     );
 }

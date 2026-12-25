@@ -138,14 +138,18 @@ impl DisplayBackend for GamescopeBackend {
         ))
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         Err(AppError::unsupported(
             "unsupported_physical_snapshot",
             "Gamescope launch wrapping does not snapshot the physical desktop display state.",
         ))
     }
 
-    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        _profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         Err(AppError::unsupported(
             "unsupported_physical_apply",
             "Gamescope launch wrapping cannot apply a physical desktop display profile.",

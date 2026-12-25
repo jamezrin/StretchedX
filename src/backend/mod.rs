@@ -8,6 +8,7 @@ use crate::{
 pub mod gamescope;
 #[cfg(target_os = "linux")]
 mod linux_displays;
+pub mod scaling;
 pub mod windows;
 
 /// Whether a saved desktop cannot be put back for as long as the same monitors are connected as now.
@@ -25,9 +26,12 @@ pub trait DisplayBackend: Send + Sync {
 
     async fn list_displays(&self) -> Result<Vec<Display>, AppError>;
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError>;
+    /// What `profile` is about to change, for putting it back later.
+    async fn snapshot(&self, profile: &GameProfile) -> Result<DisplaySnapshot, AppError>;
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError>;
+    /// Switches for `profile`. `before` was taken for it just now and is already on disk, so
+    /// nothing may be changed that it cannot put back.
+    async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError>;
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError>;
 

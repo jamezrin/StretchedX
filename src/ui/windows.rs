@@ -431,6 +431,9 @@ fn log(event: &AppEvent) {
             tracing::info!("restored the desktop left by an unclean exit");
         }
         // The model writes down every error it hears of.
-        AppEvent::Critical(_) | AppEvent::Status(_) | AppEvent::TestCountdown { .. } => {}
+        AppEvent::Critical(_)
+        | AppEvent::DriverScaling(_)
+        | AppEvent::Status(_)
+        | AppEvent::TestCountdown { .. } => {}
     }
 }

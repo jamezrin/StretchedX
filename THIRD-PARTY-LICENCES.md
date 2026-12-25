@@ -12,6 +12,10 @@ The typeface Archivo, Copyright 2020 The Archivo Project Authors, under the SIL 
 
 `tray-icon` and `muda`, Copyright 2020 - 2022 The Tauri Programme in the Commons Conservancy, under the MIT License or the Apache License, Version 2.0.
 
+The declarations in `src/backend/windows/nvidia.rs`, after NVAPI, Copyright 2019 - 2026 NVIDIA CORPORATION & AFFILIATES, under the MIT License.
+
+The declarations in `src/backend/windows/amd.rs`, after ADLX, Copyright Advanced Micro Devices, Inc., under the MIT License.
+
 The other Rust packages it is built from are listed with their versions in `Cargo.lock`. Each names its licence on https://crates.io.
 
 # SIL Open Font License, Version 1.1

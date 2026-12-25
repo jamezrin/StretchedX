@@ -1,6 +1,9 @@
 //! Wording for system notifications, which are the only feedback while the window is hidden.
 
-use crate::{app::AppEvent, automation::AutomationEvent, error::ErrorCategory};
+use crate::{
+    app::AppEvent, automation::AutomationEvent, backend::scaling::NOT_PUT_BACK,
+    error::ErrorCategory,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
@@ -32,6 +35,14 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
             "Automatic switching has stopped".to_owned(),
             "Something went wrong with your display. Open Stretched X and restore your desktop to start it again.",
         ),
+        AppEvent::DriverScaling(error) if error.code() == NOT_PUT_BACK => (
+            "Your graphics driver's scaling is still changed".to_owned(),
+            "Your desktop is back. Open Stretched X to see what to check.",
+        ),
+        AppEvent::DriverScaling(_) => (
+            "Couldn't turn on full-screen scaling".to_owned(),
+            "Your game still has its settings, but the picture may have black bars.",
+        ),
         AppEvent::DesktopRecovered => (
             "Your desktop is back to normal".to_owned(),
             "Stretched X closed while a game profile was active, so it restored your display.",
@@ -51,7 +62,12 @@ mod tests {
     use uuid::Uuid;
 
     use super::for_event;
-    use crate::{app::AppEvent, automation::AutomationEvent, error::AppError};
+    use crate::{
+        app::AppEvent,
+        automation::AutomationEvent,
+        backend::scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+        error::AppError,
+    };
 
     #[test]
     fn a_failed_switch_names_the_game() {
@@ -104,6 +120,20 @@ mod tests {
         assert_eq!(
             for_event(&event, None).unwrap().title,
             "Stretched X had a problem with its saved data"
+        );
+    }
+
+    #[test]
+    fn a_driver_that_fails_is_not_described_as_the_end_of_switching() {
+        let title = |code| {
+            let event = AppEvent::DriverScaling(AppError::backend(code, "status -1", Some(-1)));
+            for_event(&event, None).unwrap().title
+        };
+
+        assert_eq!(title(NOT_TURNED_ON), "Couldn't turn on full-screen scaling");
+        assert_eq!(
+            title(NOT_PUT_BACK),
+            "Your graphics driver's scaling is still changed"
         );
     }
 

@@ -16,6 +16,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[cfg(target_os = "windows")]
+use crate::backend::scaling::ScaledBackend;
 use crate::{
     automation::{AutomationEngine, AutomationEvent},
     backend::{DisplayBackend, does_not_fit},
@@ -122,11 +124,15 @@ impl DisplayBackend for UnavailableBackend {
         Err(self.error.clone())
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         Err(self.error.clone())
     }
 
-    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        _profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         Err(self.error.clone())
     }
 
@@ -176,6 +182,9 @@ pub enum AppEvent {
         seconds_remaining: u8,
     },
     Critical(AppError),
+    /// The graphics driver's own scaling could not be changed. The screen is switched or put back
+    /// all the same.
+    DriverScaling(AppError),
     /// A display change left behind by an unclean exit was undone while starting.
     DesktopRecovered,
 }
@@ -240,12 +249,12 @@ impl DisplayBackend for SharedBackend {
         self.0.list_displays().await
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
-        self.0.snapshot().await
+    async fn snapshot(&self, profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
+        self.0.snapshot(profile).await
     }
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
-        self.0.apply(profile).await
+    async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError> {
+        self.0.apply(profile, before).await
     }
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
@@ -346,9 +355,15 @@ impl AppService {
     ) -> Result<Self, AppError> {
         #[cfg(target_os = "windows")]
         {
+            let failures = Arc::clone(&events);
+            let backend = ScaledBackend::new(
+                crate::backend::windows::WindowsDisplayBackend::new(),
+                crate::backend::windows::scaling_drivers(),
+                move |error| failures.emit(AppEvent::DriverScaling(error)),
+            );
             Self::new(
                 paths,
-                Arc::new(crate::backend::windows::WindowsDisplayBackend::new()),
+                Arc::new(backend),
                 BackendDescriptor {
                     kind: BackendKind::WindowsNative,
                     name: "Windows DisplayConfig".into(),
@@ -590,7 +605,7 @@ impl AppService {
 
         let was_paused = self.inner.status.read().await.automation_paused;
         self.set_paused(true).await;
-        let baseline = match self.inner.backend.snapshot().await {
+        let baseline = match self.inner.backend.snapshot(&profile).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.set_paused(was_paused).await;
@@ -604,7 +619,7 @@ impl AppService {
             self.emit_status().await;
             return Err(error);
         }
-        if let Err(apply_error) = self.inner.backend.apply(&profile).await {
+        if let Err(apply_error) = self.inner.backend.apply(&profile, &baseline).await {
             let rollback = self.inner.backend.restore(&baseline).await;
             if rollback.is_ok() {
                 if let Err(clear_error) = journal.clear() {

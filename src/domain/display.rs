@@ -73,6 +73,27 @@ pub struct Display {
     pub current_mode: DisplayMode,
     pub available_modes: Vec<DisplayMode>,
     pub primary: bool,
+    /// Whose graphics driver Stretched X can turn full-screen scaling on in for this monitor.
+    #[serde(default)]
+    pub scaling_driver: Option<GpuVendor>,
+}
+
+/// Who made the graphics card that a monitor is connected to.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+}
+
+/// How a graphics driver scaled one monitor before Stretched X changed it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverScaling {
+    pub vendor: GpuVendor,
+    pub display_id: String,
+    /// In the words of that driver. Only its own adapter reads it.
+    pub setting: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -83,6 +104,9 @@ pub struct DisplaySnapshot {
     pub captured_at: DateTime<Utc>,
     pub payload: Value,
     pub summary: String,
+    /// What the graphics driver has to be set back to. Empty unless a profile changes it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub driver_scaling: Vec<DriverScaling>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +117,8 @@ struct DisplaySnapshotData {
     captured_at: DateTime<Utc>,
     payload: Value,
     summary: String,
+    #[serde(default)]
+    driver_scaling: Vec<DriverScaling>,
 }
 
 impl<'de> Deserialize<'de> for DisplaySnapshot {
@@ -109,6 +135,7 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
             captured_at: data.captured_at,
             payload: data.payload,
             summary: data.summary,
+            driver_scaling: data.driver_scaling,
         })
     }
 }
@@ -116,6 +143,18 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
 impl DisplaySnapshot {
     pub fn validate(&self) -> Result<(), AppError> {
         validate_schema_version(self.schema_version)
+    }
+
+    /// Takes over what `later` remembers of drivers. What was there first counts.
+    pub fn also_undo_driver_scaling_of(&mut self, later: &Self) {
+        for scaling in &later.driver_scaling {
+            let known = |own: &DriverScaling| {
+                own.vendor == scaling.vendor && own.display_id == scaling.display_id
+            };
+            if !self.driver_scaling.iter().any(known) {
+                self.driver_scaling.push(scaling.clone());
+            }
+        }
     }
 }
 
@@ -209,6 +248,7 @@ mod tests {
             captured_at: Utc::now(),
             payload: json!({ "mode": "native" }),
             summary: "Test snapshot".into(),
+            driver_scaling: Vec::new(),
         }
     }
 
