@@ -182,6 +182,13 @@ pub struct BackendCapabilities {
     pub physical_switching: bool,
     pub snapshot_restoration: bool,
     pub launch_wrapping: bool,
+    /// The monitor itself changes to the game's size. So its refresh rates are those it has at that
+    /// size, and the driver or the monitor decides how the picture fills it.
+    pub signal_follows_game: bool,
+    /// A scaled desktop goes to 100 % for a game, unless the game's settings say to keep its scale.
+    pub desktop_scale: bool,
+    /// The other monitors can be off during a game.
+    pub other_monitors_off: bool,
 }
 
 impl BackendCapabilities {
@@ -198,9 +205,14 @@ impl BackendCapabilities {
             physical_switching: false,
             snapshot_restoration: false,
             launch_wrapping: false,
+            signal_follows_game: false,
+            desktop_scale: false,
+            other_monitors_off: false,
         }
     }
 
+    /// Everything that can be done on more than one kind of desktop. [`Self::signal_follows_game`]
+    /// is a limit, and what stands below it comes with that.
     pub const fn all() -> Self {
         Self {
             game_resolution: true,
@@ -214,6 +226,9 @@ impl BackendCapabilities {
             physical_switching: true,
             snapshot_restoration: true,
             launch_wrapping: true,
+            signal_follows_game: false,
+            desktop_scale: false,
+            other_monitors_off: false,
         }
     }
 
@@ -225,6 +240,11 @@ impl BackendCapabilities {
             ScalingMode::Integer => self.scaling_integer,
             ScalingMode::Native => self.scaling_native,
         }
+    }
+
+    /// Whether games only get launch options, because the screen itself is never switched.
+    pub const fn launch_only(&self) -> bool {
+        self.launch_wrapping && !self.physical_switching
     }
 
     /// Whether a game can get another shape than the monitor's.

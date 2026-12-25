@@ -22,7 +22,7 @@ use stretchedx_lib::{
     },
     error::AppError,
     process::{ProcessInfo, ProcessSnapshot, ProcessSource},
-    settings::AppSettings,
+    settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
 use tempfile::TempDir;
@@ -1187,6 +1187,8 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         start_minimised: true,
         close_to_tray: false,
         watcher_poll_interval_ms: 750,
+        switch_desktop: true,
+        run_unseen: true,
     };
     service.save_settings(settings.clone()).await.unwrap();
     assert_eq!(service.get_settings().await, settings);
@@ -1504,4 +1506,128 @@ async fn an_unreadable_recovery_file_does_not_keep_the_app_from_quitting() {
 
     assert!(service.shutdown_complete());
     assert!(temp.path().join("recovery.json").exists());
+}
+
+/// Launch options first, and `monitor` for someone who would rather have that switched.
+async fn with_a_choice(
+    temp: &TempDir,
+    monitor: &FakeBackend,
+    settings: AppSettings,
+    events: Arc<RecordingEvents>,
+) -> AppService {
+    let paths = AppPaths::in_directory(temp.path());
+    SettingsStore::new(paths.settings_path())
+        .save(&settings)
+        .unwrap();
+    let backend = FakeBackend {
+        saves_as: Some("never saves"),
+        alternative: Some(Box::new(monitor.clone())),
+        ..launch_only()
+    };
+    support::service_on(paths, backend, events).await.unwrap()
+}
+
+fn switching(on: bool) -> AppSettings {
+    AppSettings {
+        switch_desktop: on,
+        ..AppSettings::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_to_switch_the_monitor_counts_at_once() {
+    let temp = TempDir::new().unwrap();
+    let monitor = FakeBackend::default();
+    let service = with_a_choice(&temp, &monitor, switching(false), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    let source = Arc::new(BusySource::default());
+    source.start("game.exe");
+    service.start_automation(source.clone()).await.unwrap();
+    let_watcher_poll(4).await;
+    // Nothing looks for programs while there is nothing to do about them.
+    assert_eq!(source.polls.load(Ordering::Acquire), 0);
+    assert!(service.get_status().await.launch_only());
+
+    service.save_settings(switching(true)).await.unwrap();
+    assert!(!service.get_status().await.launch_only());
+    let_watcher_poll(4).await;
+    // It would be a surprise in the middle of a game.
+    assert_eq!(monitor.calls(), [""; 0]);
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(monitor.count(&format!("apply:{id}")), 1);
+
+    // What is changed now has to be put back first.
+    let refused = service.save_settings(switching(false)).await.unwrap_err();
+    assert_eq!(refused.code(), "display_change_active");
+    assert!(service.get_settings().await.switch_desktop);
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(monitor.count("restore:Desktop before Stretched X"), 1);
+
+    service.save_settings(switching(false)).await.unwrap();
+    assert!(service.get_status().await.launch_only());
+    let polls = source.polls.load(Ordering::Acquire);
+    let_watcher_poll(4).await;
+    assert_eq!(source.polls.load(Ordering::Acquire), polls);
+}
+
+#[tokio::test]
+async fn a_changed_desktop_applied_by_hand_keeps_the_way_it_was_changed() {
+    let temp = TempDir::new().unwrap();
+    let monitor = FakeBackend::default();
+    let service = with_a_choice(&temp, &monitor, switching(true), Arc::default()).await;
+    let id = Uuid::new_v4();
+    service.save_profile(profile(id, "game.exe")).await.unwrap();
+    service.apply_profile(id).await.unwrap();
+
+    let refused = service.save_settings(switching(false)).await.unwrap_err();
+    assert_eq!(refused.code(), "display_change_active");
+
+    service.restore_desktop().await.unwrap();
+    service.save_settings(switching(false)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_desktop_left_changed_comes_back_whatever_was_chosen_since() {
+    let temp = TempDir::new().unwrap();
+    let journal = RecoveryJournal::new(temp.path().join("recovery.json"));
+    journal.write(&support::snapshot("Desktop")).unwrap();
+    let monitor = FakeBackend::default();
+    let events = Arc::new(RecordingEvents::default());
+    let service = with_a_choice(&temp, &monitor, switching(false), events.clone()).await;
+
+    service.recover_at_startup().await;
+
+    assert_eq!(monitor.calls(), ["restore:Desktop"]);
+    assert_eq!(journal.load().unwrap(), None);
+    assert!(events.events().contains(&AppEvent::DesktopRecovered));
+    assert!(service.get_status().await.launch_only());
+}
+
+#[tokio::test]
+async fn a_start_at_sign_in_ends_when_there_is_nothing_to_watch_or_put_back() {
+    let unneeded = async |on: bool, monitor: FakeBackend, left_changed: bool| {
+        let temp = TempDir::new().unwrap();
+        let journal = RecoveryJournal::new(temp.path().join("recovery.json"));
+        if left_changed {
+            journal.write(&support::snapshot("Desktop")).unwrap();
+        }
+        let service = with_a_choice(&temp, &monitor, switching(on), Arc::default()).await;
+        service.is_not_needed_unseen().await
+    };
+    assert!(!unneeded(true, FakeBackend::default(), false).await);
+    assert!(unneeded(false, FakeBackend::default(), false).await);
+
+    let monitor = FakeBackend::default();
+    assert!(unneeded(false, monitor.clone(), true).await);
+    assert_eq!(monitor.calls(), ["restore:Desktop"]);
+
+    // Someone has to be told.
+    let monitor = FakeBackend::default();
+    monitor.fail_restore();
+    assert!(!unneeded(false, monitor, true).await);
 }

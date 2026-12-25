@@ -29,6 +29,8 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
         scaling_mode,
         fullscreen: true,
         use_driver_scaling: false,
+        keep_desktop_scale: false,
+        turn_off_other_monitors: false,
     }
 }
 
@@ -65,6 +67,7 @@ fn windows() -> AppStatus {
             launch_wrapping: false,
             ..BackendCapabilities::all()
         },
+        has_alternative: false,
         automation_paused: false,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
@@ -318,7 +321,7 @@ fn a_failed_restore_is_explained_on_every_page() {
     assert_eq!(
         notice(&damaged()),
         Some(bad(
-            "Stretched X can’t read the desktop it saved, so it can’t put it back. Check your screen in Windows’ display settings, then start watching again."
+            "Stretched X can’t read the desktop it saved, so it can’t put it back. Check your screen in your system’s display settings, then start watching again."
         ))
     );
 }

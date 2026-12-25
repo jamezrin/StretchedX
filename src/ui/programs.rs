@@ -54,12 +54,14 @@ struct Adding {
     /// The button that starts adding.
     more: FocusHandle,
     programs: Vec<String>,
+    /// Whether every program here is an `.exe` file.
+    exe_only: bool,
     change: Change,
     _events: Subscription,
 }
 
 impl Adding {
-    fn new(change: Change, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(exe_only: bool, change: Change, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let typed = cx.new(|cx| TextField::new("Program name", "or type its name", cx));
         let events = cx.subscribe_in(&typed, window, |adding, _, event, window, cx| match event {
             TextFieldEvent::Submitted => adding.add_typed(window, cx),
@@ -73,6 +75,7 @@ impl Adding {
             typed,
             more: cx.focus_handle(),
             programs: Vec::new(),
+            exe_only,
             change,
             _events: events,
         }
@@ -99,7 +102,7 @@ impl Adding {
 
     /// Returns whether there was a name. Leaves the focus alone.
     fn take_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(name) = typed_program_name(self.typed.read(cx).text(), true) else {
+        let Some(name) = typed_program_name(self.typed.read(cx).text(), self.exe_only) else {
             return false;
         };
         self.add(name, window, cx);
@@ -165,7 +168,10 @@ impl RenderOnce for ProgramsField {
             change,
         } = self;
         let first = change.clone();
-        let adding = window.use_keyed_state(key, cx, |window, cx| Adding::new(first, window, cx));
+        let exe_only = model.read(cx).exe_only();
+        let adding = window.use_keyed_state(key, cx, |window, cx| {
+            Adding::new(exe_only, first, window, cx)
+        });
         adding.update(cx, |adding, _| {
             adding.programs.clone_from(&programs);
             adding.change = change;

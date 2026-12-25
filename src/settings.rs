@@ -28,6 +28,12 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default = "default_watcher_poll_interval_ms")]
     pub watcher_poll_interval_ms: u64,
+    /// Switch the monitor where launch options would do too.
+    #[serde(default)]
+    pub switch_desktop: bool,
+    /// Go on without a window where no icon would show that. [`Self::close_to_tray`] is for the rest.
+    #[serde(default)]
+    pub run_unseen: bool,
 }
 
 impl AppSettings {
@@ -55,6 +61,8 @@ impl Default for AppSettings {
             start_minimised: false,
             close_to_tray: true,
             watcher_poll_interval_ms: default_watcher_poll_interval_ms(),
+            switch_desktop: false,
+            run_unseen: false,
         }
     }
 }

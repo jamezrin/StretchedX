@@ -53,7 +53,7 @@ use super::conversion::{
     select_mode, with_exact_refresh,
 };
 use crate::{
-    backend::DisplayBackend,
+    backend::{DisplayBackend, choice::SAVED_BY_ANOTHER},
     domain::{
         BackendCapabilities, Display, DisplayMode, DisplaySnapshot, GameProfile, Resolution,
         SCHEMA_VERSION, ScalingMode,
@@ -89,6 +89,9 @@ impl WindowsDisplayBackend {
             physical_switching: true,
             snapshot_restoration: true,
             launch_wrapping: false,
+            signal_follows_game: false,
+            desktop_scale: false,
+            other_monitors_off: false,
         }
     }
 }
@@ -154,7 +157,7 @@ impl DisplayBackend for WindowsDisplayBackend {
         snapshot.validate()?;
         if snapshot.backend_id != BACKEND_ID {
             return Err(AppError::validation(
-                "wrong_snapshot_backend",
+                SAVED_BY_ANOTHER,
                 format!(
                     "Expected a {BACKEND_ID} snapshot, but received {}.",
                     snapshot.backend_id

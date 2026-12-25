@@ -1,0 +1,20 @@
+# The current Mutter with a kernel of its own, for a disk that QEMU starts.
+FROM archlinux:latest
+RUN pacman -Syu --noconfirm --needed \
+    mutter xorg-xwayland dbus mesa vulkan-swrast fontconfig libxkbcommon-x11 ttf-dejavu linux mkinitcpio \
+ && rm -rf /var/cache/pacman/pkg/*
+RUN useradd -m -u 1000 player && passwd -d player && passwd -d root
+RUN printf 'MODULES=(virtio_pci virtio_blk virtio_gpu ext4 9p 9pnet_virtio)\nHOOKS=(base udev modconf block filesystems)\n' > /etc/mkinitcpio.conf \
+ && kernel=$(ls /usr/lib/modules) \
+ && cp "/usr/lib/modules/$kernel/vmlinuz" /boot/lab-kernel \
+ && mkinitcpio -k "$kernel" -g /boot/lab-initrd
+# The second monitor. Mutter ignores this kind unless its rule is gone.
+RUN echo vkms > /etc/modules-load.d/lab.conf && command grep -l vkms /usr/lib/udev/rules.d/*mutter* | xargs rm -v
+RUN echo '/dev/vda / ext4 rw 0 1' > /etc/fstab \
+ && echo 'lab /lab 9p trans=virtio,version=9p2000.L,nofail 0 0' >> /etc/fstab && mkdir /lab
+RUN mkdir -p /etc/systemd/system/getty@tty1.service.d \
+ && printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin player --noclear %%I linux\n' \
+    > /etc/systemd/system/getty@tty1.service.d/lab.conf
+RUN echo 'exec /lab/in-vm.sh > /lab/log 2>&1' > /home/player/.bash_profile
+# Otherwise the first start waits for someone to choose a time zone.
+RUN systemctl mask systemd-firstboot.service

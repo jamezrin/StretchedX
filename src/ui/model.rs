@@ -75,7 +75,12 @@ pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
 /// What only the system around the app can do. By default it can do nothing.
 #[derive(Clone)]
 pub struct System {
+    /// Starts the app at sign-in, or no longer.
     pub set_autostart: fn(bool) -> Result<(), AppError>,
+    /// Whether an icon next to the clock shows that the app is there without its window.
+    pub has_tray: bool,
+    /// Whether every program is an `.exe` file, so that a typed name may leave that out.
+    pub exe_only: bool,
     /// Lets someone pick a program's file, starting in the folder of this Steam game. `None` where
     /// the app cannot watch for programs.
     pub choose_program: Option<ChooseProgram>,
@@ -91,9 +96,11 @@ impl Default for System {
             set_autostart: |_| {
                 Err(AppError::unsupported(
                     "autostart_unsupported",
-                    "Stretched X only starts by itself with Windows.",
+                    "Stretched X cannot start by itself here.",
                 ))
             },
+            has_tray: true,
+            exe_only: true,
             choose_program: None,
             find_games: Arc::new(FoundGames::default),
             find_program: Arc::new(|_| None),
@@ -270,9 +277,18 @@ impl Model {
         self.busy
     }
 
-    /// `None` while still looking.
-    pub fn runs_in_background(&self) -> bool {
-        self.service.runs_in_background()
+    /// Whether the app can go on without its window, with an icon that shows it.
+    pub fn can_hide(&self) -> bool {
+        self.system.has_tray && self.service.runs_in_background()
+    }
+
+    /// Whether the app can go on without its window, but with nothing to show for it.
+    pub fn can_run_unseen(&self) -> bool {
+        !self.system.has_tray && self.service.runs_in_background()
+    }
+
+    pub fn exe_only(&self) -> bool {
+        self.system.exe_only
     }
 
     /// What to paste into Steam for the chosen game, or why there is nothing to paste. `None` where
@@ -300,7 +316,11 @@ impl Model {
                     .status
                     .replace(status)
                     .zip(self.status.as_ref())
-                    .is_some_and(|(old, new)| old.active_profile_ids != new.active_profile_ids);
+                    .is_some_and(|(old, new)| {
+                        old.active_profile_ids != new.active_profile_ids
+                            // Every way to show games has its own names for the monitors.
+                            || old.backend != new.backend
+                    });
                 if screen_changed {
                     self.refresh_displays(cx);
                 }
@@ -359,17 +379,13 @@ impl Model {
 
     /// Changes the selected game. This shows at once and is saved in the background.
     pub fn edit(&mut self, change: impl FnOnce(&mut GameProfile), cx: &mut Context<Self>) {
-        let watches = self
-            .status
-            .as_ref()
-            .is_some_and(|status| status.capabilities.physical_switching);
         let Some(id) = self.selected.filter(|id| !self.locked(*id)) else {
             return;
         };
         if let Some(profile) = self.profiles.iter_mut().find(|profile| profile.id == id) {
             change(profile);
             // Without a program there is nothing to watch for.
-            profile.enabled = watches && !profile.game.executable_matchers.is_empty();
+            profile.enabled = !profile.game.executable_matchers.is_empty();
         }
         drop(self.save(cx));
         cx.notify();

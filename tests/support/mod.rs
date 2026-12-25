@@ -18,8 +18,12 @@ use futures::{StreamExt as _, channel::mpsc};
 use gpui::{AppContext as _, Entity, TestAppContext};
 use serde_json::json;
 use stretchedx_lib::{
-    app::{AppPaths, AppService, BackendDescriptor},
-    backend::{DisplayBackend, gamescope::GamescopeBackend},
+    app::{AppPaths, AppService, BackendDescriptor, EventSink},
+    backend::{
+        DisplayBackend,
+        choice::{Choice, SAVED_BY_ANOTHER, Way},
+        gamescope::GamescopeBackend,
+    },
     domain::{
         AutomationRules, BackendCapabilities, Display, DisplayMode, DisplaySettings,
         DisplaySnapshot, ExecutableMatcher, Game, GameProfile, Resolution, SCHEMA_VERSION,
@@ -46,6 +50,10 @@ pub struct FakeBackend {
     pub gamescope: Option<GamescopeBackend>,
     /// What the app was told this is, or none to be a test.
     pub descriptor: Option<BackendDescriptor>,
+    /// What someone can choose instead of this.
+    pub alternative: Option<Box<FakeBackend>>,
+    /// What this calls the desktops it saves, or none to be like every other.
+    pub saves_as: Option<&'static str>,
     /// Why this computer cannot be used at all.
     pub unavailable: Option<AppError>,
     /// The monitors that are connected, or none to get a plain one.
@@ -125,7 +133,11 @@ impl DisplayBackend for FakeBackend {
 
     async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         self.calls.lock().unwrap().push("snapshot".into());
-        Ok(snapshot("Desktop before Stretched X"))
+        let mut saved = snapshot("Desktop before Stretched X");
+        if let Some(name) = self.saves_as {
+            saved.backend_id = name.into();
+        }
+        Ok(saved)
     }
 
     async fn apply(
@@ -152,6 +164,9 @@ impl DisplayBackend for FakeBackend {
     }
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        if self.saves_as.unwrap_or("fake") != snapshot.backend_id {
+            return Err(AppError::validation(SAVED_BY_ANOTHER, "It is not mine."));
+        }
         self.calls
             .lock()
             .unwrap()
@@ -178,6 +193,26 @@ impl DisplayBackend for FakeBackend {
             None => panic!("only Gamescope has launch options"),
         }
     }
+}
+
+/// The real service on a pretend display, and on the other one if there is a choice.
+pub async fn service_on(
+    paths: AppPaths,
+    mut backend: FakeBackend,
+    events: Arc<dyn EventSink>,
+) -> Result<AppService, AppError> {
+    let alternative = match backend.alternative.take() {
+        Some(other) => Some(way(*other).await?),
+        None => None,
+    };
+    let choice = Choice::new(way(backend).await?, alternative);
+    AppService::with_choice(paths, choice, events).await
+}
+
+async fn way(backend: FakeBackend) -> Result<Way, AppError> {
+    let descriptor = backend.descriptor.clone();
+    let descriptor = descriptor.unwrap_or_else(|| BackendDescriptor::test("Fake display backend"));
+    Way::new(Arc::new(backend), descriptor).await
 }
 
 /// What `gamescope --help` says about the options that matter here.
@@ -268,6 +303,8 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
             use_driver_scaling: false,
+            keep_desktop_scale: false,
+            turn_off_other_monitors: false,
         },
         automation_rules: AutomationRules {
             apply_on_process_start: true,
@@ -370,12 +407,10 @@ fn start(
         .build()
         .unwrap();
     let (sender, commands) = mpsc::unbounded();
-    let descriptor = backend.descriptor.clone();
     let service = runtime
-        .block_on(AppService::new(
+        .block_on(service_on(
             paths,
-            Arc::new(backend),
-            descriptor.unwrap_or_else(|| BackendDescriptor::test("Fake display backend")),
+            backend,
             Arc::new(CommandSink(sender.clone())),
         ))
         .unwrap();
