@@ -183,7 +183,7 @@ async fn shortcuts_work_wherever_the_focus_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn nothing_offers_to_pause(cx: &mut TestAppContext) {
+async fn nothing_offers_to_pause_the_whole_app(cx: &mut TestAppContext) {
     let screen = open_playing("Rust", cx).await;
     let mut window = screen.window(cx);
     window.press("app-menu");
@@ -194,6 +194,8 @@ async fn nothing_offers_to_pause(cx: &mut TestAppContext) {
     assert!(
         !texts
             .iter()
+            // One game can be paused on its page.
+            .filter(|text| *text != "Pause game")
             .any(|text| text.contains("Pause") || text.contains("Resume")),
         "{texts:?}"
     );

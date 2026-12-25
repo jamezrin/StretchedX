@@ -170,7 +170,7 @@ async fn a_right_click_in_the_list_removes_that_game(cx: &mut TestAppContext) {
     let mut view = window(&screen, cx);
 
     view.right_click("game-1");
-    assert_eq!(view.all("MenuItem"), ["Remove game"]);
+    assert_eq!(view.all("MenuItem"), ["Pause game", "Remove game"]);
     // It is about the game under the pointer, and the open one stays open.
     assert_eq!(view.the("Heading"), "Rust");
     view.right_click("status");
@@ -178,7 +178,7 @@ async fn a_right_click_in_the_list_removes_that_game(cx: &mut TestAppContext) {
     assert_eq!(view.focus(), "Apex Legends");
 
     view.right_click("game-1");
-    view.keys("down enter");
+    view.keys("down down enter");
     assert!(view.all("MenuItem").is_empty());
     assert_eq!(view.the("AlertDialog"), "Remove Apex Legends?");
     view.keys("escape");
@@ -195,17 +195,54 @@ async fn a_right_click_in_the_list_removes_that_game(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_running_game_cannot_be_removed_from_the_list(cx: &mut TestAppContext) {
+async fn a_right_click_in_the_list_pauses_that_game(cx: &mut TestAppContext) {
+    let mut apex = game("Apex Legends");
+    apex.game.executable_matchers[0].executable_name = "r5apex.exe".into();
+    let backend = FakeBackend::default();
+    let screen = open(backend.clone(), vec![game("Rust"), apex], cx).await;
+    screen.watch();
+    let mut view = window(&screen, cx);
+
+    view.right_click("game-1");
+    view.press("menu-pause-game");
+
+    assert!(view.all("MenuItem").is_empty());
+    // The open game stays open and is still watched.
+    assert_eq!(view.the("Heading"), "Rust");
+    assert_eq!(view.the("Status"), "Watching for 1 game");
+    screen
+        .wait(cx, |_| {
+            let games = screen.on_disk();
+            !games[0].paused() && games[1].paused()
+        })
+        .await;
+
+    // Both start, and only the one that is not paused gets the screen.
+    screen.programs.start("r5apex.exe");
+    screen.programs.start("game.exe");
+    let mut view = screen.see(cx, |view| view.has("restore")).await;
+    assert_eq!(view.the("Status"), "Rust is running");
+
+    view.right_click("game-1");
+    assert_eq!(view.all("MenuItem"), ["Resume game", "Remove game"]);
+    view.press("menu-pause-game");
+    screen.wait(cx, |_| !screen.on_disk()[1].paused()).await;
+}
+
+#[gpui::test]
+async fn a_running_game_cannot_be_paused_or_removed_from_the_list(cx: &mut TestAppContext) {
     let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
     screen.watch();
     screen.programs.start("game.exe");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
 
     view.right_click("game-0");
+    view.press("menu-pause-game");
     view.press("menu-remove-game");
 
-    assert_eq!(view.all("MenuItem"), ["Remove game"]);
+    assert_eq!(view.all("MenuItem"), ["Pause game", "Remove game"]);
     assert!(!view.has("dialog"));
+    assert!(!screen.on_disk()[0].paused());
 }
 
 #[gpui::test]

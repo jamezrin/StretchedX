@@ -91,7 +91,7 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 ## How it behaves
 
 - **Every change saves itself.** It counts from the game's next start. While a game is running its settings are locked.
-- **It is always on.** While Stretched X runs, it watches for your games. Turn off **Switch when … starts** to leave one game out, or quit to stop it.
+- **It is always on.** While Stretched X runs, it watches for your games. To leave one game out, right-click it and choose **Pause game**, or select that on its page. It keeps its settings, and **Resume game** brings it back from its next start. Quit to stop watching for all of them.
 - **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. If other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
 - **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. At sign-in it always starts in the tray; **Start minimised** makes it do the same when you start it yourself, and starting it again shows the window. On Linux closing quits, unless you switch your monitor and ask it to keep running.
 - **Opening it again** shows the window that is already there. There is never a second copy.

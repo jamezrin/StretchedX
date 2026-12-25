@@ -37,7 +37,9 @@ use crate::{
             shaped_scaling, with_sizes, with_supported_refresh,
         },
     },
-    words::{explain, missing, page_notice, picture, restore_action, size, vendor_name},
+    words::{
+        explain, missing, page_notice, pause_label, picture, restore_action, size, vendor_name,
+    },
 };
 
 const LABELS: gpui::Pixels = px(82.);
@@ -653,16 +655,32 @@ fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx
 }
 
 fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
-    let about = About::Removal(page.game.id);
+    let id = page.game.id;
+    let paused = page.game.paused();
+    // Where games are not watched there is nothing to pause.
+    let pause = page.can.physical_switching.then(|| {
+        link("pause-game", pause_label(paused), SOFT).press(
+            page.usable,
+            cx.listener(move |shell, _, _, cx| {
+                shell
+                    .model
+                    .update(cx, |model, cx| model.set_paused(id, !paused, cx));
+            }),
+        )
+    });
     div()
         .flex()
         .items_baseline()
         .justify_between()
         .gap(px(12.))
         .child(heading(page.game.game.name.clone()).min_w_0())
-        .child(link("remove-game", "Remove game", SOFT).press(
-            page.usable,
-            cx.listener(move |shell, _, window, cx| shell.ask(about, window, cx)),
+        .child(div().flex().flex_none().gap(px(16.)).children(pause).child(
+            link("remove-game", "Remove game", SOFT).press(
+                page.usable,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.ask(About::Removal(id), window, cx);
+                }),
+            ),
         ))
 }
 

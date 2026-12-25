@@ -379,9 +379,35 @@ impl Model {
 
     /// Changes the selected game. This shows at once and is saved in the background.
     pub fn edit(&mut self, change: impl FnOnce(&mut GameProfile), cx: &mut Context<Self>) {
-        let Some(id) = self.selected.filter(|id| !self.locked(*id)) else {
-            return;
+        if let Some(id) = self.selected {
+            self.edit_game(id, change, cx);
+        }
+    }
+
+    /// Whether games are watched here, so that one can be paused.
+    pub fn watches(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.capabilities.physical_switching)
+    }
+
+    /// Leaves a game alone when it starts, or stops doing so.
+    pub fn set_paused(&mut self, id: Uuid, paused: bool, cx: &mut Context<Self>) {
+        let change = |game: &mut GameProfile| {
+            game.automation_rules.apply_on_process_start = !paused;
         };
+        self.edit_game(id, change, cx);
+    }
+
+    fn edit_game(
+        &mut self,
+        id: Uuid,
+        change: impl FnOnce(&mut GameProfile),
+        cx: &mut Context<Self>,
+    ) {
+        if self.locked(id) {
+            return;
+        }
         if let Some(profile) = self.profiles.iter_mut().find(|profile| profile.id == id) {
             change(profile);
             // Without a program there is nothing to watch for.

@@ -74,6 +74,11 @@ impl<'de> Deserialize<'de> for GameProfile {
 }
 
 impl GameProfile {
+    /// Whether the game is left alone when it starts. Everything set for it is kept.
+    pub fn paused(&self) -> bool {
+        !self.automation_rules.apply_on_process_start
+    }
+
     pub fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
         validate_schema_version(self.schema_version)?;
         self.display_settings.validate(capabilities)?;
