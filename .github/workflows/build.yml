@@ -104,6 +104,11 @@ jobs:
       - name: Put it into the files of a release
         run: scripts/release/package.sh ${{ matrix.platform }}
 
+      - name: Install and uninstall it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/release/test-installer.ps1
+
       - name: Keep the files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

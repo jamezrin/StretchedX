@@ -25,6 +25,10 @@
       },
       {
         "kind": "new",
+        "text": "On Windows, an installer puts Stretched X in the Start menu. It needs no administrator rights."
+      },
+      {
+        "kind": "new",
         "text": "On Linux, Stretched X finds your Steam games and prepares the launch options that run them through Gamescope."
       },
       {
