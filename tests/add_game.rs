@@ -34,6 +34,8 @@ struct Computer {
     picked: Arc<Mutex<Result<Option<Program>, AppError>>>,
     /// The Steam game in whose folder the picker started, each time.
     asked: Arc<Mutex<Vec<Option<u32>>>>,
+    /// The program that is found in a Steam game's folder.
+    installed: Arc<Mutex<Option<String>>>,
 }
 
 impl Computer {
@@ -52,6 +54,7 @@ impl Computer {
             })),
             picked: Arc::new(Mutex::new(Ok(None))),
             asked: Arc::default(),
+            installed: Arc::default(),
         }
     }
 
@@ -65,9 +68,11 @@ impl Computer {
 
     fn system(&self) -> System {
         let found = self.found.clone();
+        let installed = self.installed.clone();
         let (picked, asked) = (self.picked.clone(), self.asked.clone());
         System {
             find_games: Arc::new(move || found.lock().unwrap().clone()),
+            find_program: Arc::new(move |_| installed.lock().unwrap().clone()),
             choose_program: Some(Rc::new(move |_, steam_app_id| {
                 asked.lock().unwrap().push(steam_app_id);
                 let answer = picked.lock().unwrap().clone();
@@ -295,6 +300,22 @@ async fn uses_the_main_monitor(cx: &mut TestAppContext) {
     let game = saved(&screen, cx).await;
     assert_eq!(game.target_display_id, "display-1");
     assert_eq!(game.display_settings.output_resolution, size(2560, 1440));
+}
+
+#[gpui::test]
+async fn fills_in_the_program_of_an_installed_steam_game(cx: &mut TestAppContext) {
+    let (computer, screen) = first_start(cx).await;
+    *computer.installed.lock().unwrap() = Some("cs2.exe".into());
+    let mut view = add_game(&screen, cx).await;
+
+    view.press("steam-730");
+    let mut view = screen.see(cx, |view| view.says_exactly("cs2.exe")).await;
+    assert!(can_add(&mut view));
+    view.press("add-checked-game");
+
+    let game = saved(&screen, cx).await;
+    assert_eq!(game.game.steam_app_id, Some(730));
+    assert_eq!(programs(&game), ["cs2.exe"]);
 }
 
 #[gpui::test]

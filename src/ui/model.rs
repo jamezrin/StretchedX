@@ -18,6 +18,7 @@ use crate::{
     automation::AutomationEvent,
     domain::{Display, GameProfile},
     error::{AppError, ErrorCategory},
+    integrations::steam::SteamGame,
     programs::Program,
     rules::new_game::{NewGame, new_game_profile},
     settings::AppSettings,
@@ -69,6 +70,8 @@ enum Origin {
 pub type ChooseProgram =
     Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
 
+pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
+
 /// What only the system around the app can do. By default it can do nothing.
 #[derive(Clone)]
 pub struct System {
@@ -78,6 +81,8 @@ pub struct System {
     pub choose_program: Option<ChooseProgram>,
     /// Looks for games to add. This takes a moment.
     pub find_games: Arc<dyn Fn() -> FoundGames + Send + Sync>,
+    /// Looks for the program an installed Steam game runs as. This takes a moment.
+    pub find_program: FindProgram,
 }
 
 impl Default for System {
@@ -91,6 +96,7 @@ impl Default for System {
             },
             choose_program: None,
             find_games: Arc::new(FoundGames::default),
+            find_program: Arc::new(|_| None),
         }
     }
 }
@@ -686,6 +692,17 @@ impl Model {
             found.unwrap_or_else(|error| FoundGames {
                 errors: vec![stopped(&error)],
                 ..FoundGames::default()
+            })
+        })
+    }
+
+    pub fn find_program(&self, game: SteamGame) -> impl Future<Output = Option<String>> + use<> {
+        let find = self.system.find_program.clone();
+        let looking = self.runtime.spawn_blocking(move || find(&game));
+        looking.map(|found| {
+            found.unwrap_or_else(|error| {
+                tracing::error!(%error, "could not look for a game's program");
+                None
             })
         })
     }

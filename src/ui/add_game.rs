@@ -67,6 +67,8 @@ struct Draft {
     switch_on_start: bool,
     restore_on_exit: bool,
     adding: bool,
+    /// Looking for the program of a Steam game that is not running.
+    finding: Task<()>,
     _events: Subscription,
 }
 
@@ -169,8 +171,32 @@ impl AddGame {
         let games = self.model.read(cx).profiles();
         match added_profile(games, Some(game.app_id), None) {
             Some(id) => cx.emit(AddGameEvent::Chosen(id)),
-            None => self.check(game.name, Some(game.app_id), Vec::new(), window, cx),
+            None => {
+                self.check(game.name.clone(), Some(game.app_id), Vec::new(), window, cx);
+                if watches(&self.model, cx) {
+                    self.find_program(game, cx);
+                }
+            }
         }
+    }
+
+    /// Fills in the program, unless there is one by the time it is found.
+    fn find_program(&mut self, game: SteamGame, cx: &mut Context<Self>) {
+        let finding = self.model.read(cx).find_program(game);
+        let finding = cx.spawn(async move |this, cx| {
+            let Some(program) = finding.await else {
+                return;
+            };
+            // Going back or closing the dialog also ends this task.
+            let _ = this.update(cx, |add, cx| {
+                add.edit(cx, |draft| {
+                    if draft.programs.is_empty() {
+                        draft.programs.push(program);
+                    }
+                });
+            });
+        });
+        self.edit(cx, |draft| draft.finding = finding);
     }
 
     fn check(
@@ -209,6 +235,7 @@ impl AddGame {
             switch_on_start: true,
             restore_on_exit: true,
             adding: false,
+            finding: Task::ready(()),
             _events: events,
         });
         cx.notify();
