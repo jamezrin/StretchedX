@@ -20,6 +20,7 @@ use crate::{
         LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, VibranceProblem, screen_for, target_display,
     },
     storage::RecoveryJournal,
+    update::{ChangeKind, Update},
 };
 
 /// Real modes are rounded, so sizes within one percent of a shape count as that shape.
@@ -434,12 +435,51 @@ pub fn explain(error: &AppError) -> String {
         "invalid_steam_libraryfolders" | "invalid_steam_manifest" | "invalid_steam_vdf" => {
             "Stretched X couldn’t read Steam’s list of games."
         }
+        "update_unreachable" | "update_refused" => {
+            "Stretched X couldn’t reach GitHub. Check your connection and try again."
+        }
+        "update_not_published" => "There is no release on GitHub yet.",
+        "update_unreadable" | "update_not_signed" | "update_damaged" => {
+            "Something is wrong with this update, so Stretched X didn’t use it. Try again later."
+        }
+        "update_folder_closed" => {
+            "Stretched X can’t replace itself in the folder it is in. Download the new version from its page instead."
+        }
         code if error.category == ErrorCategory::Storage && code.starts_with("write_") => {
             "Stretched X couldn’t save this change. Check that your disk isn’t full."
         }
         _ => return error.shown_message(),
     }
     .into()
+}
+
+/// How far an update is, in a sentence. The version that runs is told elsewhere.
+pub fn update_line(update: &Update, can_restart: bool) -> String {
+    match update {
+        Update::Unknown => String::new(),
+        Update::Looking => "Looking for a new version…".into(),
+        Update::None => "You have the newest version.".into(),
+        Update::Available(release) => format!("Version {} is available.", release.version),
+        Update::Downloading(release) => format!("Downloading version {}…", release.version),
+        Update::Ready(release) if can_restart => {
+            format!(
+                "Version {} is ready. You get it when Stretched X starts again.",
+                release.version
+            )
+        }
+        Update::Ready(release) => format!(
+            "Version {} is ready. You can restart once your game is closed and your desktop is back.",
+            release.version
+        ),
+    }
+}
+
+pub fn change_heading(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::New => "New",
+        ChangeKind::Improved => "Improved",
+        ChangeKind::Fixed => "Fixed",
+    }
 }
 
 /// A report to paste into an issue. Game names and device paths stay out of it.

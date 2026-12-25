@@ -1,7 +1,15 @@
 //! What happens before the interface runs, in order.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::{process::ExitCode, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures::channel::mpsc;
 use stretchedx_lib::{
@@ -10,12 +18,13 @@ use stretchedx_lib::{
     process::SystemProcessSource,
     system::{
         autostart::MINIMIZED,
-        single_instance::{Claim, claim},
+        single_instance::{Claim, claim, wait_for_ending_copy},
     },
     ui::{
         model::CommandSink,
         windows::{self, Start},
     },
+    update,
     words::explain,
 };
 
@@ -33,6 +42,9 @@ fn start() -> Result<(), String> {
     let folder = AppPaths::standard().map_err(|error| explain(&error))?;
     let minimised = std::env::args().any(|argument| argument == MINIMIZED);
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    if std::env::args().any(|argument| argument == update::UPDATED) {
+        wait_for_ending_copy(&folder);
+    }
     // Must stay first: a second copy ends here, before it can touch the display or the recovery
     // file that the running one owns.
     //
@@ -46,6 +58,11 @@ fn start() -> Result<(), String> {
     };
     let _log = observability::initialize(&folder).map_err(|error| error.message)?;
     tracing::info!(folder = %folder.display(), version = env!("CARGO_PKG_VERSION"), "starting Stretched X");
+    // Asked now, because Linux has no good answer any more once the file was replaced.
+    let program = std::env::current_exe().ok();
+    if let Some(program) = &program {
+        update::clean_up(program);
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -67,6 +84,7 @@ fn start() -> Result<(), String> {
     }
     runtime.spawn(watch(service.clone()));
 
+    let start_again = Arc::new(AtomicBool::new(false));
     windows::run(Start {
         minimised: runtime.block_on(service.starts_minimised(minimised)),
         service: service.clone(),
@@ -76,12 +94,29 @@ fn start() -> Result<(), String> {
         system: windows::system(),
         listener,
         token,
+        start_again: start_again.clone(),
     });
 
     // Quitting has done this already, so here it only tells how that went.
     let ended = runtime.block_on(service.shutdown());
     runtime.shutdown_timeout(Duration::from_secs(1));
+    // Only now, when the desktop is back and nothing can stop the app from ending any more.
+    if let Some(program) = &program {
+        update_program(program, start_again.load(Ordering::Relaxed));
+    }
     ended.map_err(|error| explain(&error))
+}
+
+fn update_program(program: &Path, start_again: bool) {
+    match update::finish(program) {
+        Ok(true) => tracing::info!("the new version is in place"),
+        Ok(false) => {}
+        Err(error) => tracing::error!(%error, "could not put the new version in place"),
+    }
+    // If that failed, this is the old one, which is better than nothing.
+    if start_again && let Err(error) = update::start_again(program) {
+        tracing::error!(%error, "could not start again");
+    }
 }
 
 /// Undoes what an unclean exit left behind, then watches for games.

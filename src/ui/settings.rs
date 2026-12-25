@@ -1,14 +1,21 @@
 //! The settings, and help when something goes wrong.
 
-use gpui::{AnyElement, Context, Div, Stateful, Window, div, prelude::*, px, rgb, text};
+use gpui::{
+    AnyElement, Context, Div, ElementId, Role, Stateful, Window, div, prelude::*, px, rgb, text,
+};
 
 use super::{
-    controls::{Press, heading, link, outlined, scroll_area, switch},
+    controls::{Press, heading, link, outlined, primary, scroll_area, switch},
     dialogs::About,
+    model::{Command, Model},
     shell::Shell,
     theme::{INK, LINE, SOFT, STRONG},
 };
-use crate::{settings::AppSettings, words::diagnostics};
+use crate::{
+    settings::AppSettings,
+    update::{ChangeKind, Release, Update},
+    words::{change_heading, diagnostics, update_line},
+};
 
 const BACKGROUND: &str = "Opens in the background when you sign in.";
 const MINIMISED: &str = "Opens in the tray without a window, also when you start it yourself. Start it again to see the window.";
@@ -16,6 +23,7 @@ const SWITCHES: &str = "When a game starts, your monitor changes to its size, an
 const WATCHES_UNSEEN: &str = "Stretched X then watches for your games without a window or an icon. Open it to see the window.";
 const RUNS_UNSEEN: &str = "Stretched X goes on watching for your games without a window or an icon. Open it again to see the window, and quit in its menu.";
 const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching for your games.";
+const LOOKS: &str = "Stretched X asks GitHub for a new version while its window is open. It sends nothing about you or your games. Without this it only looks when you tell it to.";
 
 impl Shell {
     pub(super) fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -27,6 +35,7 @@ impl Shell {
             settings.close_to_tray,
         );
         let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
+        let look_for_updates = settings.look_for_updates;
         let has_alternative = model.status().is_some_and(|status| status.has_alternative);
         let (can_hide, can_run_unseen) = (model.can_hide(), model.can_run_unseen());
         let mut parts = vec![heading("Settings").into_any_element()];
@@ -91,6 +100,20 @@ impl Shell {
         }
         parts.push(self.help(cx).into_any_element());
         parts.push(rule().into_any_element());
+        if self.model.read(cx).can_update() {
+            parts.push(self.updates(cx).into_any_element());
+            parts.push(setting(
+                switch(
+                    "look-for-updates",
+                    "Look for updates once a day",
+                    look_for_updates,
+                ),
+                LOOKS,
+                |settings| settings.look_for_updates = !settings.look_for_updates,
+                cx,
+            ));
+            parts.push(rule().into_any_element());
+        }
         parts.push(about(cx).into_any_element());
         let page = scroll_area(
             "settings-page",
@@ -140,6 +163,62 @@ impl Shell {
             )
     }
 
+    fn updates(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let model = self.model.read(cx);
+        let update = model.update_state();
+        let can_restart = model.can_restart();
+        let small = |button: Stateful<Div>| button.px(px(13.)).py(px(8.));
+        // An outline makes the other buttons this much larger.
+        let main = |button: Stateful<Div>| button.px(px(14.)).py(px(9.));
+        let action = match update {
+            Update::Unknown | Update::None | Update::Looking => {
+                small(outlined("check-updates", "Check for updates")).press(
+                    *update != Update::Looking,
+                    cx.listener(|shell, _, _, cx| {
+                        shell.model.update(cx, Model::look_for_update);
+                    }),
+                )
+            }
+            Update::Available(_) | Update::Downloading(_) => {
+                main(primary("download-update", "Download update")).press(
+                    matches!(update, Update::Available(_)),
+                    cx.listener(|shell, _, _, cx| {
+                        shell.model.update(cx, Model::download_update);
+                    }),
+                )
+            }
+            Update::Ready(_) => main(primary("restart", "Restart now")).press(
+                can_restart,
+                cx.listener(|shell, _, _, cx| shell.model.read(cx).send(Command::Restart)),
+            ),
+        };
+        let line = update_line(update, can_restart);
+        let release = update.release().cloned();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(div().font_weight(STRONG).child(text!("Updates")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(action.flex_none())
+                    .child(
+                        div()
+                            .id("update-state")
+                            .role(Role::Status)
+                            .aria_label(line.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(SOFT))
+                            .child(line),
+                    ),
+            )
+            .children(release.map(|release| notes(&release, cx)))
+    }
+
     fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let Some(status) = model.status() else {
@@ -148,6 +227,56 @@ impl Shell {
         let report = diagnostics(status, model.displays(), model.problems());
         self.copy(report, cx);
     }
+}
+
+/// What is new in a release.
+fn notes(release: &Release, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let page = release.page.clone();
+    let kinds = [ChangeKind::New, ChangeKind::Improved, ChangeKind::Fixed];
+    let groups = kinds.into_iter().filter_map(|kind| {
+        let changes = release.notes.changes.iter();
+        let lines: Vec<_> = changes
+            .enumerate()
+            .filter(|(_, change)| change.kind == kind)
+            .map(|(index, change)| {
+                div()
+                    .flex()
+                    .gap(px(7.))
+                    .child("•")
+                    .child(said(("change", index), &change.text).flex_1().min_w_0())
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(said(("changes", kind as usize), change_heading(kind)).font_weight(STRONG))
+                .children(lines)
+        })
+    });
+    let description = release.notes.description.as_deref();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .children(description.map(|text| said("release-description", text)))
+        .children(groups)
+        .child(
+            div().flex().child(
+                link("release-page", "Open its page on GitHub", INK)
+                    .press(true, cx.listener(move |_, _, _, cx| cx.open_url(&page))),
+            ),
+        )
+}
+
+/// Text from outside the program, which has no name of its own to be found by.
+fn said(id: impl Into<ElementId>, words: &str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(words.to_owned())
+        .child(words.to_owned())
 }
 
 fn about(cx: &mut Context<Shell>) -> impl IntoElement + use<> {

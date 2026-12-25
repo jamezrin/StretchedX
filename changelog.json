@@ -1,0 +1,40 @@
+[
+  {
+    "version": "0.1.0",
+    "description": "This is the first release of Stretched X. It keeps a screen setup for each of your PC games, from any launcher, and puts your desktop back when you stop playing.",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "On Windows, your monitor switches when a game starts and changes back when it closes. Choose a shape such as 4:3 or type a size, pick the refresh rate, and see in a picture how the game will look."
+      },
+      {
+        "kind": "new",
+        "text": "Test a game's settings for 15 seconds. Your desktop comes back by itself unless you keep the change."
+      },
+      {
+        "kind": "new",
+        "text": "Turn on full-screen scaling in your graphics driver from the game's page. It works on NVIDIA cards. On AMD cards it is experimental and nobody has tried it yet, so please tell us how it goes."
+      },
+      {
+        "kind": "new",
+        "text": "Give a game its own color vibrance on NVIDIA and AMD cards. Your own setting comes back with your desktop."
+      },
+      {
+        "kind": "new",
+        "text": "On Linux, Stretched X finds your Steam games and prepares the launch options that run them through Gamescope."
+      },
+      {
+        "kind": "new",
+        "text": "On GNOME, you can have your monitor switched instead. This is experimental and off until you turn it on in Settings."
+      },
+      {
+        "kind": "new",
+        "text": "After a crash, your desktop is restored the next time Stretched X starts."
+      },
+      {
+        "kind": "new",
+        "text": "Check for new versions in Settings and install them from there. Stretched X only looks by itself if you ask it to."
+      }
+    ]
+  }
+]

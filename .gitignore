@@ -1,5 +1,6 @@
 # Build output
 /target/
+/dist/
 *.rs.bk
 *.pdb
 
@@ -43,5 +44,4 @@ Thumbs.db
 
 # Left on disk by checkouts from before the move to GPUI. They can be deleted.
 /node_modules/
-/dist/
 /src-tauri/

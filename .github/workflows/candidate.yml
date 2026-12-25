@@ -1,0 +1,108 @@
+name: Release candidate
+
+# Builds a commit as a version and publishes it as a prerelease. RELEASING.md describes the whole way.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      pr:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ inputs.ref }}
+      version: ${{ inputs.version }}
+
+  publish:
+    name: Publish the candidate
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      statuses: write
+      pull-requests: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REF: ${{ inputs.ref }}
+      VERSION: ${{ inputs.version }}
+      PR: ${{ inputs.pr }}
+    steps:
+      # The default branch, never the candidate: this job can write. From the candidate it only reads
+      # the changelog, as data.
+      - name: Check out the release tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Get the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: stretchedx-*
+          path: assets
+          merge-multiple: true
+
+      - name: Check that these are the files of a release
+        run: |
+          node scripts/release/cli.mjs check-assets --version "$VERSION" --assets assets
+          (cd assets && LC_ALL=C sha256sum stretchedx-*) > SHA256SUMS
+
+      - name: Record where the programs were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-checksums: SHA256SUMS
+
+      - name: Write the notes
+        run: |
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GITHUB_REPOSITORY/contents/changelog.json?ref=$REF" > candidate-changelog.json
+          node scripts/release/cli.mjs notes --version "$VERSION" --pending \
+            --changelog candidate-changelog.json > notes.md
+
+      - name: Replace the prerelease
+        run: |
+          tag=v$VERSION
+          prerelease=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$tag\" and .draft == false) | .prerelease")
+          if [ "$prerelease" = false ]; then
+            echo "::error::$tag is released already and stays as it is."
+            exit 1
+          elif [ "$prerelease" = true ]; then
+            gh release delete "$tag" --yes --cleanup-tag
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2> /dev/null; then
+            echo "::error::The tag $tag exists without a release. Find out why before deleting it."
+            exit 1
+          fi
+          gh release create "$tag" assets/* SHA256SUMS --prerelease --latest=false \
+            --target "$REF" --title "$tag" --notes-file notes.md
+
+      # What the Release workflow publishes has to match this.
+      - name: Record the candidate on its commit
+        run: |
+          sums=$(sha256sum SHA256SUMS | cut -d " " -f 1)
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$REF" --silent \
+            -f state=success -f context="release candidate / ready" \
+            -f description="v$VERSION can be tried" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION#sums=$sums"
+
+      - name: Say so in the pull request
+        run: |
+          page=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none \
+            --body "The candidate for \`$VERSION\` is ready: $page (built from ${REF:0:7})"

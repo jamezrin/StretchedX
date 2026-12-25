@@ -114,6 +114,7 @@ impl Shell {
             shell.follow_choice(cx);
             shell.follow_test(window, cx);
             shell.follow_restore(window, cx);
+            shell.model.update(cx, Model::look_for_update_if_due);
             cx.notify();
         })
         .detach();
@@ -123,6 +124,7 @@ impl Shell {
                 #[cfg(windows)]
                 cx.set_reduce_motion(crate::system::reduced_motion());
                 shell.model.update(cx, Model::refresh_displays);
+                shell.model.update(cx, Model::look_for_update_if_due);
             }
         })
         .detach();

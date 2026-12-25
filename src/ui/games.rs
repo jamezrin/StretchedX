@@ -8,7 +8,7 @@ use gpui::{
 use super::{
     controls::{Press, button, link, row, scroll_area, tile},
     shell::{Menu, Page, Shell},
-    theme::{self, EDGE, INK, RAIL, RAISE, SOFT, STRONG},
+    theme::{self, EDGE, INK, RAIL, RAISE, SIGNAL, SOFT, STRONG},
     title_bar::{RAIL_WIDTH, corner},
 };
 use crate::words::{game_detail, missing};
@@ -73,6 +73,7 @@ impl Shell {
             && model
                 .status()
                 .is_some_and(|status| missing(status).is_none());
+        let has_update = model.update_state().release().is_some();
         let rows = details.into_iter().enumerate();
         let rows = rows.map(|(index, (id, name, detail, paused))| {
             let (about, colour) = detail.map_or_else(
@@ -148,13 +149,22 @@ impl Shell {
             .child(
                 div()
                     .flex()
+                    .gap(px(10.))
                     .px(px(8.))
                     .child(link("settings", "Settings", INK).press(
                         true,
                         cx.listener(|shell, _, window, cx| {
                             shell.open(Page::Settings, window, cx);
                         }),
-                    )),
+                    ))
+                    .when(has_update, |row| {
+                        row.child(link("update-available", "Update", SIGNAL).press(
+                            true,
+                            cx.listener(|shell, _, window, cx| {
+                                shell.open(Page::Settings, window, cx);
+                            }),
+                        ))
+                    }),
             )
     }
 }

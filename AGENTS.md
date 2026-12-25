@@ -10,14 +10,14 @@ Create the worktree before the first edit. From the main checkout:
 
 ```bash
 git worktree list    # does one for this work exist already? Then use that one
-git fetch origin main
-git worktree add --no-track -b <type>/<short-description> .worktrees/<short-description> origin/main
+git fetch origin develop
+git worktree add --no-track -b <type>/<short-description> .worktrees/<short-description> origin/develop
 cd .worktrees/<short-description>
 ```
 
 - Name the directory after the branch without its type: `feat/driver-scaling` lives in `.worktrees/driver-scaling`.
 - If your session already started in a worktree, work there. Do not create another inside it.
-- Branch from `origin/main`. Use another base only when the work depends on a branch that is not merged yet, and say so in the pull request.
+- Branch from `origin/develop`, where all work comes together. `main` is what was released. Use another base only when the work depends on a branch that is not merged yet, and say so in the pull request.
 - Then use paths inside the worktree for every read, edit and command. An absolute path to the main checkout changes the wrong files.
 - Uncommitted changes you find in the main checkout belong to someone else. Do not commit, stash, move or discard them. If your task needs them, ask.
 - The stash is shared by all worktrees. Set work aside with a temporary commit on your branch instead of `git stash`.
@@ -52,6 +52,8 @@ Before you hand over a change to code, run what CI runs on Linux and Windows:
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
+node scripts/release/cli.mjs check                # after a change to the version or the changelog
+node --test scripts/release/lib.test.mjs          # after a change to scripts/release/ or src/update/feed.rs
 ```
 
 Much of the code only compiles on Windows. From Linux you can lint it, but not run it:
@@ -75,7 +77,7 @@ XDG_CONFIG_HOME="$(mktemp -d)" cargo run
 - **Never lose a file.** Files are replaced in one step through `src/storage/`. A damaged file is copied before it is replaced.
 - **Never write to Steam's files.**
 - **On Linux, change the desktop only for someone who asked for it** in the settings, and only in a way that ends with their session.
-- **No network, no telemetry.** Diagnostics leave out game names and device paths.
+- **No telemetry, and no network except for updates.** Only `src/update/` uses it, only for someone who asked, and only to reach this project's releases. It sends nothing about the person or the computer. Diagnostics leave out game names and device paths.
 - **Keep decisions out of the window.** Rules about shapes and choices are plain functions in `src/rules/`. Sentences about a state or a problem are in `src/words.rs`. `src/ui/model.rs` holds what the window shows and keeps working while the window is closed.
 - **Stay light.** Do no work while nobody looks, and weigh every new dependency, timer and thread. The memory limits are in [ui-direction.md](docs/design/ui-direction.md).
 
@@ -104,7 +106,9 @@ Read [ui-direction.md](docs/design/ui-direction.md) before you change the window
 - Branches are `<type>/<short-description>` in kebab case. This goes before any default of your tool: no `agent/`, `claude/`, `codex/` or `worktree-` prefixes.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), as in `fix: make the keyboard focus visible on every control`. Types: `feat`, `fix`, `docs`, `perf`, `refactor`, `test`, `build`, `ci`, `chore`.
 - Keep each commit to one subject, and stage files by name so nothing else slips in.
-- Never commit or push to `main`. Changes get there through a pull request.
+- Never commit or push to `develop` or `main`. Changes get to `develop` through a pull request, and to `main` only with a release. [RELEASING.md](RELEASING.md) describes that.
+- A change that players notice gets a line in `changelog.json`, in the first entry if that has no date yet. Otherwise add a new entry above it with the next version and no date. Write what changes for the player, not how it was done. Kinds are `new`, `improved` and `fixed`.
+- Never add a release label, merge a pull request into `main`, touch a tag or a release, or change `src/update/public-key.txt` unless the maintainer asks for exactly that.
 - Commit, push, open a pull request or merge only when your task asks for it. Otherwise leave the work in its worktree and give its path and branch.
 - A pull request says what changes for the player, how it works where that is not obvious, what was tested and on which system, and what was not. Add a picture when the window changes.
 - It is ready to merge when CI is green on its last commit and every review comment is fixed or answered. If a rerun was needed to turn CI green, say so.

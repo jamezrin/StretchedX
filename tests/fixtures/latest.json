@@ -1,0 +1,7 @@
+{
+  "key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+  "feed": {
+    "payload": "{\"version\":\"9.8.7\",\"page\":\"https://github.com/jamezrin/StretchedX/releases/tag/v9.8.7\",\"notes\":{\"description\":\"Hello.\",\"changes\":[{\"kind\":\"fixed\",\"text\":\"A fix.\"},{\"kind\":\"new\",\"text\":\"A feature.\"}]},\"programs\":{\"windows-x64\":{\"url\":\"https://github.com/jamezrin/StretchedX/releases/download/v9.8.7/stretchedx-9.8.7-windows-x64.update\",\"size\":7,\"sha256\":\"340d600392818df2413382dc7d8325c360d83ea49a262d31760348484bbc10b5\"},\"linux-x64\":{\"url\":\"https://github.com/jamezrin/StretchedX/releases/download/v9.8.7/stretchedx-9.8.7-linux-x64.update\",\"size\":5,\"sha256\":\"caf90169eefa5f807d577486b9f795ab86ae2983c5c20806cff959117e90af18\"}}}",
+    "signature": "+5Ufus1hZejJ3uwRw9x6CsqbK3XsnhIZ5jilhN6l+2zDKnKI37HtqNuVIS7eID5ehIYLO5wbbpbzZAJE3B4YAA=="
+  }
+}

@@ -1,0 +1,158 @@
+name: Release
+
+# Publishes the candidate of a merged release pull request, as it was tried. RELEASING.md describes
+# the whole way.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Finish this version, whose release pull request is merged, such as 1.2.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  resolve:
+    name: Find the release
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.merged &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'release/')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      merge: ${{ steps.find.outputs.merge }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Find the merged release pull request
+        id: find
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref || format('release/{0}', inputs.version) }}
+        run: |
+          node scripts/release/cli.mjs branch-version --branch "$BRANCH"
+          merge=$(gh pr list --base main --head "$BRANCH" --state merged --json mergeCommit \
+            --jq '.[0].mergeCommit.oid // empty')
+          test -n "$merge"
+          echo "merge=$merge" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Holds the key for updates and waits for an approval.
+    environment: production
+    # A candidate that is still being built is finished first.
+    concurrency:
+      group: candidate-${{ needs.resolve.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      statuses: read
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.merge }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: See whether it is published already
+        id: state
+        run: |
+          prerelease=$(gh release view "v$VERSION" --json isPrerelease --jq .isPrerelease)
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+      - name: Get the candidate and check that it is the one that was tried
+        if: steps.state.outputs.prerelease == 'true'
+        run: |
+          # Fails unless the pull request was merged with a merge commit.
+          tried=$(git rev-parse --verify "HEAD^2")
+          tagged=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq .object.sha)
+          if [ "$tagged" != "$tried" ]; then
+            echo "::error::v$VERSION is at $tagged, but $tried was merged."
+            exit 1
+          fi
+          sums=$(gh api "repos/$GH_REPO/commits/$tried/statuses?per_page=100" --jq '
+            [.[] | select(.context == "release candidate / ready" and .creator.login == "github-actions[bot]")][0]
+            | select(.state == "success") | .target_url | split("#sums=")[1]')
+          if ! [[ "$sums" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::There is no finished candidate for $tried. Rerun its build in Prepare release, then this."
+            exit 1
+          fi
+          gh release download "v$VERSION" --pattern SHA256SUMS
+          gh release download "v$VERSION" --pattern 'stretchedx-*' --dir assets
+          echo "$sums  SHA256SUMS" | sha256sum --check
+          (cd assets && LC_ALL=C sha256sum stretchedx-* | cmp - ../SHA256SUMS)
+          node scripts/release/cli.mjs check-assets --version "$VERSION" --assets assets
+          test "$(node scripts/release/cli.mjs version)" = "version=$VERSION"
+
+      # It is there before the release becomes the latest one, which is where the app looks.
+      - name: Sign the update
+        if: steps.state.outputs.prerelease == 'true'
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          node scripts/release/cli.mjs feed --version "$VERSION" --assets assets \
+            --repository "$GH_REPO" --out latest.json
+          gh release upload "v$VERSION" latest.json --clobber
+
+      - name: Publish the release
+        if: steps.state.outputs.prerelease == 'true'
+        run: |
+          node scripts/release/cli.mjs notes --version "$VERSION" > notes.md
+          gh release edit "v$VERSION" --prerelease=false --latest --notes-file notes.md
+
+  sync:
+    name: Bring main back into develop
+    needs: [resolve, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: develop
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge main into develop, or open a pull request for it
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          if git merge-base --is-ancestor origin/main HEAD; then
+            exit
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge --no-edit --message "chore: bring $VERSION back into develop" origin/main &&
+            git push "https://x-access-token:$GH_TOKEN@github.com/$GH_REPO" HEAD:refs/heads/develop; then
+            exit
+          fi
+          open=$(gh pr list --base develop --head main --state open --json number --jq length)
+          if [ "$open" = 0 ]; then
+            gh pr create --base develop --head main --title "chore: bring $VERSION back into develop" \
+              --body "This could not be merged by itself. Use a merge commit."
+          fi

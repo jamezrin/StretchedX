@@ -17,7 +17,16 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 
 Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, VRR, adding new sizes to a monitor, and editing Steam's `localconfig.vdf`.
 
-There is no release yet. For now you have to build it yourself.
+## Install
+
+Download the newest version from the [releases](https://github.com/jamezrin/StretchedX/releases/latest). If there is none yet, [build it yourself](#build-and-test).
+
+- **Windows:** get the file that ends in `-windows-x64.zip`, unpack it to a folder of your own, such as `%LOCALAPPDATA%\Programs\StretchedX`, and start `stretchedx.exe`. The program is not signed for Windows, so SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**.
+- **Linux:** get the file that ends in `-linux-x64.tar.gz`, unpack it to a folder of your own, such as `~/.local/opt`, and start `stretchedx`. It needs glibc 2.39 or newer, which is in Ubuntu 24.04 and everything of about that age.
+
+The files that end in `.update` are for the app itself. You do not need them.
+
+**To update,** open **Settings** and select **Check for updates**. Stretched X shows what is new, downloads the new version, and starts again as that version when you tell it to. While a game's settings are on, the restart waits. If the program is in a folder where you may not change files, such as `Program Files`, replace it by hand. What changed in each version is in the [releases](https://github.com/jamezrin/StretchedX/releases) and in [`changelog.json`](changelog.json).
 
 ## Build and test
 
@@ -36,13 +45,15 @@ cargo run              # start it
 cargo build --release  # target/release/stretchedx, or stretchedx.exe
 ```
 
-These are the checks that [CI](.github/workflows/ci.yml) runs on Linux and Windows. On Windows it also keeps the finished `stretchedx.exe` with each run.
+These are the checks that [CI](.github/workflows/ci.yml) runs on Linux and Windows. It also keeps the finished programs for both with each run, so a pull request can be tried without building it.
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
+
+CI also tests the [release tools](scripts/release/), which need Node: `node --test scripts/release/lib.test.mjs`.
 
 The tests open the real window on a pretend screen, press its buttons and read it the way a screen reader does. They never change a display.
 
@@ -106,7 +117,9 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 
 ## Privacy
 
-- There is no account, no cloud service, no telemetry and no update check. Stretched X does not use the network.
+- There is no account, no cloud service and no telemetry.
+- Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
+- An update is only used if it has this project's signature.
 - Games, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
 - Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
 - The diagnostics leave out game names and device paths.
@@ -127,6 +140,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
 src/rules/         shapes, choices and new games, as plain functions
 src/words.rs       what the window says about a state or a problem
 src/system/        one copy only, starting with Windows, the tray
+src/update/        new versions from GitHub, and putting them in place
 src/ui/            the window
   model.rs         what it shows and can do; goes on while the window is closed
 ```
@@ -142,7 +156,8 @@ Each backend reports what it can do, and the window only offers that.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
-- There is no installer, no signed build and no updater yet.
+- There is no installer, and the Windows program is not signed for Windows.
+- Updating itself was tried on Linux only. There are no programs for ARM.
 
 ## Licence
 
@@ -152,6 +167,7 @@ Stretched X is free software: you can redistribute it and change it under the te
 
 ## Project records
 
+- [Making a release](RELEASING.md)
 - [Public release: gaps and plan](docs/superpowers/specs/2026-12-24-public-release-design.md)
 - [How the window looks and behaves](docs/design/ui-direction.md)
 - [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md)
