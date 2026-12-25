@@ -64,7 +64,7 @@ function Test-Update($program) {
     } | Out-Null
     Check 'the old one has ended' (-not (Get-Process -Id $before -ErrorAction SilentlyContinue))
     # Not with -Filter, for which Windows also counts the program itself.
-    $left = (Get-ChildItem (Split-Path $program)).Name -like 'stretchedx.exe.*'
+    $left = @((Get-ChildItem (Split-Path $program)).Name) -like 'stretchedx.exe.*'
     Check "nothing is left next to it: $left" (-not $left)
     Stop-Process -Id $after.Id
     Wait-Process -Id $after.Id -ErrorAction SilentlyContinue
