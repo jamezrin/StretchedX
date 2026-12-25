@@ -42,6 +42,7 @@ fn profile() -> GameProfile {
             apply_on_process_start: true,
             restore_on_final_process_exit: true,
             only_in_front: false,
+            wait_before_switching: false,
         },
         enabled: true,
     }

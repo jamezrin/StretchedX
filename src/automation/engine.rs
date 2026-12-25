@@ -1,6 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
@@ -10,6 +14,9 @@ use crate::{
     process::{ExecutableCaseSensitivity, InFront, ProcessSnapshot},
     storage::RecoveryJournal,
 };
+
+/// How long another window has to stay in front before the screen follows, for a game that waits.
+pub const WINDOW_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AutomationEvent {
@@ -64,6 +71,11 @@ pub struct AutomationEngine<B> {
     changed_programs: BTreeSet<Uuid>,
     /// Running games that stay as they are even when they come to the front.
     left_alone: BTreeSet<Uuid>,
+    /// Running games that were switched for since they started. Before that nobody waits: a game
+    /// may look at the screen only once, when it starts.
+    switched_for: BTreeSet<Uuid>,
+    /// Games whose switch is held back, in either direction, and since when.
+    waiting: BTreeMap<Uuid, Instant>,
     paused: bool,
     clock: Box<dyn AutomationClock>,
 }
@@ -104,6 +116,8 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             previous_matches: BTreeMap::new(),
             changed_programs: BTreeSet::new(),
             left_alone: BTreeSet::new(),
+            switched_for: BTreeSet::new(),
+            waiting: BTreeMap::new(),
             paused: false,
             clock: Box::new(clock),
         }
@@ -147,6 +161,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     /// Games it has already dealt with stay dealt with until they start again.
     pub fn reset(&mut self, profiles: Vec<GameProfile>) {
         self.layers.clear();
+        self.waiting.clear();
         self.paused = false;
         self.update_profiles(profiles);
     }
@@ -180,6 +195,12 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         &self.layers
     }
 
+    /// Whether a switch was held back for long enough, so that it is time to reconcile although
+    /// nothing changed since.
+    pub fn wait_is_over(&self, in_front: InFront) -> bool {
+        in_front != InFront::Unclear && self.waiting.values().any(|since| waited(*since))
+    }
+
     pub async fn reconcile(&mut self, snapshot: ProcessSnapshot) -> Vec<AutomationEvent> {
         if self.paused {
             return Vec::new();
@@ -189,20 +210,17 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         let changed_programs = std::mem::take(&mut self.changed_programs);
         let running = running_profiles(&matches);
         self.left_alone.retain(|id| running.contains(id));
+        self.switched_for.retain(|id| running.contains(id));
         self.update_active_processes(&matches);
 
-        let mut events = Vec::new();
-        while self.top_layer_is_ready_to_restore(snapshot.in_front) {
-            let event = self.restore_top_layer().await;
-            let is_critical = matches!(event, AutomationEvent::Critical { .. });
-            events.push(event);
-            if is_critical {
-                self.previous_matches = matches;
-                return events;
-            }
+        let mut held_back = std::mem::take(&mut self.waiting);
+        held_back.retain(|id, _| running.contains(id));
+        if snapshot.in_front == InFront::Unclear {
+            // Neither here nor there, so whatever was waited for still is.
+            self.waiting = held_back.clone();
         }
 
-        let activation_ids: Vec<Uuid> = self
+        let mut activation_ids: Vec<Uuid> = self
             .profiles
             .iter()
             .filter(|profile| profile.enabled && profile.automation_rules.apply_on_process_start)
@@ -221,6 +239,29 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             })
             .map(|profile| profile.id)
             .collect();
+        activation_ids.retain(|id| {
+            let waits = self.waits_for_windows(*id) && self.switched_for.contains(id);
+            !(waits && self.hold_back(*id, &held_back))
+        });
+
+        let mut events = Vec::new();
+        while self.top_layer_is_ready_to_restore(snapshot.in_front) {
+            // Only worth it while the screen can stay as it is.
+            if events.is_empty()
+                && activation_ids.is_empty()
+                && let Some(profile_id) = self.top_layer_may_wait()
+                && self.hold_back(profile_id, &held_back)
+            {
+                break;
+            }
+            let event = self.restore_top_layer().await;
+            let is_critical = matches!(event, AutomationEvent::Critical { .. });
+            events.push(event);
+            if is_critical {
+                self.previous_matches = matches;
+                return events;
+            }
+        }
 
         self.previous_matches = matches.clone();
 
@@ -248,6 +289,32 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         }
 
         events
+    }
+
+    /// Keeps a switch waiting, unless it already has for long enough.
+    fn hold_back(&mut self, profile_id: Uuid, held_back: &BTreeMap<Uuid, Instant>) -> bool {
+        let since = held_back.get(&profile_id).copied();
+        let since = since.unwrap_or_else(Instant::now);
+        if waited(since) {
+            return false;
+        }
+        self.waiting.insert(profile_id, since);
+        true
+    }
+
+    fn waits_for_windows(&self, profile_id: Uuid) -> bool {
+        self.profiles.iter().any(|profile| {
+            let rules = &profile.automation_rules;
+            profile.id == profile_id && rules.only_in_front && rules.wait_before_switching
+        })
+    }
+
+    /// The game of the top layer, if it may come back to the front. A closed one does not.
+    fn top_layer_may_wait(&self) -> Option<Uuid> {
+        let layer = self.layers.last()?;
+        let waits =
+            !layer.matching_process_ids.is_empty() && self.waits_for_windows(layer.profile_id);
+        waits.then_some(layer.profile_id)
     }
 
     fn profile_matches(&self, snapshot: &ProcessSnapshot) -> BTreeMap<Uuid, BTreeSet<u32>> {
@@ -328,6 +395,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             );
         }
 
+        self.switched_for.insert(profile.id);
         self.layers.push(ActiveProfileLayer {
             profile_id: profile.id,
             matching_process_ids: process_ids.clone(),
@@ -447,6 +515,10 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
         AutomationEvent::Restored { profile_id }
     }
+}
+
+fn waited(since: Instant) -> bool {
+    since.elapsed() >= WINDOW_WAIT
 }
 
 fn running_profiles(matches: &BTreeMap<Uuid, BTreeSet<u32>>) -> BTreeSet<Uuid> {
