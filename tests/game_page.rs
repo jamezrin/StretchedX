@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt as _;
 use gpui::{Pixels, TestAppContext, px, size as area};
 use stretchedx_lib::{
-    domain::{BackendCapabilities, Display, GameProfile, Resolution, ScalingMode},
+    domain::{BackendCapabilities, Display, GameProfile, GpuVendor, Resolution, ScalingMode},
     error::AppError,
     programs::Program,
     ui::model::{Command, System},
@@ -726,6 +726,39 @@ async fn nothing_on_the_page_moves_when_the_stretch_note_appears(cx: &mut TestAp
         view.press("scaling-Fit");
         assert!(!view.says(NOTE) && !view.says("Show me how"));
         assert_eq!(ids.map(|id| view.place(id)), with);
+    }
+}
+
+#[gpui::test]
+async fn nothing_on_the_page_moves_when_the_scaling_switch_appears(cx: &mut TestAppContext) {
+    for vendor in [GpuVendor::Nvidia, GpuVendor::Amd] {
+        let mut monitor = main_monitor();
+        monitor.scaling_driver = Some(vendor);
+        let screen = open(backend(vec![monitor]), vec![game("Rust")], cx).await;
+        let mut view = screen.window(cx);
+        let ids = ["scaling-Fit", "stretch-help", "monitor", "switch-on-start"];
+
+        for width in [984., 760.] {
+            view.cx.simulate_resize(area(px(width), px(660.)));
+            view.press("scaling-Stretch");
+            assert!(view.has("use-driver-scaling") && usable(&mut view, "Change manually"));
+            let with = ids.map(|id| view.place(id));
+            let (switch, by_hand) = (
+                view.place("use-driver-scaling").unwrap(),
+                view.place("show-stretch-help").unwrap(),
+            );
+            assert!(
+                by_hand.left() > switch.right() && by_hand.top() < switch.bottom(),
+                "{width}: {switch:?} {by_hand:?}"
+            );
+
+            view.press("use-driver-scaling");
+            assert_eq!(ids.map(|id| view.place(id)), with);
+
+            view.press("scaling-Fit");
+            assert!(!view.has("use-driver-scaling") && !view.says("Stretch needs this"));
+            assert_eq!(ids.map(|id| view.place(id)), with);
+        }
     }
 }
 

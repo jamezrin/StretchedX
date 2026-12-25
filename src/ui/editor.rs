@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, Role, Stateful, Window, canvas, div,
-    prelude::*, px, relative, rgb, text,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, Role, Stateful,
+    Window, canvas, div, prelude::*, px, relative, rgb, text,
 };
 use uuid::Uuid;
 
@@ -43,6 +43,9 @@ use crate::{
     },
 };
 
+/// Where people with an AMD card say whether scaling works for them.
+const AMD_REPORT: &str =
+    "https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml";
 const LABELS: gpui::Pixels = px(82.);
 const BEZEL: gpui::Pixels = px(5.);
 /// Room for the monitor's picture, whatever its shape.
@@ -278,11 +281,10 @@ impl Shell {
             .when(!page.launch_only, |fields| {
                 let display = target_display(&page.game, &page.displays, false);
                 let driver = display.and_then(|display| display.scaling_driver);
-                let on = settings.use_driver_scaling;
                 if page.can.signal_follows_game {
                     return fields.child(monitor_stretches(settings.stretches()));
                 }
-                fields.child(stretch_note(settings.stretches(), driver, on, cx))
+                fields.child(stretch_note(settings.stretches(), driver, page, cx))
             })
             .child(self.monitor(page, cx))
             .children(desktop_options(page, cx))
@@ -869,35 +871,106 @@ fn desktop_option(
         )
 }
 
-/// Keeps its place while it is hidden, so that nothing below it moves.
+/// What stretching needs, and a switch for it where Stretched X can turn it on. Keeps its place while
+/// it is hidden, so that nothing below it moves.
 fn stretch_note(
     shown: bool,
     driver: Option<GpuVendor>,
-    on: bool,
+    page: &Page,
     cx: &Context<Shell>,
 ) -> impl IntoElement + use<> {
     const NEEDED: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
-    let (about, help) = match driver {
-        Some(vendor) if on => {
-            let vendor = vendor_name(vendor);
-            let about =
-                format!("Stretched X turns on full-screen scaling in your {vendor} driver.");
-            (about, "Change")
-        }
-        Some(_) => (NEEDED.into(), "Turn it on"),
-        None => (NEEDED.into(), "Show me how"),
-    };
+    const HOW: &str = "Show me how";
     let note = note_below().debug_selector(|| "stretch-help".into());
+    if let Some(vendor) = driver {
+        return note.child(driver_scaling(shown, vendor, page, cx));
+    }
     if shown {
-        note.child(text!(about))
-            .child(link("show-stretch-help", help, INK).press(
-                true,
-                cx.listener(|shell, _, window, cx| shell.ask(About::Stretching, window, cx)),
-            ))
+        note.child(text!(NEEDED)).child(stretch_help(HOW, cx))
     } else {
         // Without a name and a role, screen readers pass over it too.
-        note.invisible().child(about).child(help)
+        note.invisible().child(NEEDED).child(HOW)
     }
+}
+
+fn stretch_help(label: &'static str, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    link("show-stretch-help", label, INK).press(
+        true,
+        cx.listener(|shell, _, window, cx| shell.ask(About::Stretching, window, cx)),
+    )
+}
+
+/// Lets Stretched X change the driver's setting for a game, beside the way to do it by hand.
+fn driver_scaling(
+    shown: bool,
+    vendor: GpuVendor,
+    page: &Page,
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<> {
+    const TURN_ON: &str = "Turn on full-screen scaling";
+    const UNTRIED: &str = "This is experimental on AMD: we have no AMD card to try it on. If you have one, please say whether it works.";
+    const MANUALLY: &str = "Change manually";
+    const REPORT: &str = "Tell us how it went";
+    let needed = format!(
+        "Stretch needs this in your {} driver. Your own setting comes back with your desktop.",
+        vendor_name(vendor)
+    );
+    let untried = vendor == GpuVendor::Amd;
+    let first = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(14.))
+        .text_size(px(13.))
+        .text_color(rgb(INK));
+    let about = div().ml(px(48.)).flex().flex_col().items_start();
+    let lines = div().flex().flex_col().gap(px(2.)).min_w_0().mt(px(3.));
+    if !shown {
+        // Without a name and a role, screen readers pass over it too.
+        let switch = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().flex_none().w(px(38.)).h(px(22.)))
+            .child(div().min_w_0().child(TURN_ON));
+        return lines
+            .invisible()
+            .child(first.child(switch).child(MANUALLY))
+            .child(
+                about
+                    .child(needed)
+                    .when(untried, |about| about.child(UNTRIED).child(REPORT)),
+            );
+    }
+    let on = page.game.display_settings.use_driver_scaling;
+    let turn_on = switch("use-driver-scaling", TURN_ON, on)
+        .aria_description(if untried {
+            format!("{needed} {UNTRIED}")
+        } else {
+            needed.clone()
+        })
+        .press(
+            page.usable,
+            cx.listener(|shell, _, _, cx| {
+                shell.edit(cx, |game| {
+                    let settings = &mut game.display_settings;
+                    settings.use_driver_scaling = !settings.use_driver_scaling;
+                });
+            }),
+        );
+    let report = || {
+        link("report-amd", REPORT, INK)
+            .press(true, |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.open_url(AMD_REPORT)
+            })
+    };
+    lines
+        .child(first.child(turn_on).child(stretch_help(MANUALLY, cx)))
+        .child(
+            about
+                .child(text!(needed))
+                .when(untried, |about| about.child(text!(UNTRIED)).child(report())),
+        )
 }
 
 /// The monitor with the game's picture on it, and what that means in words.

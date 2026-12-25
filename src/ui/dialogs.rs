@@ -1,27 +1,20 @@
 //! What lies above the page and has to be answered or closed first.
 
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Div, Entity, FocusHandle, Role, SharedString,
-    Stateful, Window, div, hsla, prelude::*, px, relative, rgb, rgba, text,
+    AnyElement, App, BoxShadow, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful,
+    Window, div, hsla, prelude::*, px, relative, rgb, rgba, text,
 };
 use uuid::Uuid;
 
 use super::{
-    controls::{Press, button, cross, heading, link, outlined, primary, strip, switch},
+    controls::{Press, button, cross, heading, outlined, primary, strip},
     model::Model,
     shell::Shell,
-    theme::{BAD, INK, LINE, PANEL, SOFT, STRONG},
+    theme::{BAD, LINE, PANEL, SOFT, STRONG},
     title_bar,
 };
-use crate::{
-    domain::{Display, GameProfile, GpuVendor},
-    rules::choices::target_display,
-    words::{test_question, vendor_name},
-};
+use crate::{domain::GpuVendor, rules::choices::target_display, words::test_question};
 
-/// Where people with an AMD card say whether scaling works for them.
-const AMD_REPORT: &str =
-    "https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml";
 const VEIL: u32 = 0x1113_13c7;
 
 /// Darkens the page behind a dialog. The title bar stays free, so that the desktop can be restored
@@ -187,7 +180,7 @@ fn other_monitors(question: &Question, cx: &Context<Shell>) -> impl IntoElement 
     ask(question, title, text!(ABOUT), [again, keep]).role(Role::AlertDialog)
 }
 
-/// How to turn on what stretching needs, and a switch where Stretched X can do it.
+/// How to turn on what stretching needs by hand.
 fn stretching(question: &Question, model: &Model, cx: &Context<Shell>) -> impl IntoElement + use<> {
     const HELP: [&str; 3] = [
         "NVIDIA: open NVIDIA Control Panel, then “Adjust desktop size and position”. Choose “Full-screen” and perform scaling on the GPU.",
@@ -196,83 +189,21 @@ fn stretching(question: &Question, model: &Model, cx: &Context<Shell>) -> impl I
     ];
     let game = model.selected();
     let display = game.and_then(|game| target_display(game, model.displays(), false));
-    let driver = display.and_then(|display| Some((display, display.scaling_driver?)));
+    let driver = display.and_then(|display| display.scaling_driver);
     let help = match driver {
-        Some((_, GpuVendor::Nvidia)) => &HELP[..1],
-        Some((_, GpuVendor::Amd)) => &HELP[1..2],
+        Some(GpuVendor::Nvidia) => &HELP[..1],
+        Some(GpuVendor::Amd) => &HELP[1..2],
         None => &HELP[..],
     };
-    let by_itself = game
-        .zip(driver)
-        .map(|(game, (display, vendor))| driver_switch(game, display, vendor, model, cx));
     let lines = help.iter().enumerate();
     let lines = lines.map(|(index, line)| div().child(text!(id = ("help", index), *line)));
-    let lines = div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .when_some(by_itself, |lines, by_itself| {
-            let or = div().mt(px(6.)).font_weight(STRONG);
-            lines
-                .child(by_itself)
-                .child(or.child(text!("Or turn it on yourself")))
-        })
-        .children(lines);
+    let lines = div().flex().flex_col().gap(px(8.)).children(lines);
     ask(
         question,
         "Turn on full-screen scaling",
         lines,
         [close(question, cx)],
     )
-}
-
-/// Lets Stretched X change the driver's setting for a game.
-fn driver_switch(
-    game: &GameProfile,
-    display: &Display,
-    vendor: GpuVendor,
-    model: &Model,
-    cx: &Context<Shell>,
-) -> impl IntoElement + use<> {
-    const UNTRIED: &str = "This is experimental on AMD: we have no AMD card to try it on. If you have one, please help us and say whether it works.";
-    let name = &game.game.name;
-    let about = format!(
-        "While {name}’s settings are on, Stretched X changes how your {} driver scales {}. It puts that back together with your desktop.",
-        vendor_name(vendor),
-        display.name
-    );
-    let on = game.display_settings.use_driver_scaling;
-    let turn_on = switch("use-driver-scaling", format!("Turn it on for {name}"), on)
-        .aria_description(about.clone())
-        .press(
-            !model.locked(game.id),
-            cx.listener(|shell, _, _, cx| {
-                shell.model.update(cx, |model, cx| {
-                    model.edit(
-                        |game| {
-                            let settings = &mut game.display_settings;
-                            settings.use_driver_scaling = !settings.use_driver_scaling;
-                        },
-                        cx,
-                    );
-                });
-            }),
-        );
-    div()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(8.))
-        .child(turn_on)
-        .child(div().text_color(rgb(SOFT)).child(text!(about)))
-        .when(vendor == GpuVendor::Amd, |part| {
-            part.child(div().child(text!(UNTRIED))).child(
-                link("report-amd", "Tell us how it went", INK)
-                    .press(true, |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        cx.open_url(AMD_REPORT)
-                    }),
-            )
-        })
 }
 
 fn licences(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {

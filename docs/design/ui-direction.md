@@ -48,8 +48,8 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 
 - **Title bar:** the app's menu on the left. Then what is happening now, such as `Watching for 2 games` or `Rust is running`. **Restore desktop** has a fixed place beside the window buttons and is only there when it does something.
 - **List of games:** the games, **Add game** and **Settings**. A right click on a game [offers to pause or remove it](game-menu.png), as its page does. A paused game says `Paused` and has a quieter name. Pausing is the same setting as the switch for automatic switching on the page.
-- **A game's page:** the picture and its sentence, shape, scaling, monitor and refresh rate, automatic switching, when its settings are on, programs. A game that has them only in front always gets the desktop back, so the switch for that is not there. At the bottom, whether everything is saved, and the actions.
-- **Dialogs** open below the title bar, so **Restore desktop** stays within reach: adding a game, a running test, removing a game, how to turn on scaling, licences. Escape closes them. During a test it ends the test.
+- **A game's page:** the picture and its sentence, shape, scaling with [a switch for the graphics driver's part](scaling-switch.png) where Stretched X can do it, monitor and refresh rate, automatic switching, when its settings are on, programs. A game that has them only in front always gets the desktop back, so the switch for that is not there. At the bottom, whether everything is saved, and the actions.
+- **Dialogs** open below the title bar, so **Restore desktop** stays within reach: adding a game, a running test, removing a game, how to turn on scaling by hand, licences. Escape closes them. During a test it ends the test.
 - **Settings:** starting with Windows, starting minimised, running without a window, diagnostics, logs, version and licences. [This is how it looks on Windows](settings-page.png), drawn on Linux with a pretend monitor.
 
 ## Shapes
