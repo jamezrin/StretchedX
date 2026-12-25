@@ -7,7 +7,8 @@ cover how a monitor setup is read, changed and compared, and CI runs them on Win
 touches a real display.
 On 2026-12-24 a Windows 11 PC with two monitors switched for a game twice and was put back both times
 when the game closed. That run did not follow the steps below, so every scenario is still marked
-**Not run**. See the
+**Not run**. It also used the build before the move to GPUI. The code that switches is the same, but
+the GPUI build has not switched a real display yet. See the
 [v0.1 verification boundary](v0.1-verification.md#windows-verification-boundary).
 
 Stretched X v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel

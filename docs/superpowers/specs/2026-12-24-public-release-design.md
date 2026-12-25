@@ -269,6 +269,17 @@ Stretched X asked for Stretch (3) and Windows reports Identity (1). It is still 
 
 **Done through the [GPUI plan](../plans/2026-12-24-gpui-app.md)** on `feat/gpui-app`, except pieces 2 and 3 of *Add game* below. The list is the original one; its browser tests became tests that use the real window on a pretend screen.
 
+**Tried on real desktops (2026-12-25)** with the release build, in a GNOME session and in KDE Plasma, both on Wayland:
+
+- Adding a Steam game, changing its shape and copying worked, and the clipboard held exactly the text shown. The window keeps to its smallest size, grows, is sharp at 200%, and closing it ends the app.
+- On GNOME a second start brought back the window that was open. The accessibility tree of a game's page, Settings and Add game was read there too: every control has a name, a role and an action.
+- Three faults were found and corrected: the keyboard focus filled plain controls with yellow, it could not be seen on the yellow button, and without Gamescope the window said so twice, once with a system error.
+- One test asked for a screen change before the one before it was over, and failed about once in twelve runs. The tests now wait, as the window's own buttons do.
+
+The Windows build has its icon, version, product name and manifest. Under Wine it starts, keeps running, and a second start hands over to the first and ends. Wine cannot show the window, because it lacks a part of Windows that GPUI needs (Direct Manipulation).
+
+**Not tried with this build:** anything on a real Windows PC. That includes memory with the window open, hidden and started hidden, switching for a game, the test countdown, restoring during a game, the icon next to the clock, snapping and the layout picker, a resolution change with the window open, and notifications. No Linux PC with a monitor attached and no real Gamescope launch were tried either.
+
 1. Agree the direction using the mockup, then design the states listed above.
 2. Replace the tokens and base controls, which fixes the switch and contrast defects.
 3. Build the game list, editor and test card.
