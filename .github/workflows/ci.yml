@@ -23,6 +23,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Install GPUI's system packages
+        run: >-
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends
+          libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
       - name: Install the Rust toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
@@ -41,7 +46,7 @@ jobs:
   windows-msvc:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -60,3 +65,13 @@ jobs:
 
       - name: Test
         run: cargo test --locked --all-targets --all-features
+
+      - name: Build the program
+        run: cargo build --locked --release
+
+      - name: Keep the program
+        uses: actions/upload-artifact@v7
+        with:
+          name: stretchedx-windows
+          path: target/release/stretchedx.exe
+          if-no-files-found: error

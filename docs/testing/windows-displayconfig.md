@@ -2,12 +2,9 @@
 
 ## Status and scope
 
-This checklist is required before calling the Windows backend hardware-validated. The owned native
-Rust source has been compile-checked and linted in a build-script-free harness against the Windows
-GNU Rust target and its platform-neutral topology conversion is covered by automated tests. The
-full Tauri Windows target remains unverified on this Linux host because the MinGW `windres`
-resource compiler is unavailable. `.github/workflows/ci.yml` checks the actual application on a
-Windows MSVC runner, but a configured or passing CI job does not constitute hardware validation.
+This checklist is required before calling the Windows backend hardware-validated. Automated tests
+cover how a monitor setup is read, changed and compared, and CI runs them on Windows, but neither
+touches a real display.
 On 2026-12-24 a Windows 11 PC with two monitors switched for a game twice and was put back both times
 when the game closed. That run did not follow the steps below, so every scenario is still marked
 **Not run**. See the
@@ -72,12 +69,11 @@ implementation shortcut.
 
 - Windows 10 or 11 with a WDDM display driver and an interactive console session (not Remote
   Desktop).
-- A debug or release build produced with the Windows MSVC toolchain. The GitHub Actions Windows job
-  runs fmt, Clippy, tests, and check natively on `windows-latest`.
+- A release build. CI keeps one with each run, as `stretchedx-windows`.
 - Two physical displays in Extend mode. Record each display's friendly name, resolution, refresh,
   rotation, scale, desktop coordinates, and which display is primary.
 - At least one enumerated non-current resolution and refresh rate on the target display.
-- A test game/executable with process-start apply and final-process-exit restore enabled.
+- A test game with **Switch when … starts** and **Put my desktop back when it closes** turned on.
 - Keep Windows Settings > System > Display open on a second device or have a recovery plan in case
   the local screens become unusable.
 
@@ -96,9 +92,8 @@ journal:
 1. Put two displays in Extend mode with different resolutions and non-zero horizontal positions.
 2. In Stretched X, choose the non-primary display and an enumerated game resolution, output
    resolution, and refresh rate.
-   Native is valid only when the game/source and output resolutions are identical; choose Stretch
-   or Fit for deliberately different sizes.
-3. Apply the profile.
+   For two different sizes, choose **Custom** under **Shape**, and Stretch or Fit.
+3. Select **Apply now**.
 4. Confirm the selected display reaches the requested source/output sizes and refresh.
 5. Confirm the unrelated display retains its resolution, refresh, rotation, and active state. Its
    desktop position may change: Windows allows no gaps between displays, so it moves a neighbour
@@ -122,9 +117,10 @@ position is exactly the baseline value.
 
 ### 3. Unsupported mode validation
 
-1. Submit a resolution/refresh pair not returned by `list_displays` (for example by editing a test
-   fixture or invoking the command boundary directly).
-2. Observe the returned error and both displays.
+1. Quit Stretched X and write a size that the monitor does not have into the game's profile in
+   `profiles.json`. Start Stretched X again.
+2. Confirm the game's page names the size that does not work, then select **Apply now**.
+3. Watch both displays, and look for the error in **Copy diagnostics**.
 
 Pass: Stretched X returns `unsupported_display_mode`, never calls the applying configuration, produces
 no visible mode switch, and leaves every baseline value unchanged.
@@ -141,7 +137,7 @@ restore succeeds, and reports a critical/recovery error if restoration fails.
 ### 5. App quit restoration
 
 1. Launch the game and wait for the profile to become active.
-2. Use the Stretched X tray Quit action while the game is still running.
+2. Select **Quit** in the tray menu while the game is still running.
 
 Pass: graceful quit restores the baseline before process exit. Relaunching Stretched X finds no stale
 active journal after a successful restore.

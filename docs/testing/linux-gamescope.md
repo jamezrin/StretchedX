@@ -2,7 +2,7 @@
 
 ## Scope
 
-Stretched X v0.1 uses Gamescope as a per-game Steam launch wrapper. It reads the connected monitors' names, resolutions, and refresh rates so it can offer sensible choices, but it does not change, snapshot, or restore the Linux desktop's physical monitor modes. The workflow is intentionally transparent: Stretched X generates text, the user pastes or removes it in Steam, and Stretched X never writes Steam's shared `localconfig.vdf`.
+Stretched X uses Gamescope as a per-game Steam launch wrapper. It reads the connected monitors' names, resolutions, and refresh rates so it can offer sensible choices, but it does not change, snapshot, or restore the Linux desktop's physical monitor modes. The workflow is intentionally transparent: Stretched X generates text, the user pastes or removes it in Steam, and Stretched X never writes Steam's shared `localconfig.vdf`.
 
 ## Prerequisites and probes
 
@@ -14,35 +14,21 @@ command -v gamescope
 gamescope --help
 ```
 
-The installed Gamescope help must advertise game size (`-w`, `-h`), output size (`-W`, `-H`), fullscreen (`-f`), and at least one scaler accepted by `-S`. Stretched X parses this help output at startup and reports only detected capabilities. Missing flags make the related option unavailable instead of silently dropping it.
+The installed Gamescope help must advertise game size (`-w`, `-h`), output size (`-W`, `-H`), fullscreen (`-f`), and at least one scaler accepted by `-S`. Stretched X reads this once when it starts, and only offers what is there. After installing or updating Gamescope, open Stretched X again.
 
-The development host used for the v0.1 release audit reported Gamescope 3.16.25. This is environment evidence, not a minimum supported version; capabilities are detected from help text rather than a hard-coded version range.
+Without a usable Gamescope, the window says whether it is missing or too old, and no game can be set up. Checked with Gamescope 3.16.25 and 3.17.4.
 
 ## Run Stretched X
 
-From the repository:
-
-```bash
-pnpm install --frozen-lockfile
-pnpm tauri dev
-```
-
-To exercise the compiled desktop executable without creating a distribution bundle:
-
-```bash
-pnpm tauri build --debug --no-bundle
-./src-tauri/target/debug/stretchedx
-```
-
-The exact target output path can vary with Cargo target configuration.
+From the repository, `cargo run`. See [Build and test](../../README.md#build-and-test) for the packages it needs.
 
 ## Add and configure a game
 
 1. Select **Add game**.
 2. Confirm your installed Steam games are listed and that typing narrows the list. Stretched X checks standard native and Flatpak roots, parses `libraryfolders.vdf`, then reads installed `appmanifest_*.acf` files.
 3. Pick a game, choose its shape and select **Add game**. Running programs are not offered on Linux, because games are only launched through Steam's launch options.
-4. On the game's page, check that **Monitor** shows the right one, then choose a shape or edit the game resolution, output resolution, refresh rate, and scaling mode. If Stretched X says **Monitor not detected**, set the output resolution and refresh rate to match your monitor. This happens when your user cannot open `/dev/dri/card*`, for example over SSH.
-5. Select **Generate launch options**. For a 1920×1440 game surface stretched to a 2560×1440 output at 144 Hz, the generated value is:
+4. On the game's page, check that **Monitor** shows the right one, then choose a shape, how it is scaled, and the refresh rate. **Custom** shows both sizes so that you can choose them yourself. If there is a **Screen** size in place of the monitor's name, your monitor could not be detected: choose its size there. This happens when your user cannot open `/dev/dri/card*`, for example over SSH.
+5. The launch options are at the bottom of the page and change together with every choice. For a 1920×1440 game stretched to a 2560×1440 monitor at 144 Hz they are:
 
 ```text
 gamescope -w 1920 -h 1440 -W 2560 -H 1440 -r 144 -S stretch -f -- %command%
@@ -50,14 +36,14 @@ gamescope -w 1920 -h 1440 -W 2560 -H 1440 -r 144 -S stretch -f -- %command%
 
 Refresh rates are rounded to whole numbers, because Gamescope's `-r` does not accept fractions.
 
-Stretched X always generates the complete command. If the installed Gamescope does not advertise a required flag or scaler, generation returns a typed error rather than producing a partial command.
+The text is always complete. If a saved choice needs something that this Gamescope cannot do, the page says so instead of showing a shorter text.
 
 ## Copy, apply, and open
 
 1. Select **Copy launch options**.
 2. In Steam, right-click the game and open **Properties → General → Launch Options**.
 3. Paste the complete generated string. Replace any value Stretched X generated before rather than nesting two Gamescope commands.
-4. Return to Stretched X and select **Open in Steam**. Stretched X sends `steam://rungameid/<appId>` through the constrained Rust command, or you can launch the game normally from Steam.
+4. Return to Stretched X and select **Open in Steam**. This opens `steam://rungameid/<number>`, which starts the game. You can also launch the game normally from Steam.
 
 The profile remains Stretched X's local per-game configuration record. The Steam launch-option field remains user-owned and visibly editable.
 
@@ -71,17 +57,16 @@ If a launch fails:
 2. Run the generated command in a terminal with a known executable substituted for `%command%` to inspect Gamescope's error output.
 3. Re-run `gamescope --help` and confirm every generated flag exists in that installation.
 4. Check whether the Steam runtime, Flatpak sandbox, GPU driver, or session type changes command availability.
-5. Regenerate after every profile edit; the UI invalidates stale generated text when an argument changes.
+5. Copy the text again after every change in Stretched X. Steam does not know about it otherwise.
 
-## Expected UI behavior
+## What the window should show
 
-- The status identifies a Gamescope launch-wrapper backend.
-- Gamescope profiles show no monitor selector and disable background Apply/Restore automation with an explanation.
-- **Displays** states that physical displays are not used and reports launch wrapping as supported when the probe succeeds.
-- **Generate**, **Copy**, and **Open in Steam** remain explicit steps.
-- The Games page displays the exact launch string and the exact Steam URI before opening it.
-- No Stretched X recovery journal is created for launch-only profiles.
+- No status in the title bar, no switches, no programs, and neither **Apply now** nor **Test for 15 seconds**.
+- The launch options, **Copy launch options**, and **Open in Steam** for games with a Steam number.
+- `Copied to the clipboard` at the bottom until the text changes.
+- In **Settings**, only diagnostics, logs, version and licences.
+- No `recovery.json` is ever written.
 
-## Release verification
+## What is tested
 
-The deterministic argument generator, capability gating, VDF parser, standard Steam roots, library traversal, and manifest parsing are covered by `src-tauri/tests/gamescope.rs`. The browser flow is repeated by the ignored QA harness documented in [the v0.1 verification record](v0.1-verification.md). That mocked browser test verifies generation, clipboard copy, and the constrained `launch_steam_game` invocation; it does not claim that a real Steam client launched a real game.
+`tests/gamescope.rs` covers the text and what is read from `gamescope --help`, `tests/steam.rs` finds games in pretend Steam folders, and `tests/linux_page.rs` uses the page itself, including copying and the link to Steam. No test starts Steam or a game.

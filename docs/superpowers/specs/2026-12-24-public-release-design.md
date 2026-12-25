@@ -1,6 +1,6 @@
 # Stretched X public release: gaps and plan
 
-**Status:** Direction approved on 2026-12-24. Phase 1 is implemented on `feat/public-release-phase-1`, waiting for CI. Automatic switching and restoring work on the one Windows PC tested. **Add game**, from phase 2, is also implemented there. The interface moves from Tauri to GPUI ([plan](../plans/2026-12-24-gpui-app.md)); that work has not started, and neither has the rest of phases 2 to 4.
+**Status:** Direction approved on 2026-12-24. Phase 1 is implemented on `feat/public-release-phase-1`. Automatic switching and restoring worked with that version on the one Windows PC tested. The interface has moved from Tauri to GPUI on `feat/gpui-app` ([plan](../plans/2026-12-24-gpui-app.md)), which covers phase 2. That version has not run on a Windows PC yet. Phases 3 and 4 have not started.
 **Audited:** `606716a` on 2026-12-24.
 **Name:** renamed from GameResX to Stretched X on 2026-12-24. Tests recorded here before that ran under the old name.
 
@@ -99,7 +99,7 @@ Stated on 2026-12-24. Everything else in this document is a proposal unless it s
 
 ## Interface redesign
 
-Interactive mockup of the window: [`docs/design/app-window-mockup.html`](../../design/app-window-mockup.html). It keeps the look of the first one, [`public-release-mockup.html`](../../design/public-release-mockup.html), and covers Add game, several programs per game, the test countdown, a failed restore, first start, Linux and the title bar. Settings, game pictures, a portrait monitor, a disconnected monitor and missing Gamescope are not drawn yet.
+Interactive mockup of the window: [`docs/design/app-window-mockup.html`](../../design/app-window-mockup.html). It keeps the look of the first one, [`public-release-mockup.html`](../../design/public-release-mockup.html), and covers Add game, several programs per game, the test countdown, a failed restore, first start, Linux and the title bar. Settings, a portrait monitor, a disconnected monitor and missing Gamescope are not drawn there, but are in the app. How the window looks and behaves now is described in [`ui-direction.md`](../../design/ui-direction.md).
 
 ### Idea
 
@@ -261,11 +261,13 @@ The Rust code outside `lib.rs`, `commands.rs` and `tray.rs` carries over, and th
 
 Stretched X asked for Stretch (3) and Windows reports Identity (1). It is still open whether the picture filled the screen. Windows also moved the second monitor to close the gap beside the smaller desktop, and restoring moved it back. What Windows accepts and refuses is recorded in `docs/testing/windows-displayconfig.md`.
 
-**Not yet verified:** CI on either platform, a crash, quit or reboot during a switch, a second Windows PC, and monitor detection on a Linux PC with a monitor attached.
+**CI (2026-12-24)** passed on Linux and failed on Windows in one test. The test expected the error code that Linux gives for a damaged Steam folder, and Windows gives another one for the same damage. The test is corrected on `feat/gpui-app`; it has not run in CI again.
+
+**Not yet verified:** CI on Windows with all tests passing, a crash, quit or reboot during a switch, a second Windows PC, and monitor detection on a Linux PC with a monitor attached.
 
 ### Phase 2: interface
 
-**Now done through the [GPUI plan](../plans/2026-12-24-gpui-app.md).** The list below is the original one.
+**Done through the [GPUI plan](../plans/2026-12-24-gpui-app.md)** on `feat/gpui-app`, except pieces 2 and 3 of *Add game* below. The list is the original one; its browser tests became tests that use the real window on a pretend screen.
 
 1. Agree the direction using the mockup, then design the states listed above.
 2. Replace the tokens and base controls, which fixes the switch and contrast defects.
@@ -277,7 +279,7 @@ Stretched X asked for Stretch (3) and Windows reports Identity (1). It is still 
 
 **Done when** a new user can add a game and test it without scrolling, reading documentation or seeing an internal term.
 
-**Add game** was agreed as three pieces. Only the first is approved and implemented:
+**Add game** was agreed as three pieces. Only the first is approved and implemented, now also in GPUI:
 
 1. Add any game by hand: one searchable list of running programs and Steam games, plus browsing for an `.exe`. It replaces the Discover page and keeps today's look.
 2. Pictures: what Steam already saved on the PC, and program icons for everything else.
