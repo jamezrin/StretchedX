@@ -671,6 +671,8 @@ impl Model {
                 Err(error) if error.code() == "unsupported_display_enumeration" => {
                     model.displays.clear();
                 }
+                // The page itself says so, in words.
+                Err(error) if error.code() == "gamescope_unavailable" => model.remember(error),
                 Err(error) => model.report(error, Origin::Action, cx),
             }
             if std::mem::take(&mut model.look_again) {

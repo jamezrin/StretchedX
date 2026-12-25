@@ -44,6 +44,8 @@ pub struct FakeBackend {
     pub gamescope: Option<GamescopeBackend>,
     /// What the app was told this is, or none to be a test.
     pub descriptor: Option<BackendDescriptor>,
+    /// Why this computer cannot be used at all.
+    pub unavailable: Option<AppError>,
     /// The monitors that are connected, or none to get a plain one.
     pub displays: Arc<Mutex<Option<Vec<Display>>>>,
     pub looks: Arc<AtomicUsize>,
@@ -92,6 +94,9 @@ impl DisplayBackend for FakeBackend {
     async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
         let connected = self.displays.lock().unwrap().clone();
         self.looks.fetch_add(1, Ordering::AcqRel);
+        if let Some(error) = &self.unavailable {
+            return Err(error.clone());
+        }
         if let Some(displays) = connected {
             if displays.is_empty() && self.gamescope.is_some() {
                 return Err(AppError::unsupported(

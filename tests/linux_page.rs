@@ -5,7 +5,7 @@ mod support;
 use gpui::TestAppContext;
 use stretchedx_lib::{
     app::{BackendDescriptor, BackendKind},
-    backend::gamescope::GamescopeBackend,
+    backend::gamescope::{GamescopeBackend, GamescopeCommand, GamescopeHelpOutput},
     domain::{BackendCapabilities, GameProfile, ScalingMode},
 };
 use support::{
@@ -242,8 +242,20 @@ async fn what_this_gamescope_cannot_do_is_said_instead_of_copied(cx: &mut TestAp
     assert!(usable(&mut view, "Copy launch options"));
 }
 
+struct NoGamescope;
+
+impl GamescopeCommand for NoGamescope {
+    fn help(&self) -> Result<GamescopeHelpOutput, String> {
+        Err("No such file or directory (os error 2)".into())
+    }
+}
+
 async fn without_launch_options(kind: BackendKind, cx: &mut TestAppContext) -> Screen {
+    let missing = kind == BackendKind::Unsupported;
     let backend = FakeBackend {
+        unavailable: GamescopeBackend::probe_with_command(NoGamescope)
+            .err()
+            .filter(|_| missing),
         capabilities: Some(BackendCapabilities::none()),
         descriptor: Some(BackendDescriptor {
             kind,
@@ -261,6 +273,8 @@ async fn missing_gamescope_says_what_to_install(cx: &mut TestAppContext) {
 
     assert_eq!(view.the("Heading"), "Gamescope isn’t installed");
     assert!(view.says_exactly("Stretched X uses it to change a game’s shape on Linux. Install it with your package manager, then open Stretched X again."));
+    // Once is enough, and in words.
+    assert!(!view.has("problem"));
     // There is nothing to set up without it.
     assert!(!view.says("%command%") && !view.has("shape-Native"));
     assert!(!usable(&mut view, "Add game"));
