@@ -189,6 +189,8 @@ pub struct BackendCapabilities {
     pub desktop_scale: bool,
     /// The other monitors can be off during a game.
     pub other_monitors_off: bool,
+    /// The desktop tells which program is in front, so a game's settings can follow that.
+    pub follows_front: bool,
 }
 
 impl BackendCapabilities {
@@ -208,6 +210,7 @@ impl BackendCapabilities {
             signal_follows_game: false,
             desktop_scale: false,
             other_monitors_off: false,
+            follows_front: false,
         }
     }
 
@@ -229,6 +232,7 @@ impl BackendCapabilities {
             signal_follows_game: false,
             desktop_scale: false,
             other_monitors_off: false,
+            follows_front: true,
         }
     }
 

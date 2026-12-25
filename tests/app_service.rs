@@ -1631,3 +1631,47 @@ async fn a_start_at_sign_in_ends_when_there_is_nothing_to_watch_or_put_back() {
     monitor.fail_restore();
     assert!(!unneeded(false, monitor, true).await);
 }
+
+#[tokio::test(start_paused = true)]
+async fn leaving_a_game_that_counts_in_front_brings_the_desktop_back_and_unlocks_its_settings() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    let mut game = profile(id, "game.exe");
+    game.automation_rules.only_in_front = true;
+    service.save_profile(game.clone()).await.unwrap();
+    let applied = format!("apply:{id}");
+
+    source.go_to("explorer.exe");
+    source.start("game.exe");
+    let_watcher_poll(6).await;
+    assert_eq!(backend.count(&applied), 0);
+
+    source.go_to("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&applied), 1);
+    assert_eq!(
+        service.save_profile(game.clone()).await.unwrap_err().code(),
+        "profile_in_use"
+    );
+
+    source.go_to("explorer.exe");
+    let_watcher_poll(4).await;
+    let status = service.get_status().await;
+    assert!(status.active_profile_ids.is_empty());
+    assert_eq!(status.recovery, RecoveryState::None);
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
+
+    // What is changed meanwhile counts when it comes back.
+    game.display_settings.refresh_rate_millihertz = Some(60_000);
+    service.save_profile(game).await.unwrap();
+    source.go_to("game.exe");
+    let_watcher_poll(4).await;
+    let applied = backend.applied.lock().unwrap().clone();
+    let rates: Vec<_> = applied
+        .iter()
+        .map(|now| now.refresh_rate_millihertz)
+        .collect();
+    assert_eq!(rates, [Some(240_000), Some(60_000)]);
+    service.shutdown().await.unwrap();
+}

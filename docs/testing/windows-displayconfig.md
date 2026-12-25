@@ -207,6 +207,19 @@ please report the result with the issue form for it.
 Pass: Stretched X rejects the request as an invalid shared-source topology and does not break the clone
 group or change either display. v0.1 does not synthesize a new source or restructure clone groups.
 
+### 9. Settings only while the game is in front
+
+1. On the game's page choose **While it’s in front**, start the game and note its settings are on.
+2. Go to another window with Alt+Tab, wait two seconds, and go back. Do this five times.
+3. Pass quickly through another window, and open the Start menu and a second monitor's window.
+4. Close the game while it is behind another window, and once while it is in front.
+5. Repeat with the game in exclusive full screen, borderless and in a window, and once with full-screen
+   scaling in the graphics driver turned on.
+
+Pass: the desktop is back exactly each time the game is not in front, and the game's settings are on
+each time it is. The screen never switches back and forth by itself, the game does not crash or stay
+minimised, and `recovery.json` is there only while the game's settings are on.
+
 ## Result record
 
 Record the exact build SHA, Windows build, GPU/driver, monitor connection types, and outcome. Do not
@@ -221,3 +234,4 @@ mark hardware validation complete from CI or conversion-test results alone.
 | App quit restoration | Not run |  |
 | Reboot recovery | Not run |  |
 | Clone-topology safety | Not run |  |
+| Settings only while the game is in front | Not run |  |

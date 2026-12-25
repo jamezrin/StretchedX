@@ -56,6 +56,8 @@ impl<C: DisplayConfig> GnomeBackend<C> {
             signal_follows_game: true,
             desktop_scale: true,
             other_monitors_off: true,
+            // On Wayland, GNOME does not tell other programs which window is in front.
+            follows_front: false,
             ..BackendCapabilities::none()
         }
     }

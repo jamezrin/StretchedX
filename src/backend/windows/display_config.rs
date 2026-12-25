@@ -92,6 +92,7 @@ impl WindowsDisplayBackend {
             signal_follows_game: false,
             desktop_scale: false,
             other_monitors_off: false,
+            follows_front: true,
         }
     }
 }

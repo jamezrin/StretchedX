@@ -52,6 +52,7 @@ fn gnome() -> FakeBackend {
             signal_follows_game: true,
             desktop_scale: true,
             other_monitors_off: true,
+            follows_front: false,
             ..BackendCapabilities::all()
         }),
         descriptor: descriptor(BackendKind::Gnome),
@@ -81,6 +82,8 @@ async fn a_game_only_gets_choices_that_gnome_has(cx: &mut TestAppContext) {
     assert!(view.says("Your monitor does the stretching."));
     assert!(!view.says("graphics driver"));
     assert!(view.has("test") && view.has("switch-on-start"));
+    // Nothing there tells which game is in front.
+    assert!(!view.says("While it’s in front"));
 
     view.press("rate");
     let rates = view.all("ListBoxOption");
