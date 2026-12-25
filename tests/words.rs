@@ -28,6 +28,7 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
         refresh_rate_millihertz: Some(144_000),
         scaling_mode,
         fullscreen: true,
+        use_driver_scaling: false,
     }
 }
 
@@ -126,6 +127,7 @@ fn display(id: &str) -> Display {
         current_mode: mode("1920x1080", 144_000),
         available_modes: vec![mode("1440x1080", 144_000), mode("1920x1080", 144_000)],
         primary: true,
+        scaling_driver: None,
     }
 }
 

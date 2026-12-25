@@ -119,15 +119,20 @@ impl DisplayBackend for FakeBackend {
             current_mode: DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?,
             available_modes: vec![DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?],
             primary: true,
+            scaling_driver: None,
         }])
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         self.calls.lock().unwrap().push("snapshot".into());
         Ok(snapshot("Desktop before Stretched X"))
     }
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         self.calls
             .lock()
             .unwrap()
@@ -238,6 +243,7 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
         captured_at: Utc::now(),
         payload: json!({ "mode": "desktop" }),
         summary: summary.into(),
+        driver_scaling: Vec::new(),
     }
 }
 
@@ -261,6 +267,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             refresh_rate_millihertz: Some(240_000),
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
+            use_driver_scaling: false,
         },
         automation_rules: AutomationRules {
             apply_on_process_start: true,
@@ -287,6 +294,7 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         current_mode: modes[0],
         available_modes: modes,
         primary: id == "display-1",
+        scaling_driver: None,
     }
 }
 

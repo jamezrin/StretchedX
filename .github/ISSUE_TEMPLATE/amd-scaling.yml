@@ -1,0 +1,56 @@
+name: Full-screen scaling on an AMD card
+description: Tell us whether Stretched X can turn on full-screen scaling in your AMD driver.
+title: "AMD scaling: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nobody on the project has an AMD card, so this part was written from AMD's documentation. Reports that it works help as much as reports that it does not.
+
+        To try it: choose a 4:3 shape and **Stretch** for a game, select **Turn it on**, and then **Test for 15 seconds**.
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card
+      placeholder: Radeon RX 7800 XT
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Driver version
+      description: AMD Software shows it under Settings, System.
+    validations:
+      required: true
+  - type: dropdown
+    id: during
+    attributes:
+      label: What did you see during the test?
+      options:
+        - The picture filled the screen
+        - Black bars at the sides
+        - Stretched X said that it couldn't turn on scaling
+        - The option was not there
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: after
+    attributes:
+      label: Were GPU Scaling and Scaling Mode in AMD Software back to what they were afterwards?
+      options:
+        - "Yes"
+        - "No"
+        - I did not check
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Settings, then Copy diagnostics. It has the names of your monitors, but not those of your games.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else

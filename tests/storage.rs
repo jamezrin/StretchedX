@@ -34,6 +34,7 @@ fn profile() -> GameProfile {
             refresh_rate_millihertz: Some(240_000),
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
+            use_driver_scaling: false,
         },
         automation_rules: AutomationRules {
             apply_on_process_start: true,
@@ -50,6 +51,7 @@ fn snapshot() -> DisplaySnapshot {
         captured_at: Utc::now(),
         payload: json!({ "mode": "native" }),
         summary: "Test snapshot".into(),
+        driver_scaling: Vec::new(),
     }
 }
 

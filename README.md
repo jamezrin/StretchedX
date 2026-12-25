@@ -14,7 +14,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | Current Linux, on Wayland or X11 | Release target | Finds your Steam games and prepares Gamescope launch options. |
 | macOS | Not supported | |
 
-Not part of it: vendor scaling APIs, switching the desktop on Linux, HDR, VRR, custom modes, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the desktop on Linux, HDR, VRR, custom modes, and editing Steam's `localconfig.vdf`.
 
 There is no release yet. For now you have to build it yourself.
 
@@ -54,7 +54,12 @@ The tests open the real window on a pretend screen, press its buttons and read i
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
-**Stretch needs one setting outside Stretched X.** Turn on full-screen scaling in your graphics driver first; **Show me how** on the game's page has the steps for NVIDIA and AMD. Windows treats scaling as a wish, so Stretched X cannot promise that the picture fills the screen.
+**Stretch needs full-screen scaling in your graphics driver.** Windows treats scaling as a wish, and the driver's own setting wins. On a game's page you can:
+
+- select **Turn it on**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver refuses, the game is still switched for.
+- turn it on yourself, with the steps shown there. This is the only way on cards other than NVIDIA's and AMD's.
+
+**AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
 ## Linux: launch options for Steam
 
@@ -93,6 +98,7 @@ src/main.rs        start-up, in order
 src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
   backend/         Windows DisplayConfig; Gamescope launch options
+    scaling.rs     the seam for graphics drivers, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
   storage/         profiles, settings and the recovery file
 src/rules/         shapes, choices and new games, as plain functions
@@ -107,6 +113,7 @@ Each backend reports what it can do, and the window only offers that.
 ## Known limitations
 
 - On Windows, switching and restoring work on one tested PC. The [hardware checklist](docs/testing/windows-displayconfig.md) has not been run yet.
+- Scaling in the driver was tried on one NVIDIA card and on no AMD card. Two AMD monitors with the same name cannot be told apart, so they are left alone.
 - Steam does not say which program a game runs as. On Windows, start the game or choose its `.exe` once.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
