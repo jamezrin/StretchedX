@@ -63,7 +63,9 @@ function Test-Update($program) {
         (Get-Content "$work\requests.txt" | Where-Object { $_ -eq '/latest.json' }).Count -ge 2
     } | Out-Null
     Check 'the old one has ended' (-not (Get-Process -Id $before -ErrorAction SilentlyContinue))
-    Check 'nothing is left next to it' (-not (Get-ChildItem (Split-Path $program) -Filter 'stretchedx.exe.*'))
+    # Not with -Filter, for which Windows also counts the program itself.
+    $left = (Get-ChildItem (Split-Path $program)).Name -like 'stretchedx.exe.*'
+    Check "nothing is left next to it: $left" (-not $left)
     Stop-Process -Id $after.Id
     Wait-Process -Id $after.Id -ErrorAction SilentlyContinue
 }
