@@ -80,8 +80,14 @@ fn sizes(game: &GameProfile) -> [Resolution; 2] {
     [settings.game_resolution, settings.output_resolution]
 }
 
-/// The choices that are pressed, of a page with 4:3 and Stretch for example.
+/// The choices about the picture that are pressed, such as 4:3 and Stretch.
 fn chosen(view: &mut View) -> Vec<String> {
+    let mut chosen = pressed(view);
+    chosen.retain(|choice| !choice.starts_with("While "));
+    chosen
+}
+
+fn pressed(view: &mut View) -> Vec<String> {
     let nodes = view.nodes().into_iter();
     nodes
         .filter(|node| node.role == "Button" && node.on)
@@ -308,6 +314,34 @@ async fn the_switches_are_saved(cx: &mut TestAppContext) {
 
     let rules = saved(&screen, cx).await.automation_rules;
     assert!(!rules.apply_on_process_start && !rules.restore_on_final_process_exit);
+}
+
+#[gpui::test]
+async fn a_game_can_have_its_settings_only_while_it_is_in_front(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let before = screen.on_disk();
+    let mut view = screen.window(cx);
+    assert_eq!(pressed(&mut view), ["4:3", "Stretch", "While it runs"]);
+    let places = |view: &mut View| ["switch-on-start", "add-program"].map(|id| view.place(id));
+    let place = places(&mut view);
+
+    view.press("when-While it’s in front");
+
+    assert_eq!(
+        pressed(&mut view),
+        ["4:3", "Stretch", "While it’s in front"]
+    );
+    // The desktop always comes back then, so there is nothing to choose about that.
+    assert_eq!(view.all("Switch"), ["Switch when Rust is in front"]);
+    assert_eq!(
+        places(&mut view).map(|at| at.unwrap().origin),
+        place.map(|at| at.unwrap().origin)
+    );
+    assert!(saved(&screen, cx).await.automation_rules.only_in_front);
+
+    let mut view = screen.window(cx);
+    view.press("when-While it runs");
+    assert_eq!(saved(&screen, cx).await, before[0]);
 }
 
 #[gpui::test]

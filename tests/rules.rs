@@ -211,6 +211,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
         automation_rules: AutomationRules {
             apply_on_process_start: true,
             restore_on_final_process_exit: true,
+            only_in_front: false,
         },
         enabled: true,
     }

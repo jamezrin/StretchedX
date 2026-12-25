@@ -30,7 +30,7 @@ use stretchedx_lib::{
         ScalingMode,
     },
     error::AppError,
-    process::{ProcessInfo, ProcessSnapshot, ProcessSource},
+    process::{InFront, ProcessInfo, ProcessSnapshot, ProcessSource},
     storage::{AppConfigV1, ProfileStore},
     ui::model::{Command, CommandSink, Model, System},
 };
@@ -238,6 +238,8 @@ pub fn gamescope(displays: Vec<Display>) -> FakeBackend {
 #[derive(Default)]
 pub struct BusySource {
     pub running: Mutex<BTreeSet<&'static str>>,
+    /// The program in front, or none where that is not told.
+    pub in_front: Mutex<Option<&'static str>>,
     pub polls: AtomicUsize,
     pub failing: AtomicBool,
 }
@@ -245,6 +247,11 @@ pub struct BusySource {
 impl BusySource {
     pub fn start(&self, executable: &'static str) {
         self.running.lock().unwrap().insert(executable);
+    }
+
+    /// Goes to this program's window. One that does not run stands for the rest of the desktop.
+    pub fn go_to(&self, executable: &'static str) {
+        *self.in_front.lock().unwrap() = Some(executable);
     }
 
     pub fn stop(&self, executable: &'static str) {
@@ -267,7 +274,17 @@ impl ProcessSource for BusySource {
         for (index, executable) in self.running.lock().unwrap().iter().enumerate() {
             processes.push(ProcessInfo::new(index as u32 + 1, *executable));
         }
-        Ok(ProcessSnapshot::new(processes))
+        let in_front = match *self.in_front.lock().unwrap() {
+            None => InFront::NotTold,
+            Some(name) => {
+                let mut processes = processes.iter();
+                let front = processes.find(|process| process.executable == name);
+                front.map_or(InFront::Process(9_999), |process| {
+                    InFront::Process(process.pid)
+                })
+            }
+        };
+        Ok(ProcessSnapshot::new(processes).with_in_front(in_front))
     }
 }
 
@@ -309,6 +326,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
         automation_rules: AutomationRules {
             apply_on_process_start: true,
             restore_on_final_process_exit: true,
+            only_in_front: false,
         },
         enabled: true,
     }

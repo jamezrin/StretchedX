@@ -81,6 +81,8 @@ fn list_processes() -> Result<ProcessSnapshot, AppError> {
         )
     };
 
+    // Asked first, so that a program that starts in between is not in front without being listed.
+    let in_front = in_front();
     // SAFETY: the call takes no pointers, and `Owned` closes the handle it returns.
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(|handle| Owned::new(handle)) }
@@ -109,7 +111,21 @@ fn list_processes() -> Result<ProcessSnapshot, AppError> {
     // A list that was cut short would look like a game that has just closed.
     match read {
         Err(error) if error.code() != ERROR_NO_MORE_FILES.to_hresult() => Err(failed(error)),
-        _ => Ok(ProcessSnapshot::new(processes)),
+        _ => Ok(ProcessSnapshot::new(processes).with_in_front(in_front)),
+    }
+}
+
+/// Whose window is in front. Like the list, this opens no process.
+#[cfg(windows)]
+fn in_front() -> super::InFront {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    let mut pid = 0;
+    // SAFETY: `pid` outlives the call, which accepts a window that is gone or none at all.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&raw mut pid)) };
+    match pid {
+        0 => super::InFront::Unclear,
+        pid => super::InFront::Process(pid),
     }
 }
 

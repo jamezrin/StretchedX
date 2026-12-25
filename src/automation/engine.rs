@@ -7,7 +7,7 @@ use crate::{
     backend::DisplayBackend,
     domain::{ActiveProfileLayer, ActiveProfileStatus, DisplaySnapshot, GameProfile},
     error::AppError,
-    process::{ExecutableCaseSensitivity, ProcessSnapshot},
+    process::{ExecutableCaseSensitivity, InFront, ProcessSnapshot},
     storage::RecoveryJournal,
 };
 
@@ -62,6 +62,8 @@ pub struct AutomationEngine<B> {
     previous_matches: BTreeMap<Uuid, BTreeSet<u32>>,
     /// Profiles whose programs were just changed, so what runs now did not start now.
     changed_programs: BTreeSet<Uuid>,
+    /// Running games that stay as they are even when they come to the front.
+    left_alone: BTreeSet<Uuid>,
     paused: bool,
     clock: Box<dyn AutomationClock>,
 }
@@ -101,6 +103,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             layers: Vec::new(),
             previous_matches: BTreeMap::new(),
             changed_programs: BTreeSet::new(),
+            left_alone: BTreeSet::new(),
             paused: false,
             clock: Box::new(clock),
         }
@@ -113,8 +116,9 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     /// Replaces the configured profiles while keeping active layers.
     ///
     /// Edits save themselves, so an edit must never switch a game that is already running. It counts
-    /// from the game's next start. Only a profile that is new here is switched for at once. Callers
-    /// must not change a profile that has an active layer.
+    /// from the game's next start, or from when it next comes to the front if its settings follow
+    /// that. Only a profile that is new here is switched for at once. Callers must not change a
+    /// profile that has an active layer.
     pub fn update_profiles(&mut self, profiles: Vec<GameProfile>) {
         let programs = |profiles: &[GameProfile], id: Uuid| {
             profiles
@@ -129,6 +133,11 @@ impl<B: DisplayBackend> AutomationEngine<B> {
                 self.changed_programs.insert(*id);
             }
             unchanged
+        });
+        // Whatever kept it from being switched for may be what was changed.
+        self.left_alone.retain(|id| {
+            let saved = profiles.iter().find(|profile| profile.id == *id);
+            saved.is_some() && saved == self.profiles.iter().find(|profile| profile.id == *id)
         });
         self.profiles = profiles;
     }
@@ -145,11 +154,19 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     /// Leaves the games in `running` alone until they start again.
     pub fn leave_running(&mut self, running: &ProcessSnapshot) {
         self.previous_matches = self.profile_matches(running);
+        self.left_alone = running_profiles(&self.previous_matches);
         self.changed_programs.clear();
     }
 
     /// Drops every process no profile refers to, so unrelated churn never reaches the debouncer.
-    pub fn watched_processes(&self, snapshot: ProcessSnapshot) -> ProcessSnapshot {
+    /// The same goes for which program is in front, unless a game's settings follow that.
+    pub fn watched_processes(&self, mut snapshot: ProcessSnapshot) -> ProcessSnapshot {
+        let follows = |profile: &GameProfile| {
+            profile.enabled && !profile.paused() && profile.automation_rules.only_in_front
+        };
+        if !self.profiles.iter().any(follows) {
+            snapshot.in_front = InFront::NotTold;
+        }
         snapshot.watching(
             self.profiles
                 .iter()
@@ -170,10 +187,12 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
         let matches = self.profile_matches(&snapshot);
         let changed_programs = std::mem::take(&mut self.changed_programs);
+        let running = running_profiles(&matches);
+        self.left_alone.retain(|id| running.contains(id));
         self.update_active_processes(&matches);
 
         let mut events = Vec::new();
-        while self.top_layer_is_ready_to_restore() {
+        while self.top_layer_is_ready_to_restore(snapshot.in_front) {
             let event = self.restore_top_layer().await;
             let is_critical = matches!(event, AutomationEvent::Critical { .. });
             events.push(event);
@@ -188,16 +207,17 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             .iter()
             .filter(|profile| profile.enabled && profile.automation_rules.apply_on_process_start)
             .filter(|profile| !self.is_active(profile.id))
-            .filter(|profile| !changed_programs.contains(&profile.id))
+            .filter(|profile| running.contains(&profile.id))
             .filter(|profile| {
-                matches
+                if follows_front(profile, snapshot.in_front) {
+                    let in_front = is_in_front(&matches[&profile.id], snapshot.in_front);
+                    return in_front == Some(true) && !self.left_alone.contains(&profile.id);
+                }
+                let started = self
+                    .previous_matches
                     .get(&profile.id)
-                    .is_some_and(|pids| !pids.is_empty())
-            })
-            .filter(|profile| {
-                self.previous_matches
-                    .get(&profile.id)
-                    .is_none_or(BTreeSet::is_empty)
+                    .is_none_or(BTreeSet::is_empty);
+                started && !changed_programs.contains(&profile.id)
             })
             .map(|profile| profile.id)
             .collect();
@@ -216,6 +236,10 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             let process_ids = matches.get(&profile_id).cloned().unwrap_or_default();
             if let Some(event) = self.activate(profile, process_ids).await {
                 let is_critical = matches!(event, AutomationEvent::Critical { .. });
+                if matches!(event, AutomationEvent::ApplyFailed { .. }) {
+                    // Once is enough to say so, however often it comes to the front.
+                    self.left_alone.insert(profile_id);
+                }
                 events.push(event);
                 if is_critical {
                     return events;
@@ -366,18 +390,19 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         undoing_all(self.layers.iter().map(|layer| &layer.prior_snapshot))
     }
 
-    fn top_layer_is_ready_to_restore(&self) -> bool {
+    fn top_layer_is_ready_to_restore(&self, in_front: InFront) -> bool {
         let Some(layer) = self.layers.last() else {
             return false;
         };
-        if !layer.matching_process_ids.is_empty() {
+        let pids = &layer.matching_process_ids;
+        let mut profiles = self.profiles.iter();
+        let Some(profile) = profiles.find(|profile| profile.id == layer.profile_id) else {
             return false;
+        };
+        if follows_front(profile, in_front) {
+            return pids.is_empty() || is_in_front(pids, in_front) == Some(false);
         }
-
-        self.profiles
-            .iter()
-            .find(|profile| profile.id == layer.profile_id)
-            .is_some_and(|profile| profile.automation_rules.restore_on_final_process_exit)
+        pids.is_empty() && profile.automation_rules.restore_on_final_process_exit
     }
 
     async fn restore_top_layer(&mut self) -> AutomationEvent {
@@ -421,6 +446,25 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         }
 
         AutomationEvent::Restored { profile_id }
+    }
+}
+
+fn running_profiles(matches: &BTreeMap<Uuid, BTreeSet<u32>>) -> BTreeSet<Uuid> {
+    let running = matches.iter().filter(|(_, pids)| !pids.is_empty());
+    running.map(|(id, _)| *id).collect()
+}
+
+/// Whether being in front decides about this game. Where that is not told, running does.
+fn follows_front(profile: &GameProfile, in_front: InFront) -> bool {
+    profile.automation_rules.only_in_front && in_front != InFront::NotTold
+}
+
+/// Whether one of these processes is in front, or `None` while that is unclear.
+fn is_in_front(pids: &BTreeSet<u32>, in_front: InFront) -> Option<bool> {
+    match in_front {
+        InFront::Process(pid) => Some(pids.contains(&pid)),
+        InFront::Other => Some(false),
+        InFront::Unclear | InFront::NotTold => None,
     }
 }
 
