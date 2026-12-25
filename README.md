@@ -70,7 +70,7 @@ The screen changes when any of those programs starts and changes back when the l
 
 **Stretch needs full-screen scaling in your graphics driver.** Windows treats scaling as a wish, and the driver's own setting wins. On a game's page you can:
 
-- switch on **Turn on full-screen scaling**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver refuses, the game is still switched for.
+- switch on **Turn on full-screen scaling**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver is on full-screen already, nothing is changed there. If the driver refuses, the game is still switched for.
 - select **Change manually** and turn it on yourself, with the steps shown there. This is the only way on cards other than NVIDIA's and AMD's, where the link is called **Show me how**.
 
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.

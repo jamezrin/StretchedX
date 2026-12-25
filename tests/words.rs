@@ -135,6 +135,7 @@ fn display(id: &str) -> Display {
         available_modes: vec![mode("1440x1080", 144_000), mode("1920x1080", 144_000)],
         primary: true,
         scaling_driver: None,
+        scaling_on: false,
         vibrance_driver: None,
     }
 }

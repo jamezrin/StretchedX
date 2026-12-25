@@ -82,7 +82,8 @@ async fn the_real_drivers_stretch_and_are_put_back() {
             Err(error) if error.code() == "portrait_monitor" => continue,
             applied => applied.unwrap(),
         }
-        assert!(!before.driver_scaling.is_empty());
+        // A driver that fills the screen already is not touched.
+        assert_eq!(before.driver_scaling.is_empty(), display.scaling_on);
         assert_eq!(after.driver_scaling, before.driver_scaling);
         assert_eq!(after.payload, before.payload);
         tried += 1;

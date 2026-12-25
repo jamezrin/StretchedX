@@ -151,6 +151,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         available_modes: modes.to_vec(),
         primary: false,
         scaling_driver: None,
+        scaling_on: false,
         vibrance_driver: None,
     }
 }

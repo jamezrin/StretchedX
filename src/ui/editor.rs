@@ -72,6 +72,8 @@ struct Page {
     vibrance_choice: VibranceChoice,
     /// Whether anything can be changed now.
     usable: bool,
+    /// Whether some game's settings are on, so that what the driver says may not be the player's own.
+    switched: bool,
 }
 
 impl Page {
@@ -100,6 +102,7 @@ impl Shell {
             displays: model.displays().to_vec(),
             screen,
             usable: !model.locked(game.id),
+            switched: !status.active_profile_ids.is_empty(),
         }
     }
 
@@ -317,7 +320,10 @@ impl Shell {
             .child(self.scaling(page, window, cx))
             .when(!page.launch_only, |fields| {
                 let display = target_display(&page.game, &page.displays, false);
-                let driver = display.and_then(|display| display.scaling_driver);
+                let driver = display.and_then(|display| {
+                    let on = display.scaling_on && !page.switched;
+                    display.scaling_driver.map(|vendor| (vendor, on))
+                });
                 if page.can.signal_follows_game {
                     return fields.child(monitor_stretches(settings.stretches()));
                 }
@@ -974,19 +980,19 @@ fn desktop_option(
         )
 }
 
-/// What stretching needs, and a switch for it where Stretched X can turn it on. Keeps its place while
-/// it is hidden, so that nothing below it moves.
+/// What stretching needs, and a switch for it where Stretched X can turn it on. `driver` also says
+/// whether it is on already. Keeps its place while it is hidden, so that nothing below it moves.
 fn stretch_note(
     shown: bool,
-    driver: Option<GpuVendor>,
+    driver: Option<(GpuVendor, bool)>,
     page: &Page,
     cx: &Context<Shell>,
 ) -> impl IntoElement + use<> {
     const NEEDED: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
     const HOW: &str = "Show me how";
     let note = note_below().debug_selector(|| "stretch-help".into());
-    if let Some(vendor) = driver {
-        return note.child(driver_scaling(shown, vendor, page, cx));
+    if let Some((vendor, already_on)) = driver {
+        return note.child(driver_scaling(shown, vendor, already_on, page, cx));
     }
     if shown {
         note.child(text!(NEEDED)).child(stretch_help(HOW, cx))
@@ -1007,6 +1013,7 @@ fn stretch_help(label: &'static str, cx: &Context<Shell>) -> impl IntoElement + 
 fn driver_scaling(
     shown: bool,
     vendor: GpuVendor,
+    already_on: bool,
     page: &Page,
     cx: &Context<Shell>,
 ) -> impl IntoElement + use<> {
@@ -1014,10 +1021,14 @@ fn driver_scaling(
     const UNTRIED: &str = "This is experimental on AMD: we have no AMD card to try it on. If you have one, please say whether it works.";
     const MANUALLY: &str = "Change manually";
     const REPORT: &str = "Tell us how it went";
-    let needed = format!(
-        "Stretch needs this in your {} driver. Your own setting comes back with your desktop.",
-        vendor_name(vendor)
-    );
+    let vendor_name = vendor_name(vendor);
+    let needed = if already_on {
+        format!("This is already on in your {vendor_name} driver, so nothing has to change there.")
+    } else {
+        format!(
+            "Stretch needs this in your {vendor_name} driver. Your own setting comes back with your desktop."
+        )
+    };
     let untried = vendor == GpuVendor::Amd;
     let first = div()
         .flex()

@@ -58,6 +58,9 @@ report. Nobody has written down yet what the monitor showed.
 | Full-screen in the driver, then Windows' Stretch | 1 Identity | 2 GPU, full-screen |
 
 - The driver's setting outlives Windows' request, so Stretched X has to change it there.
+- Changing the driver from 1 to 2 made a monitor go dark for a second, on the maintainer's computer.
+  With the driver left on 1, Windows' Stretch alone gave the same picture without that. So Stretched X
+  leaves the driver alone when it reports 1 or 2.
 - Stretched X switches Windows first, because only then do both report a stretch.
 - With flags 0, `NvAPI_DISP_SetDisplayConfig` said "OK" and did not always change the setting. With
   `NV_DISPLAYCONFIG_SAVE_TO_PERSISTENCE` it did. Stretched X uses that and reads the setting again.
@@ -196,7 +199,11 @@ next start tries again. Keeping the screen renames the journal, so that it ends 
 4. Repeat with the game itself, and once while force-terminating Stretched X during the game and
    starting it again.
 
-Pass: the picture fills the screen, and the driver's setting is back each time. With an AMD card,
+5. Set the driver to full-screen, once performed on the GPU and once on the display, and repeat the
+   test with the switch on.
+
+Pass: the picture fills the screen, and the driver's setting is back each time. In step 5 the page
+says that it is already on, and the monitor does not go dark for longer than with the switch off. With an AMD card,
 please report the result with the issue form for it.
 
 ### 8. Clone-topology safety

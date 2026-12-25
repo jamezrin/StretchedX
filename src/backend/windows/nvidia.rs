@@ -36,6 +36,8 @@ const BUSY_ATTEMPTS: u32 = 10;
 const BUSY_WAIT: Duration = Duration::from_millis(100);
 
 const SAVE_TO_PERSISTENCE: u32 = 2;
+/// "Full-screen", performed on the display. The picture is stretched just the same.
+const BALANCED_FULL_SCREEN: i32 = 1;
 /// "Full-screen", performed on the GPU.
 const GPU_FULL_SCREEN: i32 = 2;
 const NOT_NVIDIA: u32 = 1;
@@ -385,6 +387,10 @@ impl ScalingDriver for NvidiaDriver {
             .collect())
     }
 
+    fn fills_screen(&self, setting: &Value) -> bool {
+        is_full_screen(setting)
+    }
+
     fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
         self.set(display_id, GPU_FULL_SCREEN)
     }
@@ -394,6 +400,12 @@ impl ScalingDriver for NvidiaDriver {
             .map_err(|error| failure(&format!("the saved setting is damaged: {error}"), None))?;
         self.set(display_id, scaling)
     }
+}
+
+fn is_full_screen(setting: &Value) -> bool {
+    [BALANCED_FULL_SCREEN, GPU_FULL_SCREEN]
+        .iter()
+        .any(|full_screen| *setting == *full_screen)
 }
 
 impl VibranceDriver for NvidiaDriver {
@@ -495,6 +507,15 @@ fn driver_error(error_code: &'static str, what: &str, status: Option<Status>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_screen_counts_on_the_display_and_on_the_gpu() {
+        assert!(is_full_screen(&Value::from(1)) && is_full_screen(&Value::from(2)));
+        // The driver's default, no scaling, aspect ratio, and a damaged setting.
+        for other in [Value::from(0), Value::from(3), Value::from(5), Value::Null] {
+            assert!(!is_full_screen(&other), "{other}");
+        }
+    }
 
     #[test]
     fn vibrance_percentages_map_cleanly_to_modern_and_legacy_dvc_ranges() {
