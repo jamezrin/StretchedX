@@ -62,13 +62,17 @@ pub struct ProcessSnapshot {
     pub processes: Vec<ProcessInfo>,
     #[serde(default)]
     pub in_front: InFront,
+    /// The monitors that show the window in front, by [`crate::domain::Display::id`]. More than one
+    /// if they show the same picture, and none where that is not known.
+    #[serde(default)]
+    pub front_displays: BTreeSet<String>,
 }
 
 impl ProcessSnapshot {
     pub fn new(processes: Vec<ProcessInfo>) -> Self {
         Self {
             processes,
-            in_front: InFront::NotTold,
+            ..Self::default()
         }
         .normalized()
     }
@@ -76,6 +80,17 @@ impl ProcessSnapshot {
     pub fn with_in_front(mut self, in_front: InFront) -> Self {
         self.in_front = in_front;
         self
+    }
+
+    pub fn with_front_displays(mut self, displays: BTreeSet<String>) -> Self {
+        self.front_displays = displays;
+        self
+    }
+
+    /// Whether the window in front is on another monitor than this one. Not if that is unknown.
+    pub fn front_is_away_from(&self, display_id: &str) -> bool {
+        let mut shown_on = self.front_displays.iter();
+        !self.front_displays.is_empty() && !shown_on.any(|id| id.eq_ignore_ascii_case(display_id))
     }
 
     pub fn empty() -> Self {
@@ -106,6 +121,9 @@ impl ProcessSnapshot {
             InFront::Process(pid) if !watched.contains(&pid) => InFront::Other,
             in_front => in_front,
         };
+        if watched.is_empty() || matches!(self.in_front, InFront::NotTold | InFront::Unclear) {
+            self.front_displays.clear();
+        }
         self
     }
 

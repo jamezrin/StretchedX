@@ -18,6 +18,7 @@ struct Seen {
     running: BTreeSet<String>,
     /// The name of the program in front, if it is one of those.
     front: Option<String>,
+    front_displays: BTreeSet<String>,
     unclear: bool,
 }
 
@@ -35,6 +36,7 @@ impl Seen {
         };
         Self {
             running: snapshot.running_executables(case_sensitivity),
+            front_displays: snapshot.front_displays.clone(),
             unclear: snapshot.in_front == InFront::Unclear,
             front,
         }
@@ -44,8 +46,8 @@ impl Seen {
 /// Wall-clock-free debouncer over already narrowed process snapshots.
 ///
 /// Callers must first drop unwatched processes with [`ProcessSnapshot::watching`]. Transitions are
-/// keyed by which executables run and which one is in front, not by process ID, so a game that keeps
-/// spawning helpers with its own name still settles.
+/// keyed by which executables run, which one is in front and on which monitor, not by process ID, so a
+/// game that keeps spawning helpers with its own name still settles.
 #[derive(Default)]
 pub struct ProcessWatcher {
     emitted: Option<Seen>,

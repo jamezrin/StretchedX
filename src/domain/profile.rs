@@ -201,7 +201,7 @@ pub struct AutomationRules {
     pub apply_on_process_start: bool,
     pub restore_on_final_process_exit: bool,
     /// The game's settings are only on while it is in front. The desktop then comes back whenever
-    /// it is not, so [`Self::restore_on_final_process_exit`] does not count.
+    /// another window is in front on the game's monitor, so [`Self::restore_on_final_process_exit`] does not count.
     #[serde(default)]
     pub only_in_front: bool,
     /// Someone who only looks at another window for a moment should not have the screen switch
