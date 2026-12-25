@@ -451,28 +451,24 @@ async fn warns_that_the_screen_changes_at_once_when_the_game_is_already_running(
 async fn does_not_warn_about_a_change_that_waiting_automation_will_not_make(
     cx: &mut TestAppContext,
 ) {
-    // Someone applied a game by hand, so nothing else switches until the desktop is back.
+    // The desktop did not come back after a test, so nothing else switches until it has.
     let computer = Computer::new(vec![diablo()]);
     let rust = profile(Uuid::new_v4(), "RustClient.exe");
-    let screen = open_with(
-        computer.system(),
-        backend(vec![monitor()]),
-        vec![rust.clone()],
-        cx,
-    )
-    .await;
+    let backend = backend(vec![monitor()]);
+    let screen = open_with(computer.system(), backend.clone(), vec![rust], cx).await;
     screen.watch();
-    screen
-        .runtime
-        .block_on(screen.service.apply_profile(rust.id))
-        .unwrap();
-    screen
-        .until(cx, |model| {
-            model
-                .status()
-                .is_some_and(|status| status.automation_paused)
-        })
-        .await;
+    screen.window(cx).press("test");
+    screen.see(cx, |view| view.has("end-test")).await;
+    backend.fail_restore();
+    screen.window(cx).press("end-test");
+    screen.see(cx, |view| view.has("keep-test")).await;
+    screen.window(cx).press("keep-test");
+    screen.see(cx, |view| !view.has("dialog")).await;
+    assert!(
+        screen
+            .model
+            .read_with(cx, |model, _| model.status().unwrap().automation_paused)
+    );
     let mut view = add_game(&screen, cx).await;
 
     view.press("found-Diablo IV.exe");
@@ -707,18 +703,9 @@ async fn both_steps_fit_in_the_smallest_window(cx: &mut TestAppContext) {
 async fn the_dialog_leaves_the_title_bar_free(cx: &mut TestAppContext) {
     let computer = Computer::new(vec![diablo()]);
     let rust = profile(Uuid::new_v4(), "RustClient.exe");
-    let screen = open_with(
-        computer.system(),
-        backend(vec![monitor()]),
-        vec![rust.clone()],
-        cx,
-    )
-    .await;
+    let screen = open_with(computer.system(), backend(vec![monitor()]), vec![rust], cx).await;
     screen.watch();
-    screen
-        .runtime
-        .block_on(screen.service.apply_profile(rust.id))
-        .unwrap();
+    screen.programs.start("RustClient.exe");
     screen.see(cx, |view| view.has("restore")).await;
     let mut view = add_game(&screen, cx).await;
 

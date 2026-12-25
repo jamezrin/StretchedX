@@ -95,7 +95,7 @@ async fn an_edit_that_loses_to_a_starting_game_is_undone_and_explained(cx: &mut 
     app.ready(cx).await;
 
     // The game starts, and the interface has not heard of it yet when the edit is made.
-    app.runtime.block_on(app.service.apply_profile(id)).unwrap();
+    app.runtime.block_on(app.service.test_profile(id)).unwrap();
     app.model.update(cx, |model, cx| {
         assert!(!model.locked(id));
         model.edit(set_rate(75_000), cx);
@@ -119,7 +119,7 @@ async fn a_locked_game_cannot_be_edited(cx: &mut TestAppContext) {
     let id = rust.id;
     let app = app(FakeBackend::default(), vec![rust.clone()], cx);
     app.ready(cx).await;
-    app.model.update(cx, Model::apply);
+    app.model.update(cx, Model::test);
     app.until(cx, |model| model.locked(id)).await;
 
     app.model.update(cx, |model, cx| {
@@ -130,16 +130,16 @@ async fn a_locked_game_cannot_be_edited(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn applying_uses_the_edit_made_just_before(cx: &mut TestAppContext) {
+async fn testing_uses_the_edit_made_just_before(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let app = app(backend.clone(), vec![game("Rust")], cx);
     app.ready(cx).await;
 
     app.model.update(cx, |model, cx| {
         model.edit(set_rate(75_000), cx);
-        model.apply(cx);
+        model.test(cx);
         // A double click is not a second request.
-        model.apply(cx);
+        model.test(cx);
     });
     app.until(cx, |model| {
         !model.status().unwrap().active_profile_ids.is_empty()
@@ -157,14 +157,14 @@ async fn applying_uses_the_edit_made_just_before(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_game_whose_edit_was_refused_is_not_applied(cx: &mut TestAppContext) {
+async fn a_game_whose_edit_was_refused_is_not_tested(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let app = app(backend.clone(), vec![game("Rust")], cx);
     app.ready(cx).await;
 
     app.model.update(cx, |model, cx| {
         model.edit(|profile| profile.game.name.clear(), cx);
-        model.apply(cx);
+        model.test(cx);
     });
     app.until(cx, |model| !model.busy()).await;
 
@@ -197,7 +197,7 @@ async fn removing_the_last_program_turns_switching_off(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn a_game_that_automation_switched_counts_as_running_and_one_applied_by_hand_does_not(
+async fn a_game_that_automation_switched_counts_as_running_and_one_being_tested_does_not(
     cx: &mut TestAppContext,
 ) {
     let rust = game("Rust");
@@ -206,7 +206,7 @@ async fn a_game_that_automation_switched_counts_as_running_and_one_applied_by_ha
     app.ready(cx).await;
     app.watch();
 
-    app.model.update(cx, Model::apply);
+    app.model.update(cx, Model::test);
     app.until(cx, |model| model.locked(id)).await;
     app.model
         .read_with(cx, |model, _| assert!(model.running().is_empty()));
@@ -279,7 +279,7 @@ async fn a_failed_quit_keeps_the_app_open_and_says_why(cx: &mut TestAppContext) 
     let id = rust.id;
     let app = app(backend.clone(), vec![rust], cx);
     app.ready(cx).await;
-    app.model.update(cx, Model::apply);
+    app.model.update(cx, Model::test);
     app.until(cx, |model| model.locked(id)).await;
 
     backend.fail_restore();
@@ -305,7 +305,7 @@ async fn a_refused_quit_stays_explained_until_the_desktop_is_back(cx: &mut TestA
     let backend = FakeBackend::default();
     let app = app(backend.clone(), vec![game("Rust")], cx);
     app.ready(cx).await;
-    app.model.update(cx, |model, cx| model.apply(cx));
+    app.model.update(cx, |model, cx| model.test(cx));
     app.until(cx, |model| !model.busy()).await;
     backend.fail_restore();
     let still_open = |model: &Model| {
@@ -366,7 +366,7 @@ async fn a_changed_screen_is_looked_at_again(cx: &mut TestAppContext) {
     app.ready(cx).await;
 
     backend.connect(vec![stretched]);
-    app.model.update(cx, Model::apply);
+    app.model.update(cx, Model::test);
 
     app.until(cx, |model| {
         model.displays()[0].current_mode.resolution == size(1440, 1080)
@@ -436,18 +436,26 @@ async fn autostart_that_windows_refuses_is_not_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_test_counts_down_until_it_is_kept_or_ended(cx: &mut TestAppContext) {
-    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+async fn a_test_counts_down_until_it_is_ended_or_left_for_later(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game("Rust")], cx);
     app.ready(cx).await;
 
     app.model.update(cx, Model::test);
     app.until(cx, |model| model.countdown() == Some(15)).await;
+    backend.fail_restore();
+    app.model.update(cx, Model::end_test);
+    app.until(cx, |model| {
+        !model.busy() && model.status().unwrap().restore_failed
+    })
+    .await;
     app.model.update(cx, Model::keep_test);
     app.until(cx, |model| model.countdown().is_none()).await;
     app.model.read_with(cx, |model, _| {
         assert_eq!(model.status().unwrap().active_profile_ids.len(), 1);
     });
 
+    backend.allow_restore();
     app.model.update(cx, Model::restore);
     app.until(cx, |model| {
         model.status().unwrap().active_profile_ids.is_empty()
@@ -469,7 +477,7 @@ async fn a_failed_restore_is_told_once(cx: &mut TestAppContext) {
     let id = rust.id;
     let app = app(backend.clone(), vec![rust], cx);
     app.ready(cx).await;
-    app.model.update(cx, Model::apply);
+    app.model.update(cx, Model::test);
     app.until(cx, |model| model.locked(id)).await;
 
     backend.fail_restore.store(true, Ordering::Release);

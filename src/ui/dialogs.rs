@@ -113,6 +113,10 @@ impl Shell {
     fn test_question(&self, question: &Question, cx: &Context<Self>) -> impl IntoElement + use<> {
         let model = self.model.read(cx);
         let usable = !model.busy();
+        let mut games = model.profiles().iter();
+        let name = games
+            .find(|game| model.locked(game.id))
+            .map_or("this game", |game| &game.game.name);
         let text = model.status().and_then(test_question).unwrap_or_default();
         let text = div()
             .id("time-left")
@@ -124,11 +128,22 @@ impl Shell {
             usable,
             cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::end_test)),
         );
-        let keep = answer("keep-test", "Keep it").press(
-            usable,
-            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::keep_test)),
-        );
-        ask(question, "Does this look right?", text, [back, keep]).role(Role::AlertDialog)
+        // A test always goes back. When that fails, the question must not cover the page for good.
+        let failed = model.status().is_some_and(|status| status.restore_failed);
+        let keep = failed.then(|| {
+            answer("keep-test", "Keep it").press(
+                usable,
+                cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::keep_test)),
+            )
+        });
+        let answers = [Some(back), keep].into_iter().flatten();
+        ask(
+            question,
+            format!("Testing {name}’s settings"),
+            text,
+            answers,
+        )
+        .role(Role::AlertDialog)
     }
 
     fn removal(

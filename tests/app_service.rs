@@ -227,7 +227,7 @@ async fn command_shaped_operations_persist_validate_and_restore_profiles() {
     assert_eq!(service.list_profiles().await.unwrap(), vec![saved.clone()]);
     assert_eq!(service.list_displays().await.unwrap()[0].id, "display-1");
 
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
     let status = service.get_status().await;
     assert_eq!(status.active_profile_ids, BTreeSet::from([id]));
     assert!(status.automation_paused);
@@ -330,7 +330,7 @@ async fn profile_mutation_is_rejected_during_an_active_lifecycle_then_rebuilds_a
     let id = Uuid::new_v4();
     let saved = profile(id, "game.exe");
     active.save_profile(saved.clone()).await.unwrap();
-    active.apply_profile(id).await.unwrap();
+    active.test_profile(id).await.unwrap();
     let mut renamed = saved.clone();
     renamed.game.name = "Changed under engine".into();
     assert_eq!(
@@ -489,14 +489,14 @@ async fn shutdown_admission_rejects_a_concurrent_display_apply() {
     .unwrap();
     let id = Uuid::new_v4();
     service.save_profile(profile(id, "game.exe")).await.unwrap();
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
 
     let shutdown_service = service.clone();
     let shutdown = tokio::spawn(async move { shutdown_service.shutdown().await });
     backend.restore_started.notified().await;
 
     assert_eq!(
-        service.apply_profile(id).await.unwrap_err().code(),
+        service.test_profile(id).await.unwrap_err().code(),
         "app_shutting_down"
     );
 
@@ -518,7 +518,7 @@ async fn failed_shutdown_is_retryable_and_the_second_attempt_restores() {
     .unwrap();
     let id = Uuid::new_v4();
     service.save_profile(profile(id, "game.exe")).await.unwrap();
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
 
     assert_eq!(service.shutdown().await.unwrap_err().code(), "restore_once");
     assert!(!service.get_status().await.shutting_down);
@@ -613,7 +613,7 @@ async fn restore_failure_retains_critical_recovery_state() {
     .unwrap();
     let id = Uuid::new_v4();
     service.save_profile(profile(id, "game.exe")).await.unwrap();
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
     backend.fail_restore();
 
     assert_eq!(
@@ -907,11 +907,11 @@ async fn restoring_during_a_game_does_not_hold_back_other_games() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn restoring_a_profile_applied_by_hand_is_not_undone_by_its_running_game() {
+async fn ending_a_test_early_is_not_undone_by_the_running_game() {
     let temp = TempDir::new().unwrap();
     let backend = FakeBackend::default();
     let (service, source, id) = watching(&temp, &backend, &[]).await;
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
     source.start("game.exe");
     let_watcher_poll(4).await;
 
@@ -1222,7 +1222,7 @@ async fn a_change_that_could_not_be_undone_counts_as_a_failed_restore() {
     backend.fail_apply.store(true, Ordering::Release);
     backend.fail_restore();
 
-    service.apply_profile(id).await.unwrap_err();
+    service.test_profile(id).await.unwrap_err();
 
     assert!(service.get_status().await.restore_failed);
 }
@@ -1397,21 +1397,21 @@ async fn a_desktop_that_fits_other_monitors_can_be_left_behind() {
 }
 
 #[tokio::test]
-async fn an_applied_profile_can_be_left_on_when_the_monitors_changed() {
+async fn a_tested_profile_can_be_left_on_when_the_monitors_changed() {
     let temp = TempDir::new().unwrap();
     let backend = FakeBackend::default();
     let id = Uuid::new_v4();
     let service = service(&temp, backend.clone(), Arc::default()).await;
     service.save_profile(profile(id, "game.exe")).await.unwrap();
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
     backend.change_monitors(true);
     service.restore_desktop().await.unwrap_err();
 
     service.forget_saved_desktop().await.unwrap();
 
     assert!(service.get_status().await.active_profile_ids.is_empty());
-    // Nothing is left of it, so it can be applied again.
-    service.apply_profile(id).await.unwrap();
+    // Nothing is left of it, so it can be tested again.
+    service.test_profile(id).await.unwrap();
 }
 
 #[tokio::test]
@@ -1421,7 +1421,7 @@ async fn changed_monitors_do_not_keep_the_app_from_quitting() {
     let id = Uuid::new_v4();
     let service = service(&temp, backend.clone(), Arc::default()).await;
     service.save_profile(profile(id, "game.exe")).await.unwrap();
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
     backend.change_monitors(true);
 
     service.shutdown().await.unwrap();
@@ -1577,13 +1577,13 @@ async fn choosing_to_switch_the_monitor_counts_at_once() {
 }
 
 #[tokio::test]
-async fn a_changed_desktop_applied_by_hand_keeps_the_way_it_was_changed() {
+async fn a_desktop_changed_by_a_test_keeps_the_way_it_was_changed() {
     let temp = TempDir::new().unwrap();
     let monitor = FakeBackend::default();
     let service = with_a_choice(&temp, &monitor, switching(true), Arc::default()).await;
     let id = Uuid::new_v4();
     service.save_profile(profile(id, "game.exe")).await.unwrap();
-    service.apply_profile(id).await.unwrap();
+    service.test_profile(id).await.unwrap();
 
     let refused = service.save_settings(switching(false)).await.unwrap_err();
     assert_eq!(refused.code(), "display_change_active");

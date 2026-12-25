@@ -63,7 +63,7 @@ If a launch fails:
 
 ## What the window should show
 
-- No status in the title bar, no switches, no programs, and neither **Apply now** nor **Test for 15 seconds**.
+- No status in the title bar, no switches, no programs, and no **Test for 15 seconds**.
 - The launch options, **Copy launch options**, and **Open in Steam** for games with a Steam number.
 - `Copied to the clipboard` at the bottom until the text changes.
 - In **Settings**, only diagnostics, logs, version and licences. On GNOME also **Switch my monitor instead of using Gamescope**.

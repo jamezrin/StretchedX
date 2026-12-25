@@ -259,7 +259,7 @@ impl Shell {
         let launch = model.launch_options();
         let page = self.page_of(model, game, status);
         let notice = page_notice(game, status, model.displays(), model.running());
-        let can_try = !model.busy()
+        let can_test = !model.busy()
             && restore_action(status).is_none()
             && target_display(game, model.displays(), page.launch_only).is_some();
         let saving = model.saving();
@@ -292,7 +292,7 @@ impl Shell {
         };
         let actions = match launch {
             Some(options) => for_steam(page.game.game.steam_app_id, options.ok(), cx),
-            None => for_the_screen(can_try, cx),
+            None => for_the_screen(can_test, cx),
         };
         div()
             .size_full()
@@ -745,16 +745,11 @@ fn foot(said: &'static str, actions: Div) -> impl IntoElement {
         .child(actions.flex().flex_none().gap(px(8.)))
 }
 
-fn for_the_screen(can_try: bool, cx: &Context<Shell>) -> Div {
-    div()
-        .child(foot_outlined("apply", "Apply now").press(
-            can_try,
-            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::apply)),
-        ))
-        .child(foot_primary("test", "Test for 15 seconds").press(
-            can_try,
-            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
-        ))
+fn for_the_screen(can_test: bool, cx: &Context<Shell>) -> Div {
+    div().child(foot_primary("test", "Test for 15 seconds").press(
+        can_test,
+        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+    ))
 }
 
 fn for_steam(app_id: Option<u32>, options: Option<String>, cx: &Context<Shell>) -> Div {

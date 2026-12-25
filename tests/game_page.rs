@@ -326,7 +326,6 @@ async fn an_unplugged_monitor_can_be_replaced(cx: &mut TestAppContext) {
     let mut view = screen.window(cx);
     assert!(view.says(gone));
     assert_eq!(view.value("Monitor"), "Choose a monitor");
-    assert!(!usable(&mut view, "Apply now"));
     assert!(!usable(&mut view, "Test for 15 seconds"));
     // What it is set to is still there to see.
     assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
@@ -335,7 +334,7 @@ async fn an_unplugged_monitor_can_be_replaced(cx: &mut TestAppContext) {
     view.press("monitor-0");
 
     assert!(!view.says(gone));
-    assert!(usable(&mut view, "Apply now"));
+    assert!(usable(&mut view, "Test for 15 seconds"));
     let game = saved(&screen, cx).await;
     assert_eq!(game.target_display_id, "display-2");
     assert_eq!(sizes(&game), [size(1440, 1080), size(1920, 1080)]);
@@ -348,7 +347,7 @@ async fn no_monitor_at_all_does_not_break_the_page(cx: &mut TestAppContext) {
     let mut view = screen.window(cx);
     assert!(view.says("This game’s monitor isn’t connected."));
 
-    for id in ["monitor", "rate", "shape-Custom", "game-size", "apply"] {
+    for id in ["monitor", "rate", "shape-Custom", "game-size", "test"] {
         view.press(id);
         view.keys("escape");
     }
@@ -358,7 +357,7 @@ async fn no_monitor_at_all_does_not_break_the_page(cx: &mut TestAppContext) {
     backend.connect(vec![main_monitor()]);
     view.cx.deactivate_window();
     view.cx.update(|window, _| window.activate_window());
-    let connected = |view: &mut View| !view.says("isn’t connected") && view.has("apply");
+    let connected = |view: &mut View| !view.says("isn’t connected") && view.has("test");
     let mut view = screen.see(cx, connected).await;
     assert_eq!(view.value("Monitor"), "LG UltraGear");
 }
@@ -656,7 +655,6 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
         "Switch when Rust starts",
         "Remove game.exe",
         "Add another program",
-        "Apply now",
         "Test for 15 seconds",
     ] {
         assert!(!usable(&mut view, control), "{control}");
@@ -672,20 +670,18 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
     assert!(!view.says("to change these settings"));
     assert!(usable(&mut view, "4:3"));
     // Only one game can have the screen.
-    assert!(!usable(&mut view, "Apply now"));
+    assert!(!usable(&mut view, "Test for 15 seconds"));
 }
 
 #[gpui::test]
-async fn apply_and_test_wait_until_the_desktop_is_back(cx: &mut TestAppContext) {
-    let backend = backend(vec![main_monitor()]);
-    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
-    let mut view = screen.window(cx);
-    assert!(usable(&mut view, "Apply now") && usable(&mut view, "Test for 15 seconds"));
+async fn testing_waits_until_the_desktop_is_back(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    assert!(usable(&mut screen.window(cx), "Test for 15 seconds"));
 
-    view.press("apply");
+    screen.watch();
+    screen.programs.start("game.exe");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
-    assert!(!usable(&mut view, "Apply now") && !usable(&mut view, "Test for 15 seconds"));
-    assert_eq!(backend.applied.lock().unwrap().len(), 1);
+    assert!(!usable(&mut view, "Test for 15 seconds"));
 
     view.press("restore");
     let mut view = screen.see(cx, |view| !view.has("restore")).await;
@@ -696,7 +692,7 @@ async fn apply_and_test_wait_until_the_desktop_is_back(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn apply_and_test_are_visible_without_scrolling(cx: &mut TestAppContext) {
+async fn the_test_is_in_sight_without_scrolling(cx: &mut TestAppContext) {
     let mut long = game(&"Rust ".repeat(40));
     long.game.executable_matchers = (0..12)
         .map(|number| stretchedx_lib::domain::ExecutableMatcher {
@@ -708,11 +704,9 @@ async fn apply_and_test_are_visible_without_scrolling(cx: &mut TestAppContext) {
 
     for (width, height) in [(984., 660.), (760., 520.)] {
         view.cx.simulate_resize(area(px(width), px(height)));
-        for id in ["apply", "test"] {
-            let place = view.place(id).unwrap();
-            assert!(place.bottom() <= px(height) && place.right() <= px(width));
-            assert!(place.top() >= px(height - 56.), "{place:?}");
-        }
+        let place = view.place("test").unwrap();
+        assert!(place.bottom() <= px(height) && place.right() <= px(width));
+        assert!(place.top() >= px(height - 56.), "{place:?}");
     }
 }
 
@@ -826,7 +820,7 @@ async fn an_empty_list_invites_to_add_a_game(cx: &mut TestAppContext) {
     assert_eq!(view.the("Heading"), "No games yet");
     assert!(view.says("Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."));
     assert!(usable(&mut view, "Add game"));
-    assert!(!view.has("apply"));
+    assert!(!view.has("test"));
 }
 
 #[gpui::test]
@@ -897,7 +891,7 @@ async fn tab_brings_what_has_the_focus_into_sight(cx: &mut TestAppContext) {
     let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
     let mut view = screen.window(cx);
     view.cx.simulate_resize(area(px(760.), px(520.)));
-    let foot: Pixels = view.place("apply").unwrap().top() - px(11.);
+    let foot: Pixels = view.place("test").unwrap().top() - px(11.);
     assert!(view.place("add-program").unwrap().bottom() > foot);
 
     for _ in 0..40 {
