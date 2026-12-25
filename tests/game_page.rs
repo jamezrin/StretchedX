@@ -949,3 +949,71 @@ async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext
 
     assert_eq!(saved(&screen, cx).await.target_display_id, "display-1");
 }
+
+#[gpui::test]
+async fn vibrance_is_only_offered_when_the_monitor_has_a_driver_for_it(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![native_game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(!view.has("vibrance-75%"));
+
+    let mut nvidia_monitor = main_monitor();
+    nvidia_monitor.vibrance_driver = Some(GpuVendor::Nvidia);
+    let screen = open(backend(vec![nvidia_monitor]), vec![native_game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    assert!(
+        view.has("vibrance-Unchanged") && view.has("vibrance-75%") && view.has("vibrance-Custom")
+    );
+}
+
+#[gpui::test]
+async fn vibrance_presets_and_custom_percentages_update_the_page_and_file(cx: &mut TestAppContext) {
+    for vendor in [GpuVendor::Nvidia, GpuVendor::Amd] {
+        let mut monitor = main_monitor();
+        monitor.vibrance_driver = Some(vendor);
+        let screen = open(backend(vec![monitor]), vec![native_game("Rust")], cx).await;
+        let mut view = screen.window(cx);
+        let anchor = view.place("switch-on-start");
+
+        view.press("vibrance-75%");
+        assert!(view.says("Color vibrance at 75%"));
+        assert!(view.says("Your own setting comes back with your desktop."));
+        if vendor == GpuVendor::Amd {
+            assert!(view.says("Experimental on AMD: we have no AMD card to try it on."));
+        }
+        // The note keeps its place, so controls below it do not jump.
+        assert_eq!(view.place("switch-on-start"), anchor);
+        assert_eq!(
+            saved(&screen, cx).await.display_settings.color_vibrance,
+            Some(75)
+        );
+
+        view.press("vibrance-Custom");
+        assert!(view.says("Now 75%"));
+        view.press("Type a vibrance percentage");
+        view.cx.simulate_input("150%");
+        view.keys("enter");
+        assert!(view.says("Type a percentage from 0% to 100%."));
+        assert_eq!(
+            saved(&screen, cx).await.display_settings.color_vibrance,
+            Some(75)
+        );
+
+        view.keys("escape");
+        view.press("Type a vibrance percentage");
+        view.cx.simulate_input("82%");
+        view.keys("enter");
+        assert!(view.says("Color vibrance at 82%"));
+        assert!(view.says("Now 82%"));
+        assert_eq!(
+            saved(&screen, cx).await.display_settings.color_vibrance,
+            Some(82)
+        );
+
+        view.press("vibrance-Unchanged");
+        assert!(!view.says("Color vibrance at"));
+        assert_eq!(
+            saved(&screen, cx).await.display_settings.color_vibrance,
+            None
+        );
+    }
+}

@@ -82,6 +82,8 @@ pub struct Shell {
     pub(super) menu: Option<Menu>,
     /// The game's sizes are chosen one by one, although they make up a shape.
     pub(super) custom: bool,
+    /// The game's color vibrance is typed by hand, although it may match a preset.
+    pub(super) custom_vibrance: bool,
     /// The game that was chosen last time anything changed.
     chosen: Option<Uuid>,
     pub(super) games_scroll: ScrollHandle,
@@ -137,6 +139,7 @@ impl Shell {
             page,
             menu: None,
             custom: false,
+            custom_vibrance: false,
             chosen: None,
             games_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
@@ -164,6 +167,7 @@ impl Shell {
         }
         self.chosen = chosen;
         self.custom = false;
+        self.custom_vibrance = false;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
         let games = model.profiles();
         if let Some(index) = games.iter().position(|game| Some(game.id) == chosen) {

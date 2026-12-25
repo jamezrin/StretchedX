@@ -1,4 +1,7 @@
 #[cfg(windows)]
+use std::sync::Arc;
+
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -8,7 +11,7 @@ use windows::{
 };
 
 #[cfg(windows)]
-use super::scaling::ScalingDriver;
+use super::{scaling::ScalingDriver, vibrance::VibranceDriver};
 
 pub mod conversion;
 
@@ -24,12 +27,45 @@ mod nvidia;
 #[cfg(windows)]
 pub use display_config::WindowsDisplayBackend;
 
+/// The graphics drivers on this computer whose scaling and color vibrance can be changed.
+#[cfg(windows)]
+pub struct GraphicsDrivers {
+    pub scaling: Vec<Box<dyn ScalingDriver>>,
+    pub vibrance: Vec<Box<dyn VibranceDriver>>,
+}
+
+/// Loads each vendor's graphics driver once, sharing it between scaling and color vibrance.
+#[cfg(windows)]
+pub fn drivers() -> GraphicsDrivers {
+    let nvidia = nvidia::NvidiaDriver::load().map(Arc::new);
+    let amd = amd::AmdDriver::load().map(Arc::new);
+    let scaling = nvidia
+        .clone()
+        .map(|driver| Box::new(driver) as Box<dyn ScalingDriver>)
+        .into_iter()
+        .chain(
+            amd.clone()
+                .map(|driver| Box::new(driver) as Box<dyn ScalingDriver>),
+        )
+        .collect();
+    let vibrance = nvidia
+        .map(|driver| Box::new(driver) as Box<dyn VibranceDriver>)
+        .into_iter()
+        .chain(amd.map(|driver| Box::new(driver) as Box<dyn VibranceDriver>))
+        .collect();
+    GraphicsDrivers { scaling, vibrance }
+}
+
 /// The graphics drivers on this computer whose scaling can be changed.
 #[cfg(windows)]
 pub fn scaling_drivers() -> Vec<Box<dyn ScalingDriver>> {
-    let nvidia = nvidia::NvidiaDriver::load().map(|driver| Box::new(driver) as Box<_>);
-    let amd = amd::AmdDriver::load().map(|driver| Box::new(driver) as Box<_>);
-    nvidia.into_iter().chain(amd).collect()
+    drivers().scaling
+}
+
+/// The graphics drivers on this computer whose color vibrance can be changed.
+#[cfg(windows)]
+pub fn vibrance_drivers() -> Vec<Box<dyn VibranceDriver>> {
+    drivers().vibrance
 }
 
 /// Loads a driver's library for good. Only Windows' own folder is looked in, so that no file next to

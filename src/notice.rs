@@ -1,7 +1,14 @@
 //! Wording for system notifications, which are the only feedback while the window is hidden.
 
 use crate::{
-    app::AppEvent, automation::AutomationEvent, backend::scaling::NOT_PUT_BACK,
+    app::AppEvent,
+    automation::AutomationEvent,
+    backend::{
+        scaling::NOT_PUT_BACK,
+        vibrance::{
+            DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED, NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
+        },
+    },
     error::ErrorCategory,
 };
 
@@ -43,6 +50,17 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
             "Couldn't turn on full-screen scaling".to_owned(),
             "Your game still has its settings, but the picture may have black bars.",
         ),
+        AppEvent::DriverVibrance(error) if error.code() == VIBRANCE_DISCOVERY_FAILED => {
+            return None;
+        }
+        AppEvent::DriverVibrance(error) if error.code() == VIBRANCE_NOT_PUT_BACK => (
+            "Couldn't restore color vibrance".to_owned(),
+            "Your desktop is back, but color vibrance couldn't be restored or verified. Open Stretched X to see what to check.",
+        ),
+        AppEvent::DriverVibrance(_) => (
+            "Couldn't change color vibrance".to_owned(),
+            "Your game still has its display settings, but color vibrance couldn't be applied or verified.",
+        ),
         AppEvent::DesktopRecovered => (
             "Your desktop is back to normal".to_owned(),
             "Stretched X closed while a game profile was active, so it restored your display.",
@@ -65,7 +83,13 @@ mod tests {
     use crate::{
         app::AppEvent,
         automation::AutomationEvent,
-        backend::scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+        backend::{
+            scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+            vibrance::{
+                DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED, NOT_APPLIED as VIBRANCE_NOT_APPLIED,
+                NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
+            },
+        },
         error::AppError,
     };
 
@@ -135,6 +159,25 @@ mod tests {
             title(NOT_PUT_BACK),
             "Your graphics driver's scaling is still changed"
         );
+
+        let vibrance_title = |code| {
+            let event = AppEvent::DriverVibrance(AppError::backend(code, "status -1", Some(-1)));
+            for_event(&event, None).unwrap().title
+        };
+        assert_eq!(
+            vibrance_title(VIBRANCE_NOT_APPLIED),
+            "Couldn't change color vibrance"
+        );
+        assert_eq!(
+            vibrance_title(VIBRANCE_NOT_PUT_BACK),
+            "Couldn't restore color vibrance"
+        );
+        let discovery = AppEvent::DriverVibrance(AppError::backend(
+            VIBRANCE_DISCOVERY_FAILED,
+            "status -1",
+            Some(-1),
+        ));
+        assert_eq!(for_event(&discovery, None), None);
     }
 
     #[test]

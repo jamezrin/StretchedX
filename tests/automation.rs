@@ -142,6 +142,7 @@ fn snapshot(state: &str) -> DisplaySnapshot {
         payload: json!({ "state": state }),
         summary: state.into(),
         driver_scaling: Vec::new(),
+        driver_vibrance: Vec::new(),
     }
 }
 
@@ -166,6 +167,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
             use_driver_scaling: false,
+            color_vibrance: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },

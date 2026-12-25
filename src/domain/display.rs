@@ -76,6 +76,9 @@ pub struct Display {
     /// Whose graphics driver Stretched X can turn full-screen scaling on in for this monitor.
     #[serde(default)]
     pub scaling_driver: Option<GpuVendor>,
+    /// Whose graphics driver Stretched X can change color vibrance in for this monitor.
+    #[serde(default)]
+    pub vibrance_driver: Option<GpuVendor>,
 }
 
 /// Who made the graphics card that a monitor is connected to.
@@ -96,6 +99,16 @@ pub struct DriverScaling {
     pub setting: Value,
 }
 
+/// How a graphics driver set one monitor's color vibrance before Stretched X changed it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverVibrance {
+    pub vendor: GpuVendor,
+    pub display_id: String,
+    /// In the words of that driver. Only its own adapter reads it.
+    pub setting: Value,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplaySnapshot {
@@ -107,6 +120,10 @@ pub struct DisplaySnapshot {
     /// What the graphics driver has to be set back to. Empty unless a profile changes it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub driver_scaling: Vec<DriverScaling>,
+    /// What the graphics driver's color vibrance has to be set back to. Empty unless a profile
+    /// changes it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub driver_vibrance: Vec<DriverVibrance>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +136,8 @@ struct DisplaySnapshotData {
     summary: String,
     #[serde(default)]
     driver_scaling: Vec<DriverScaling>,
+    #[serde(default)]
+    driver_vibrance: Vec<DriverVibrance>,
 }
 
 impl<'de> Deserialize<'de> for DisplaySnapshot {
@@ -136,6 +155,7 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
             payload: data.payload,
             summary: data.summary,
             driver_scaling: data.driver_scaling,
+            driver_vibrance: data.driver_vibrance,
         })
     }
 }
@@ -153,6 +173,18 @@ impl DisplaySnapshot {
             };
             if !self.driver_scaling.iter().any(known) {
                 self.driver_scaling.push(scaling.clone());
+            }
+        }
+    }
+
+    /// Takes over what `later` remembers of driver color vibrance. What was there first counts.
+    pub fn also_undo_driver_vibrance_of(&mut self, later: &Self) {
+        for vibrance in &later.driver_vibrance {
+            let known = |own: &DriverVibrance| {
+                own.vendor == vibrance.vendor && own.display_id == vibrance.display_id
+            };
+            if !self.driver_vibrance.iter().any(known) {
+                self.driver_vibrance.push(vibrance.clone());
             }
         }
     }
@@ -279,6 +311,7 @@ mod tests {
             payload: json!({ "mode": "native" }),
             summary: "Test snapshot".into(),
             driver_scaling: Vec::new(),
+            driver_vibrance: Vec::new(),
         }
     }
 

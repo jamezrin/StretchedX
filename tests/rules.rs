@@ -11,8 +11,9 @@ use stretchedx_lib::{
     programs::{same_program, typed_program_name},
     rules::{
         choices::{
-            RateChoice, SizeProblem, default_display, rate_choices, screen_for, screen_of,
-            size_choices, typed_size,
+            RateChoice, SizeProblem, VibranceChoice, VibranceProblem, default_display,
+            derive_vibrance_choice, rate_choices, screen_for, screen_of, size_choices, typed_size,
+            typed_vibrance,
         },
         new_game::{NewGame, added_profile, new_game_problem, new_game_profile, new_game_shapes},
         shapes::{
@@ -122,6 +123,7 @@ fn native_settings(native: &str, hertz: Option<u32>) -> DisplaySettings {
         scaling_mode: ScalingMode::Native,
         fullscreen: true,
         use_driver_scaling: false,
+        color_vibrance: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -149,6 +151,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         available_modes: modes.to_vec(),
         primary: false,
         scaling_driver: None,
+        vibrance_driver: None,
     }
 }
 
@@ -941,4 +944,26 @@ fn program_names_ignore_case_beyond_ascii() {
     assert!(same_program("RustClient.exe", "rustclient.EXE"));
     assert!(same_program("ÉLAN.exe", "élan.exe"));
     assert!(!same_program("Rust.exe", "RustClient.exe"));
+}
+
+// Color vibrance choices
+
+#[test]
+fn typed_vibrance_accepts_percentages_from_zero_to_one_hundred() {
+    assert_eq!(typed_vibrance("0"), Ok(0));
+    assert_eq!(typed_vibrance("50%"), Ok(50));
+    assert_eq!(typed_vibrance(" 82 % "), Ok(82));
+    assert_eq!(typed_vibrance("100%"), Ok(100));
+    assert_eq!(typed_vibrance("101"), Err(VibranceProblem::OutOfRange));
+    assert_eq!(typed_vibrance("99999%"), Err(VibranceProblem::OutOfRange));
+    assert_eq!(typed_vibrance("-5"), Err(VibranceProblem::Unclear));
+    assert_eq!(typed_vibrance("vivid"), Err(VibranceProblem::Unclear));
+    assert_eq!(typed_vibrance("%"), Err(VibranceProblem::Unclear));
+}
+
+#[test]
+fn vibrance_choice_distinguishes_unchanged_presets_and_custom_levels() {
+    assert_eq!(derive_vibrance_choice(None), VibranceChoice::Unchanged);
+    assert_eq!(derive_vibrance_choice(Some(75)), VibranceChoice::Preset(75));
+    assert_eq!(derive_vibrance_choice(Some(82)), VibranceChoice::Custom);
 }

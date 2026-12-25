@@ -64,6 +64,8 @@ The screen changes when any of those programs starts and changes back when the l
 
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
+**Color vibrance can change with the game.** On NVIDIA and AMD cards, **Vibrance** offers one-click presets (`50%` is neutral, `100%` is maximum boost) plus **Custom** for any percentage from `0%` to `100%`, and previews the change on the test card's color bars. Leave it on **Unchanged** to keep your desktop's vibrance, or leave **Shape** on **Native** if you only want vibrance for a game. Your own vibrance setting comes back with your desktop.
+
 **A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window, your desktop comes back after about a second, and the game's settings are on again when you return. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
 
 ## Linux: launch options for Steam
@@ -118,7 +120,8 @@ src/main.rs        start-up, in order
 src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
-    scaling.rs     the seam for graphics drivers, with an adapter each for NVIDIA and AMD
+    scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
+    vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
   storage/         profiles, settings and the recovery file
 src/rules/         shapes, choices and new games, as plain functions

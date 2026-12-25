@@ -6,11 +6,19 @@ use uuid::Uuid;
 
 use crate::{
     app::{AppStatus, BackendKind, RecoveryState},
-    backend::scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+    backend::{
+        scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+        vibrance::{
+            DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED, NOT_APPLIED as VIBRANCE_NOT_APPLIED,
+            NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
+        },
+    },
     domain::{Display, DisplaySettings, GameProfile, GpuVendor, Resolution, ScalingMode},
     error::{AppError, ErrorCategory},
     process::system_name,
-    rules::choices::{LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, screen_for, target_display},
+    rules::choices::{
+        LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, VibranceProblem, screen_for, target_display,
+    },
     storage::RecoveryJournal,
 };
 
@@ -256,9 +264,13 @@ pub struct Picture {
 pub fn picture(settings: &DisplaySettings) -> Picture {
     let (game, output) = (settings.game_resolution, settings.output_resolution);
     if game == output {
+        let mut facts = vec!["Nothing is scaled".into()];
+        if let Some(level) = settings.color_vibrance {
+            facts.push(format!("Color vibrance at {level}%"));
+        }
         return Picture {
             sentence: format!("{}, the same as your monitor", size(game)),
-            facts: vec!["Nothing is scaled".into()],
+            facts,
             frame: (1., 1.),
         };
     }
@@ -319,6 +331,9 @@ pub fn picture(settings: &DisplaySettings) -> Picture {
         }
     };
     facts.extend(pixels_fact(game, output));
+    if let Some(level) = settings.color_vibrance {
+        facts.push(format!("Color vibrance at {level}%"));
+    }
 
     Picture {
         sentence: format!("{}, {how}", size(game)),
@@ -354,6 +369,14 @@ pub fn size_problem(problem: SizeProblem) -> String {
     }
 }
 
+/// What to say about a typed color vibrance percentage that is not used.
+pub fn vibrance_problem(problem: VibranceProblem) -> String {
+    match problem {
+        VibranceProblem::Unclear => "Type a percentage, such as 75%.".into(),
+        VibranceProblem::OutOfRange => "Type a percentage from 0% to 100%.".into(),
+    }
+}
+
 pub fn vendor_name(vendor: GpuVendor) -> &'static str {
     match vendor {
         GpuVendor::Nvidia => "NVIDIA",
@@ -385,6 +408,15 @@ pub fn explain(error: &AppError) -> String {
         }
         NOT_PUT_BACK => {
             "Your desktop is back, but Stretched X couldn’t put back your graphics driver’s scaling. Check it in NVIDIA Control Panel or AMD Software."
+        }
+        VIBRANCE_DISCOVERY_FAILED => {
+            "Stretched X couldn’t read color vibrance support from your graphics driver right now."
+        }
+        VIBRANCE_NOT_APPLIED => {
+            "Stretched X couldn’t apply or verify color vibrance in your graphics driver. Check it in NVIDIA Control Panel or AMD Software if colors look off."
+        }
+        VIBRANCE_NOT_PUT_BACK => {
+            "Your desktop is back, but Stretched X couldn’t restore or verify your graphics driver’s color vibrance. Check it in NVIDIA Control Panel or AMD Software."
         }
         "process_list_failed" => "Stretched X can’t see which games are running. It keeps trying.",
         "invalid_profile_document" => {
@@ -440,8 +472,11 @@ pub fn diagnostics(status: &AppStatus, displays: &[Display], problems: &[AppErro
         let driver = display.scaling_driver.map_or_else(String::new, |vendor| {
             format!(", scaling by {}", vendor_name(vendor))
         });
+        let vibrance = display.vibrance_driver.map_or_else(String::new, |vendor| {
+            format!(", vibrance by {}", vendor_name(vendor))
+        });
         format!(
-            "{}: {} at {} Hz, native {}{driver}",
+            "{}: {} at {} Hz, native {}{driver}{vibrance}",
             display.name,
             size(display.current_mode.resolution),
             f64::from(display.current_mode.refresh_rate_millihertz) / 1000.,

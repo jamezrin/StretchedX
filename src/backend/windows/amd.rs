@@ -23,7 +23,11 @@ use super::{
     display_config::{connected_monitor, connected_monitors},
     load_system_library,
 };
-use crate::{backend::scaling::ScalingDriver, domain::GpuVendor, error::AppError};
+use crate::{
+    backend::{scaling::ScalingDriver, vibrance::VibranceDriver},
+    domain::GpuVendor,
+    error::AppError,
+};
 
 type Status = i32;
 /// "OK", "already enabled" and "already initialized".
@@ -69,6 +73,8 @@ struct DisplayServices {
     _between: Skip<6>,
     gpu_scaling: GetOf<Object<DisplayServices>>,
     scaling_mode: GetOf<Object<DisplayServices>>,
+    _after_scaling: Skip<3>,
+    custom_color: GetOf<Object<DisplayServices>>,
 }
 
 #[repr(C)]
@@ -102,6 +108,24 @@ struct ScalingMode {
     set_mode: Write<Object<ScalingMode>, i32>,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IntRange {
+    min_value: i32,
+    max_value: i32,
+    step: i32,
+}
+
+#[repr(C)]
+struct CustomColor {
+    _counted: Counted,
+    _hue: Skip<4>,
+    is_saturation_supported: Read<Object<CustomColor>, u8>,
+    saturation_range: Read<Object<CustomColor>, IntRange>,
+    saturation: Read<Object<CustomColor>, i32>,
+    set_saturation: Write<Object<CustomColor>, i32>,
+}
+
 /// An object that is released when it is no longer used.
 struct Owned<Table>(NonNull<Object<Table>>);
 
@@ -119,11 +143,28 @@ impl<Table> Owned<Table> {
         operation: &str,
         get: impl FnOnce(*mut *mut AnyObject) -> Status,
     ) -> Result<Self, AppError> {
+        // SAFETY: upheld by the caller.
+        unsafe { Self::from_with(failure, operation, get) }
+    }
+
+    unsafe fn from_vibrance(
+        operation: &str,
+        get: impl FnOnce(*mut *mut AnyObject) -> Status,
+    ) -> Result<Self, AppError> {
+        // SAFETY: upheld by the caller.
+        unsafe { Self::from_with(vibrance_failure, operation, get) }
+    }
+
+    unsafe fn from_with(
+        make_error: fn(&str, Option<Status>) -> AppError,
+        operation: &str,
+        get: impl FnOnce(*mut *mut AnyObject) -> Status,
+    ) -> Result<Self, AppError> {
         let mut object = ptr::null_mut();
-        check(operation, get(&mut object))?;
+        check_with(make_error, operation, get(&mut object))?;
         NonNull::new(object.cast())
             .map(Self)
-            .ok_or_else(|| failure(&format!("{operation} returned nothing"), None))
+            .ok_or_else(|| make_error(&format!("{operation} returned nothing"), None))
     }
 }
 
@@ -171,6 +212,11 @@ unsafe impl Send for SystemPointer {}
 struct Controls {
     gpu_scaling: Owned<GpuScaling>,
     mode: Owned<ScalingMode>,
+}
+
+/// A monitor's color saturation control in the driver.
+struct ColorControls {
+    color: Owned<CustomColor>,
 }
 
 impl AmdDriver {
@@ -254,6 +300,20 @@ impl AmdDriver {
             change(&Controls::of(services, display)?)
         })
     }
+
+    fn change_color(
+        &self,
+        display_id: &str,
+        change: impl FnOnce(&ColorControls) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let monitor = connected_monitor(display_id)?;
+        let names = names(&connected_monitors()?);
+        self.with_displays(|services, displays| {
+            let display = the_only(&monitor.name, &names, &displays)
+                .ok_or_else(|| vibrance_failure("cannot tell which monitor this is", None))?;
+            change(&ColorControls::of(services, display)?)
+        })
+    }
 }
 
 fn names(monitors: &[super::display_config::Monitor]) -> Vec<String> {
@@ -335,6 +395,48 @@ impl Controls {
     }
 }
 
+impl ColorControls {
+    fn of(services: &Owned<DisplayServices>, display: &Owned<Display>) -> Result<Self, AppError> {
+        // SAFETY: both objects are alive, and `GetCustomColor` returns an `IADLXDisplayCustomColor`.
+        unsafe {
+            Ok(Self {
+                color: Owned::from_vibrance("GetCustomColor", |object| {
+                    (services.custom_color)(services.as_ptr(), display.as_ptr(), object)
+                })?,
+            })
+        }
+    }
+
+    fn supported(&self) -> Result<bool, AppError> {
+        // SAFETY: the object is alive.
+        read_vibrance("IsSaturationSupported", |supported| unsafe {
+            (self.color.is_saturation_supported)(self.color.as_ptr(), supported)
+        })
+        .map(|supported: u8| supported != 0)
+    }
+
+    fn range(&self) -> Result<IntRange, AppError> {
+        // SAFETY: the object is alive.
+        read_vibrance("GetSaturationRange", |range| unsafe {
+            (self.color.saturation_range)(self.color.as_ptr(), range)
+        })
+    }
+
+    fn saturation(&self) -> Result<i32, AppError> {
+        // SAFETY: the object is alive.
+        read_vibrance("GetSaturation", |value| unsafe {
+            (self.color.saturation)(self.color.as_ptr(), value)
+        })
+    }
+
+    fn set_saturation(&self, value: i32) -> Result<(), AppError> {
+        // SAFETY: the object is alive.
+        check_vibrance("SetSaturation", unsafe {
+            (self.color.set_saturation)(self.color.as_ptr(), value)
+        })
+    }
+}
+
 impl ScalingDriver for AmdDriver {
     fn vendor(&self) -> GpuVendor {
         GpuVendor::Amd
@@ -390,26 +492,135 @@ impl ScalingDriver for AmdDriver {
     }
 }
 
+impl VibranceDriver for AmdDriver {
+    fn vendor(&self) -> GpuVendor {
+        GpuVendor::Amd
+    }
+
+    fn settings(&self) -> Result<Vec<(String, Value)>, AppError> {
+        let monitors = connected_monitors()?;
+        let names = names(&monitors);
+        self.with_displays(|services, displays| {
+            let mut settings = Vec::new();
+            for monitor in monitors {
+                let Some(display) = the_only(&monitor.name, &names, &displays) else {
+                    continue;
+                };
+                let Ok(controls) = ColorControls::of(services, display) else {
+                    continue;
+                };
+                if controls.supported()? {
+                    let range = controls.range()?;
+                    if range.max_value > range.min_value {
+                        settings.push((monitor.id, Value::from(controls.saturation()?)));
+                    }
+                }
+            }
+            Ok(settings)
+        })
+    }
+
+    fn set_vibrance(&self, display_id: &str, percent: u8) -> Result<(), AppError> {
+        self.change_color(display_id, |controls| {
+            let range = controls.range()?;
+            if range.max_value <= range.min_value {
+                return Err(vibrance_failure(
+                    "the monitor does not accept color saturation",
+                    None,
+                ));
+            }
+            let wanted = saturation_for_percent(range, percent);
+            if controls.saturation()? != wanted {
+                controls.set_saturation(wanted)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn put_back(&self, display_id: &str, setting: &Value) -> Result<(), AppError> {
+        let before: i32 = serde_json::from_value(setting.clone()).map_err(|error| {
+            vibrance_failure(&format!("the saved setting is damaged: {error}"), None)
+        })?;
+        self.change_color(display_id, |controls| {
+            let range = controls.range()?;
+            let wanted = before.clamp(range.min_value, range.max_value);
+            if controls.saturation()? != wanted {
+                controls.set_saturation(wanted)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Maps a `0..=100` vibrance percentage (`50` is neutral) to AMD's saturation range.
+fn saturation_for_percent(range: IntRange, percent: u8) -> i32 {
+    let min = i64::from(range.min_value);
+    let max = i64::from(range.max_value);
+    if max <= min {
+        return range.min_value;
+    }
+    let percent = i64::from(percent.min(100));
+    let raw = min + ((max - min) * percent + 50) / 100;
+    let step = i64::from(range.step.max(1));
+    let snapped = min + ((raw - min + step / 2) / step) * step;
+    snapped.clamp(min, max) as i32
+}
+
 fn read<V: Default>(operation: &str, get: impl FnOnce(*mut V) -> Status) -> Result<V, AppError> {
+    read_with(failure, operation, get)
+}
+
+fn read_vibrance<V: Default>(
+    operation: &str,
+    get: impl FnOnce(*mut V) -> Status,
+) -> Result<V, AppError> {
+    read_with(vibrance_failure, operation, get)
+}
+
+fn read_with<V: Default>(
+    make_error: fn(&str, Option<Status>) -> AppError,
+    operation: &str,
+    get: impl FnOnce(*mut V) -> Status,
+) -> Result<V, AppError> {
     let mut value = V::default();
-    check(operation, get(&mut value))?;
+    check_with(make_error, operation, get(&mut value))?;
     Ok(value)
 }
 
 fn check(operation: &str, status: Status) -> Result<(), AppError> {
+    check_with(failure, operation, status)
+}
+
+fn check_vibrance(operation: &str, status: Status) -> Result<(), AppError> {
+    check_with(vibrance_failure, operation, status)
+}
+
+fn check_with(
+    make_error: fn(&str, Option<Status>) -> AppError,
+    operation: &str,
+    status: Status,
+) -> Result<(), AppError> {
     if SUCCESSES.contains(&status) {
         Ok(())
     } else {
-        Err(failure(operation, Some(status)))
+        Err(make_error(operation, Some(status)))
     }
 }
 
 fn failure(what: &str, status: Option<Status>) -> AppError {
+    driver_error("amd_scaling_failed", what, status)
+}
+
+fn vibrance_failure(what: &str, status: Option<Status>) -> AppError {
+    driver_error("amd_vibrance_failed", what, status)
+}
+
+fn driver_error(error_code: &'static str, what: &str, status: Option<Status>) -> AppError {
     let code = status.map_or_else(String::new, |status| {
         format!(" failed with status {status}")
     });
     AppError::backend(
-        "amd_scaling_failed",
+        error_code,
         format!("AMD's driver: {what}{code}."),
         status.map(i64::from),
     )
@@ -432,11 +643,36 @@ mod tests {
         assert_eq!(number(offset_of!(DisplayServices, displays)), 4);
         assert_eq!(number(offset_of!(DisplayServices, gpu_scaling)), 11);
         assert_eq!(number(offset_of!(DisplayServices, scaling_mode)), 12);
+        assert_eq!(number(offset_of!(DisplayServices, custom_color)), 16);
         assert_eq!(number(offset_of!(DisplayList, size)), 3);
         assert_eq!(number(offset_of!(DisplayList, at)), 11);
         assert_eq!(number(offset_of!(Display, name)), 6);
         assert_eq!(number(offset_of!(GpuScaling, set_enabled)), 5);
         assert_eq!(number(offset_of!(ScalingMode, set_mode)), 5);
+        assert_eq!(number(offset_of!(CustomColor, is_saturation_supported)), 7);
+        assert_eq!(number(offset_of!(CustomColor, saturation_range)), 8);
+        assert_eq!(number(offset_of!(CustomColor, saturation)), 9);
+        assert_eq!(number(offset_of!(CustomColor, set_saturation)), 10);
+    }
+
+    #[test]
+    fn vibrance_percentages_map_cleanly_to_amd_saturation_ranges() {
+        let range = IntRange {
+            min_value: 0,
+            max_value: 200,
+            step: 1,
+        };
+        assert_eq!(saturation_for_percent(range, 0), 0);
+        assert_eq!(saturation_for_percent(range, 50), 100);
+        assert_eq!(saturation_for_percent(range, 75), 150);
+        assert_eq!(saturation_for_percent(range, 100), 200);
+
+        let stepped = IntRange {
+            min_value: 0,
+            max_value: 200,
+            step: 10,
+        };
+        assert_eq!(saturation_for_percent(stepped, 73), 150);
     }
 
     #[test]

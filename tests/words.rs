@@ -6,12 +6,13 @@ use stretchedx_lib::{
     app::{AppStatus, BackendDescriptor, BackendKind, RecoveryState},
     domain::{
         AutomationRules, BackendCapabilities, Display, DisplayMode, DisplaySettings,
-        ExecutableMatcher, Game, GameProfile, Resolution, SCHEMA_VERSION, ScalingMode,
+        ExecutableMatcher, Game, GameProfile, GpuVendor, Resolution, SCHEMA_VERSION, ScalingMode,
     },
     error::AppError,
+    rules::choices::VibranceProblem,
     words::{
         Picture, RestoreAction, StatusLine, Tone, diagnostics, explain, game_detail, page_notice,
-        picture, restore_action, status_line, test_question,
+        picture, restore_action, status_line, test_question, vibrance_problem,
     },
 };
 use uuid::Uuid;
@@ -29,6 +30,7 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
         scaling_mode,
         fullscreen: true,
         use_driver_scaling: false,
+        color_vibrance: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -133,6 +135,7 @@ fn display(id: &str) -> Display {
         available_modes: vec![mode("1440x1080", 144_000), mode("1920x1080", 144_000)],
         primary: true,
         scaling_driver: None,
+        vibrance_driver: None,
     }
 }
 
@@ -612,4 +615,37 @@ fn a_test_asks_until_when_or_what_to_do_when_it_cannot_end() {
         test_question(&testing(Some(9), true)).unwrap(),
         "Stretched X couldn’t put your desktop back. Try again, or keep it as it is."
     );
+}
+
+#[test]
+fn picture_and_diagnostics_mention_color_vibrance_when_present() {
+    let mut native = settings("1920x1080", "1920x1080", ScalingMode::Native);
+    native.color_vibrance = Some(75);
+    assert!(
+        picture(&native)
+            .facts
+            .contains(&"Color vibrance at 75%".to_owned())
+    );
+
+    let mut stretched = settings("1440x1080", "1920x1080", ScalingMode::Stretch);
+    stretched.color_vibrance = Some(90);
+    assert!(
+        picture(&stretched)
+            .facts
+            .contains(&"Color vibrance at 90%".to_owned())
+    );
+
+    assert_eq!(
+        vibrance_problem(VibranceProblem::Unclear),
+        "Type a percentage, such as 75%."
+    );
+    assert_eq!(
+        vibrance_problem(VibranceProblem::OutOfRange),
+        "Type a percentage from 0% to 100%."
+    );
+
+    let mut monitor = display("display-1");
+    monitor.vibrance_driver = Some(GpuVendor::Nvidia);
+    let report = diagnostics(&windows(), &[monitor], &[]);
+    assert!(report.contains("vibrance by NVIDIA"));
 }

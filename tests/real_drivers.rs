@@ -1,5 +1,5 @@
 //! Changes the real screen, so it only runs when it is asked for:
-//! `cargo test --test real_drivers -- --ignored --nocapture`
+//! `cargo test --test real_drivers -- --ignored --nocapture --test-threads=1`
 #![cfg(windows)]
 
 mod support;
@@ -14,19 +14,24 @@ use stretchedx_lib::{
     backend::{
         DisplayBackend,
         scaling::ScaledBackend,
-        windows::{WindowsDisplayBackend, scaling_drivers},
+        vibrance::VibranceBackend,
+        windows::{WindowsDisplayBackend, scaling_drivers, vibrance_drivers},
     },
-    domain::ScalingMode,
+    domain::{GpuVendor, ScalingMode},
 };
 use support::profile;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 /// How long to look at each stretched picture.
 const LOOK: Duration = Duration::from_secs(5);
+/// Serializes tests that touch the real display so they cannot race each other.
+static REAL_SCREEN: AsyncMutex<()> = AsyncMutex::const_new(());
 
 #[tokio::test]
 #[ignore = "changes the real screen for some seconds"]
 async fn the_real_drivers_stretch_and_are_put_back() {
+    let _screen = REAL_SCREEN.lock().await;
     let failures = Arc::new(Mutex::new(Vec::new()));
     let heard = Arc::clone(&failures);
     let backend = ScaledBackend::new(
@@ -80,6 +85,67 @@ async fn the_real_drivers_stretch_and_are_put_back() {
         assert!(!before.driver_scaling.is_empty());
         assert_eq!(after.driver_scaling, before.driver_scaling);
         assert_eq!(after.payload, before.payload);
+        tried += 1;
+    }
+    assert!(failures.lock().unwrap().is_empty(), "{failures:?}");
+    assert!(tried > 0, "no monitor could be tried");
+}
+
+#[tokio::test]
+#[ignore = "changes the real screen's color vibrance for some seconds"]
+async fn the_real_drivers_boost_vibrance_and_are_put_back() {
+    let _screen = REAL_SCREEN.lock().await;
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&failures);
+    let backend = VibranceBackend::new(
+        WindowsDisplayBackend::new(),
+        vibrance_drivers(),
+        move |error| heard.lock().unwrap().push(error.to_string()),
+    );
+    let mut tried = 0;
+    for display in backend.list_displays().await.unwrap() {
+        println!(
+            "{}: vibrance by {:?}",
+            display.name, display.vibrance_driver
+        );
+        let Some(vendor) = display.vibrance_driver else {
+            continue;
+        };
+        let mut game = profile(Uuid::new_v4(), "game.exe");
+        game.target_display_id = display.id.clone();
+        let settings = &mut game.display_settings;
+        settings.game_resolution = display.current_mode.resolution;
+        settings.output_resolution = display.current_mode.resolution;
+        settings.refresh_rate_millihertz = Some(display.current_mode.refresh_rate_millihertz);
+        settings.scaling_mode = ScalingMode::Native;
+        settings.color_vibrance = Some(85);
+
+        let before = backend.snapshot(&game).await.unwrap();
+        let already_at_target = before.driver_vibrance.first().is_some_and(|saved| {
+            let expected = match vendor {
+                GpuVendor::Nvidia => 85,
+                GpuVendor::Amd => 170,
+            };
+            saved.setting.as_i64() == Some(expected)
+        });
+        if already_at_target {
+            game.display_settings.color_vibrance = Some(65);
+        }
+
+        backend.apply(&game, &before).await.unwrap();
+        let during = backend.snapshot(&game).await;
+        sleep(LOOK);
+        let restored = backend.restore(&before).await;
+        let after = backend.snapshot(&game).await.unwrap();
+
+        println!("before {:?}", before.driver_vibrance);
+        println!("during {:?}", during.as_ref().map(|d| &d.driver_vibrance));
+        println!("after  {:?}", after.driver_vibrance);
+        restored.unwrap();
+        let during = during.unwrap();
+        assert!(!before.driver_vibrance.is_empty());
+        assert_ne!(during.driver_vibrance, before.driver_vibrance);
+        assert_eq!(after.driver_vibrance, before.driver_vibrance);
         tried += 1;
     }
     assert!(failures.lock().unwrap().is_empty(), "{failures:?}");

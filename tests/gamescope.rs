@@ -48,6 +48,7 @@ fn stretch_settings() -> DisplaySettings {
         scaling_mode: ScalingMode::Stretch,
         fullscreen: true,
         use_driver_scaling: false,
+        color_vibrance: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }

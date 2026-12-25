@@ -48,9 +48,9 @@ use super::conversion::{
     AdapterLuid, ConversionError, DesktopImageMode, ModeCandidate, ModeRecord, ModeRecordKind,
     PathRecord, Point, Rational, Rect, RefreshPrecision, RestorePreparation, Size, SourceMode,
     TargetKey, TargetMode, TargetRecord, WindowsDisplaySnapshot, applied_topology_difference,
-    apply_mode_to_target, describe_topology, millihertz, native_scaling_sizes_valid,
-    preferred_rollback_platform_code, prepare_restore, refused_switch, scaling_for_sizes,
-    select_mode, with_exact_refresh,
+    apply_mode_to_target, describe_topology, exact_topology_semantics_equal, millihertz,
+    native_scaling_sizes_valid, preferred_rollback_platform_code, prepare_restore, refused_switch,
+    scaling_for_sizes, select_mode, with_exact_refresh,
 };
 use crate::{
     backend::{DisplayBackend, choice::SAVED_BY_ANOTHER},
@@ -130,6 +130,7 @@ impl DisplayBackend for WindowsDisplayBackend {
             payload,
             summary: format!("Windows DisplayConfig snapshot with {path_count} active path(s)"),
             driver_scaling: Vec::new(),
+            driver_vibrance: Vec::new(),
         })
     }
 
@@ -144,6 +145,9 @@ impl DisplayBackend for WindowsDisplayBackend {
         let original = capture_snapshot()?;
         let switch = Switch::plan(profile)?;
         switch.check()?;
+        if switch.already_applied {
+            return Ok(());
+        }
         if let Err(apply_error) = apply_native_configuration(&switch.native) {
             return rollback_after_failure(&original, apply_error);
         }
@@ -196,6 +200,7 @@ struct Switch {
     output: ModeCandidate,
     desired: WindowsDisplaySnapshot,
     native: NativeConfiguration,
+    already_applied: bool,
 }
 
 impl Switch {
@@ -292,12 +297,15 @@ impl Switch {
             })?
             .scaling = scaling_for_sizes(scaling, game_size, output_size);
 
+        let already_applied = exact_topology_semantics_equal(&desired, &current);
+
         Ok(Self {
             stable_id: target.stable_id.clone(),
             game_size,
             output,
             native: native_from_snapshot(&desired, Awareness::Plain)?,
             desired,
+            already_applied,
         })
     }
 
@@ -871,6 +879,7 @@ fn display_from_target(
         available_modes,
         primary,
         scaling_driver: None,
+        vibrance_driver: None,
     })
 }
 
