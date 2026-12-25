@@ -33,7 +33,8 @@ use crate::{
     words::{Tone, explain},
 };
 
-/// Always the same, so that nothing moves from one step to the next, or while someone searches.
+/// Always the same, so that nothing moves from one step to the next, or while someone searches. Only
+/// a small window makes it less, and then the part between the title and the buttons scrolls.
 const HEIGHT: gpui::Pixels = px(500.);
 
 pub enum AddGameEvent {
@@ -616,6 +617,10 @@ impl Render for AddGame {
         let problem = problem(&self.model, cx);
         div()
             .relative()
+            // A dialog with a height of its own only shrinks inside a column.
+            .flex()
+            .flex_col()
+            .max_w_full()
             .max_h_full()
             .child(dialog)
             .children(problem.map(|problem| problem.left(px(12.)).right(px(12.)).bottom(px(68.))))
