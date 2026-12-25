@@ -1,6 +1,6 @@
 [package]
 name = "stretchedx"
-version = "0.1.0"
+version = "1.0.0"
 description = "A gaming-first desktop display profile manager"
 authors = ["Stretched X contributors"]
 license = "GPL-3.0-only"
