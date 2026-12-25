@@ -76,6 +76,9 @@ pub struct Display {
     /// Whose graphics driver Stretched X can turn full-screen scaling on in for this monitor.
     #[serde(default)]
     pub scaling_driver: Option<GpuVendor>,
+    /// Whether that driver stretches over the whole monitor right now, whoever set it.
+    #[serde(default)]
+    pub scaling_on: bool,
     /// Whose graphics driver Stretched X can change color vibrance in for this monitor.
     #[serde(default)]
     pub vibrance_driver: Option<GpuVendor>,

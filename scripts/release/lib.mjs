@@ -7,7 +7,7 @@ const labels = ["release/patch", "release/minor", "release/major"];
 const headings = { new: "New", improved: "Improved", fixed: "Fixed" };
 
 export const platforms = {
-  "windows-x64": { archive: "zip" },
+  "windows-x64": { archive: "zip", installer: true },
   "linux-x64": { archive: "tar.gz" },
 };
 
@@ -127,13 +127,21 @@ export function releaseNotes(changelog, version, { pending = false } = {}) {
 export const archiveName = (version, platform) =>
   `stretchedx-${checked(version)}-${platform}.${platforms[platform].archive}`;
 
+/** For people on Windows. */
+export const installerName = (version, platform) =>
+  `stretchedx-${checked(version)}-${platform}-setup.exe`;
+
 /** For the updater: the program alone. */
 export const updateName = (version, platform) =>
   `stretchedx-${checked(version)}-${platform}.update`;
 
 export function assetNames(version) {
   return Object.keys(platforms)
-    .flatMap((platform) => [archiveName(version, platform), updateName(version, platform)])
+    .flatMap((platform) => [
+      archiveName(version, platform),
+      updateName(version, platform),
+      ...(platforms[platform].installer ? [installerName(version, platform)] : []),
+    ])
     .sort();
 }
 

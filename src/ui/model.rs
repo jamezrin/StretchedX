@@ -263,7 +263,7 @@ impl Model {
         &self.settings
     }
 
-    /// The games that automation switched for. One that was applied by hand is not among them.
+    /// The games that automation switched for. One that is being tested is not among them.
     pub fn running(&self) -> &BTreeSet<Uuid> {
         &self.running
     }
@@ -623,15 +623,6 @@ impl Model {
         }
     }
 
-    pub fn apply(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected {
-            self.change_screen(
-                cx,
-                move |service| async move { service.apply_profile(id).await },
-            );
-        }
-    }
-
     pub fn test(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected {
             self.change_screen(
@@ -641,6 +632,7 @@ impl Model {
         }
     }
 
+    /// Leaves the screen of a test that could not be undone for later.
     pub fn keep_test(&mut self, cx: &mut Context<Self>) {
         self.change_screen(cx, |service| async move { service.keep_test().await });
     }

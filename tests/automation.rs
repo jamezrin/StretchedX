@@ -18,7 +18,7 @@ use stretchedx_lib::{
     error::AppError,
     process::{
         ExecutableCaseSensitivity, InFront, ProcessInfo, ProcessSnapshot, ProcessWatcher,
-        executable_matches,
+        executable_matches, is_passing_window,
     },
     storage::RecoveryJournal,
 };
@@ -749,6 +749,51 @@ async fn going_on_to_another_monitor_ends_the_wait() {
     assert!(!engine.wait_is_over(InFront::Other));
     engine.reconcile(away()).await;
     assert_eq!(backend.screen(), "A");
+}
+
+#[test]
+fn the_alt_tab_switcher_the_taskbar_and_the_start_menu_are_not_another_program() {
+    for (program, class) in [
+        // Alt+Tab in Windows 11, Windows 10 and the classic one.
+        ("explorer.exe", "XamlExplorerHostIslandWindow"),
+        ("Explorer.EXE", "MultitaskingViewFrame"),
+        ("explorer.exe", "TaskSwitcherWnd"),
+        ("explorer.exe", "ForegroundStaging"),
+        ("explorer.exe", "Shell_TrayWnd"),
+        ("explorer.exe", "Shell_SecondaryTrayWnd"),
+        ("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+        ("SearchHost.exe", "Windows.UI.Core.CoreWindow"),
+    ] {
+        assert!(is_passing_window(program, class), "{program} {class}");
+    }
+    for (program, class) in [
+        ("explorer.exe", "CabinetWClass"),
+        ("explorer.exe", "Progman"),
+        ("explorer.exe", "WorkerW"),
+        ("notepad.exe", "Notepad"),
+        ("game.exe", "Windows.UI.Core.CoreWindow"),
+    ] {
+        assert!(!is_passing_window(program, class), "{program} {class}");
+    }
+}
+
+#[tokio::test]
+async fn picking_a_window_switches_only_for_one_on_the_monitor_of_the_game() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+
+    for (snapshot, screen) in [
+        (both_running_on(InFront::Process(1), "display-1"), "A"),
+        (both_running(InFront::Unclear), "A"),
+        (both_running_on(InFront::Other, "display-2"), "A"),
+        (both_running(InFront::Unclear), "A"),
+        (both_running_on(InFront::Other, "display-1"), "desktop"),
+        (both_running(InFront::Unclear), "desktop"),
+        (both_running_on(InFront::Process(1), "display-1"), "A"),
+    ] {
+        engine.reconcile(snapshot.clone()).await;
+        assert_eq!(backend.screen(), screen, "{snapshot:?}");
+    }
 }
 
 #[test]

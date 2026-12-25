@@ -185,7 +185,8 @@ async fn a_restart_waits_for_the_game(cx: &mut TestAppContext) {
     screen
         .until(cx, |model| matches!(model.update_state(), Update::Ready(_)))
         .await;
-    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.watch();
+    screen.programs.start("RustClient.exe");
     screen.until(cx, |model| !model.can_restart()).await;
     let mut view = settings(&screen, cx).await;
     assert!(view.says("once your game is closed"));

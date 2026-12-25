@@ -50,17 +50,18 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      # Not into assets/, which has the icons and fonts.
       - name: Get the programs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: stretchedx-*
-          path: assets
+          path: programs
           merge-multiple: true
 
       - name: Check that these are the files of a release
         run: |
-          node scripts/release/cli.mjs check-assets --version "$VERSION" --assets assets
-          (cd assets && LC_ALL=C sha256sum stretchedx-*) > SHA256SUMS
+          node scripts/release/cli.mjs check-assets --version "$VERSION" --assets programs
+          (cd programs && LC_ALL=C sha256sum stretchedx-*) > SHA256SUMS
 
       - name: Record where the programs were built
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -89,7 +90,7 @@ jobs:
             echo "::error::The tag $tag exists without a release. Find out why before deleting it."
             exit 1
           fi
-          gh release create "$tag" assets/* SHA256SUMS --prerelease --latest=false \
+          gh release create "$tag" programs/* SHA256SUMS --prerelease --latest=false \
             --target "$REF" --title "$tag" --notes-file notes.md
 
       # What the Release workflow publishes has to match this.

@@ -1,6 +1,6 @@
 [
   {
-    "version": "0.1.0",
+    "version": "1.0.0",
     "description": "This is the first release of Stretched X. It keeps a screen setup for each of your PC games, from any launcher, and puts your desktop back when you stop playing.",
     "changes": [
       {
@@ -9,15 +9,23 @@
       },
       {
         "kind": "new",
-        "text": "Test a game's settings for 15 seconds. Your desktop comes back by itself unless you keep the change."
+        "text": "Test a game's settings for 15 seconds. Your desktop comes back by itself."
       },
       {
         "kind": "new",
-        "text": "Turn on full-screen scaling in your graphics driver from the game's page. It works on NVIDIA cards. On AMD cards it is experimental and nobody has tried it yet, so please tell us how it goes."
+        "text": "Turn on full-screen scaling in your graphics driver from the game's page. If it is on already, your driver is left as it is, so the monitor doesn't go dark for that. It works on NVIDIA cards. On AMD cards it is experimental and nobody has tried it yet, so please tell us how it goes."
       },
       {
         "kind": "new",
         "text": "Give a game its own color vibrance on NVIDIA and AMD cards. Your own setting comes back with your desktop."
+      },
+      {
+        "kind": "new",
+        "text": "On Windows, a game can have its settings only while it is in front. Your desktop comes back when you go to another window on the same monitor. Alt+Tab by itself and windows on other monitors change nothing."
+      },
+      {
+        "kind": "new",
+        "text": "On Windows, an installer puts Stretched X in the Start menu. It needs no administrator rights."
       },
       {
         "kind": "new",

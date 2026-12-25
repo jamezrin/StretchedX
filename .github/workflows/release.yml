@@ -101,10 +101,10 @@ jobs:
             exit 1
           fi
           gh release download "v$VERSION" --pattern SHA256SUMS
-          gh release download "v$VERSION" --pattern 'stretchedx-*' --dir assets
+          gh release download "v$VERSION" --pattern 'stretchedx-*' --dir programs
           echo "$sums  SHA256SUMS" | sha256sum --check
-          (cd assets && LC_ALL=C sha256sum stretchedx-* | cmp - ../SHA256SUMS)
-          node scripts/release/cli.mjs check-assets --version "$VERSION" --assets assets
+          (cd programs && LC_ALL=C sha256sum stretchedx-* | cmp - ../SHA256SUMS)
+          node scripts/release/cli.mjs check-assets --version "$VERSION" --assets programs
           test "$(node scripts/release/cli.mjs version)" = "version=$VERSION"
 
       # It is there before the release becomes the latest one, which is where the app looks.
@@ -113,7 +113,7 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          node scripts/release/cli.mjs feed --version "$VERSION" --assets assets \
+          node scripts/release/cli.mjs feed --version "$VERSION" --assets programs \
             --repository "$GH_REPO" --out latest.json
           gh release upload "v$VERSION" latest.json --clobber
 

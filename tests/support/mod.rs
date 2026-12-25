@@ -128,6 +128,7 @@ impl DisplayBackend for FakeBackend {
             available_modes: vec![DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?],
             primary: true,
             scaling_driver: None,
+            scaling_on: false,
             vibrance_driver: None,
         }])
     }
@@ -354,6 +355,7 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         available_modes: modes,
         primary: id == "display-1",
         scaling_driver: None,
+        scaling_on: false,
         vibrance_driver: None,
     }
 }

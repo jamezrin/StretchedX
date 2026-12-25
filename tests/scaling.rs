@@ -76,6 +76,10 @@ impl ScalingDriver for FakeDriver {
         Ok(self.monitors.lock().unwrap().clone())
     }
 
+    fn fills_screen(&self, setting: &Value) -> bool {
+        setting == "full" || setting == "full on the display"
+    }
+
     fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
         self.set(display_id, json!("full"))
     }
@@ -151,6 +155,53 @@ async fn a_driver_is_only_touched_for_a_stretch_that_someone_asked_for() {
     }
 
     assert!(driver.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_driver_that_fills_the_screen_already_is_left_alone() {
+    let driver = FakeDriver::new(GpuVendor::Nvidia, &["display-1"]);
+    let (backend, failures) = scaled(&FakeBackend::default(), &[&driver]);
+    assert!(!backend.list_displays().await.unwrap()[0].scaling_on);
+
+    for setting in ["full", "full on the display"] {
+        driver.monitors.lock().unwrap()[0].1 = json!(setting);
+        assert!(backend.list_displays().await.unwrap()[0].scaling_on);
+        let before = play(&backend, &stretched("game.exe")).await;
+        assert!(before.driver_scaling.is_empty());
+        backend.restore(&before).await.unwrap();
+    }
+
+    assert!(driver.writes().is_empty() && failures.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_game_does_not_forget_the_setting_from_before_the_first() {
+    let folder = TempDir::new().unwrap();
+    let journal = || RecoveryJournal::new(folder.path().join("recovery.json"));
+    let driver = FakeDriver::new(GpuVendor::Nvidia, &["display-1"]);
+    let (backend, _) = scaled(&FakeBackend::default(), &[&driver]);
+    let mut engine = AutomationEngine::with_case_sensitivity(
+        backend,
+        journal(),
+        vec![stretched("first.exe"), stretched("second.exe")],
+        ExecutableCaseSensitivity::Insensitive,
+    );
+    let first = ProcessInfo::new(1, "first.exe");
+    let second = ProcessInfo::new(2, "second.exe");
+    engine
+        .reconcile(ProcessSnapshot::new(vec![first.clone()]))
+        .await;
+    engine
+        .reconcile(ProcessSnapshot::new(vec![first, second]))
+        .await;
+
+    // The second game finds the driver as the first one left it.
+    let saved = journal().load().unwrap().unwrap();
+    assert_eq!(saved.driver_scaling[0].setting, json!("aspect"));
+    engine.reconcile(ProcessSnapshot::new(Vec::new())).await;
+
+    assert_eq!(driver.writes(), ["display-1=full", "display-1=aspect"]);
+    assert!(journal().load().unwrap().is_none());
 }
 
 #[tokio::test]

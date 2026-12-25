@@ -58,6 +58,9 @@ report. Nobody has written down yet what the monitor showed.
 | Full-screen in the driver, then Windows' Stretch | 1 Identity | 2 GPU, full-screen |
 
 - The driver's setting outlives Windows' request, so Stretched X has to change it there.
+- Changing the driver from 1 to 2 made a monitor go dark for a second, on the maintainer's computer.
+  With the driver left on 1, Windows' Stretch alone gave the same picture without that. So Stretched X
+  leaves the driver alone when it reports 1 or 2.
 - Stretched X switches Windows first, because only then do both report a stretch.
 - With flags 0, `NvAPI_DISP_SetDisplayConfig` said "OK" and did not always change the setting. With
   `NV_DISPLAYCONFIG_SAVE_TO_PERSISTENCE` it did. Stretched X uses that and reads the setting again.
@@ -116,7 +119,7 @@ journal:
 2. In Stretched X, choose the non-primary display and an enumerated game resolution, output
    resolution, and refresh rate.
    For two different sizes, choose **Custom** under **Shape**, and Stretch or Fit.
-3. Select **Apply now**.
+3. Select **Test for 15 seconds**, or start the game to have more time for the next steps.
 4. Confirm the selected display reaches the requested source/output sizes and refresh.
 5. Confirm the unrelated display retains its resolution, refresh, rotation, and active state. Its
    desktop position may change: Windows allows no gaps between displays, so it moves a neighbour
@@ -129,9 +132,9 @@ snapshot.
 ### 2. Primary and position preservation
 
 1. Make the left-most display primary and place the other display above or to the right of it.
-2. Apply and restore a profile on the non-primary display.
+2. Start and close a game whose profile is on the non-primary display.
 3. Repeat on the primary display.
-4. After both apply and restore, inspect Windows Display Settings and confirm the primary display,
+4. After both the switch and the restore, inspect Windows Display Settings and confirm the primary display,
    orientation, and path order did not change. After restore, confirm the signed desktop coordinates
    too.
 
@@ -141,7 +144,7 @@ position is exactly the baseline value.
 ### 3. Unsupported mode validation
 
 1. On the game's page choose **Custom** and type a game size that the monitor does not list.
-2. Confirm the game's page names the size that does not work, then select **Apply now**.
+2. Confirm the game's page names the size that does not work, then select **Test for 15 seconds**.
 3. Watch both displays, and look for the error in **Copy diagnostics**.
 
 Pass: Stretched X returns `unlisted_game_size`, never calls the applying configuration, produces
@@ -196,7 +199,11 @@ next start tries again. Keeping the screen renames the journal, so that it ends 
 4. Repeat with the game itself, and once while force-terminating Stretched X during the game and
    starting it again.
 
-Pass: the picture fills the screen, and the driver's setting is back each time. With an AMD card,
+5. Set the driver to full-screen, once performed on the GPU and once on the display, and repeat the
+   test with the switch on.
+
+Pass: the picture fills the screen, and the driver's setting is back each time. In step 5 the page
+says that it is already on, and the monitor does not go dark for longer than with the switch off. With an AMD card,
 please report the result with the issue form for it.
 
 ### 8. Clone-topology safety
@@ -212,6 +219,7 @@ group or change either display. v0.1 does not synthesize a new source or restruc
 1. On the game's page choose **While it’s in front**, start the game and note its settings are on.
 2. Go to another window with Alt+Tab, wait two seconds, and go back. Do this five times.
 3. Pass quickly through another window, and open the Start menu.
+   Hold Alt+Tab open for five seconds, let go on the game again, and click the taskbar.
 4. Close the game while it is behind another window, and once while it is in front.
 5. Repeat with the game in exclusive full screen, borderless and in a window, and once with full-screen
    scaling in the graphics driver turned on.
@@ -223,7 +231,8 @@ group or change either display. v0.1 does not synthesize a new source or restruc
    the second monitor.
 
 Pass for steps 1 to 5: the desktop is back exactly each time another window is in front on the game's monitor, and
-the game's settings are on each time the game is in front. The screen never switches back and forth by itself, the game does not crash or stay
+the game's settings are on each time the game is in front. Alt+Tab, the Start menu and the taskbar switch
+nothing by themselves. The screen never switches back and forth by itself, the game does not crash or stay
 minimised, and `recovery.json` is there only while the game's settings are on.
 
 Pass for step 6: the short visits do not switch the screen, the long ones switch it once each way after

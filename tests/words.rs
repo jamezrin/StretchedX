@@ -135,6 +135,7 @@ fn display(id: &str) -> Display {
         available_modes: vec![mode("1440x1080", 144_000), mode("1920x1080", 144_000)],
         primary: true,
         scaling_driver: None,
+        scaling_on: false,
         vibrance_driver: None,
     }
 }
@@ -605,11 +606,11 @@ fn a_test_asks_until_when_or_what_to_do_when_it_cannot_end() {
     assert_eq!(test_question(&testing(None, true)), None);
     assert_eq!(
         test_question(&testing(Some(2), false)).unwrap(),
-        "Your desktop comes back in 2 seconds unless you keep it."
+        "Your desktop comes back in 2 seconds."
     );
     assert_eq!(
         test_question(&testing(Some(1), false)).unwrap(),
-        "Your desktop comes back in 1 second unless you keep it."
+        "Your desktop comes back in 1 second."
     );
     assert_eq!(
         test_question(&testing(Some(9), true)).unwrap(),

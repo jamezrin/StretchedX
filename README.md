@@ -21,10 +21,12 @@ Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, V
 
 Download the newest version from the [releases](https://github.com/jamezrin/StretchedX/releases/latest). If there is none yet, [build it yourself](#build-and-test).
 
-- **Windows:** get the file that ends in `-windows-x64.zip`, unpack it to a folder of your own, such as `%LOCALAPPDATA%\Programs\StretchedX`, and start `stretchedx.exe`. The program is not signed for Windows, so SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**.
+- **Windows:** get the file that ends in `-windows-x64-setup.exe` and run it. It installs Stretched X for you alone, needs no administrator rights and adds it to the Start menu. It is not signed for Windows, so SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**. If you would rather not install anything, unpack the file that ends in `-windows-x64.zip` to a folder of your own and start `stretchedx.exe`.
 - **Linux:** get the file that ends in `-linux-x64.tar.gz`, unpack it to a folder of your own, such as `~/.local/opt`, and start `stretchedx`. It needs glibc 2.39 or newer, which is in Ubuntu 24.04 and everything of about that age.
 
 The files that end in `.update` are for the app itself. You do not need them.
+
+**To remove it** on Windows, quit Stretched X first and then uninstall it in Windows' settings. Your games and settings are kept in `%APPDATA%\com.jamezrin.stretchedx`; delete that folder too if you do not want them.
 
 **To update,** open **Settings** and select **Check for updates**. Stretched X shows what is new, downloads the new version, and starts again as that version when you tell it to. While a game's settings are on, the restart waits. If the program is in a folder where you may not change files, such as `Program Files`, replace it by hand. What changed in each version is in the [releases](https://github.com/jamezrin/StretchedX/releases) and in [`changelog.json`](changelog.json).
 
@@ -62,7 +64,7 @@ The tests open the real window on a pretend screen, press its buttons and read i
 1. Select **Add game**. The list shows the programs that are running now and your installed Steam games. Type to search it.
 2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
 3. Check the name, the program Stretched X watches for, and the shape, then select **Add game**. For a Steam game that is not running, Stretched X fills in the program Steam starts, or the only one in the game's folder. If that is a launcher or there is any doubt, it asks you instead. A game can have several programs, such as a launcher and the game itself.
-4. On the game's page, select **Test for 15 seconds**. Your desktop comes back by itself unless you keep the change.
+4. On the game's page, select **Test for 15 seconds**. Your desktop comes back by itself. There is nothing else to turn on: the settings count from the next time the game starts.
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
@@ -70,14 +72,14 @@ The screen changes when any of those programs starts and changes back when the l
 
 **Stretch needs full-screen scaling in your graphics driver.** Windows treats scaling as a wish, and the driver's own setting wins. On a game's page you can:
 
-- switch on **Turn on full-screen scaling**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver refuses, the game is still switched for.
+- switch on **Turn on full-screen scaling**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver is on full-screen already, nothing is changed there. If the driver refuses, the game is still switched for.
 - select **Change manually** and turn it on yourself, with the steps shown there. This is the only way on cards other than NVIDIA's and AMD's, where the link is called **Show me how**.
 
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
 **Color vibrance can change with the game.** On NVIDIA and AMD cards, **Vibrance** offers one-click presets (`50%` is neutral, `100%` is maximum boost) plus **Custom** for any percentage from `0%` to `100%`, and previews the change on the test card's color bars. Leave it on **Unchanged** to keep your desktop's vibrance, or leave **Shape** on **Native** if you only want vibrance for a game. Your own vibrance setting comes back with your desktop.
 
-**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window on the game's monitor, your desktop comes back after about a second, and the game's settings are on again when you return. A window on another monitor changes nothing: the game's screen stays as it is while you are there. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
+**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window on the game's monitor, your desktop comes back after about a second, and the game's settings are on again when you return. A window on another monitor changes nothing: the game's screen stays as it is while you are there. Alt+Tab, the taskbar and the Start menu change nothing either, until you pick a window. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
 
 ## Linux: launch options for Steam
 
@@ -139,7 +141,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   storage/         profiles, settings and the recovery file
 src/rules/         shapes, choices and new games, as plain functions
 src/words.rs       what the window says about a state or a problem
-src/system/        one copy only, starting with Windows, the tray
+src/system/        one copy only, starting with Windows, the tray, the installed copy
 src/update/        new versions from GitHub, and putting them in place
 src/ui/            the window
   model.rs         what it shows and can do; goes on while the window is closed
@@ -156,8 +158,8 @@ Each backend reports what it can do, and the window only offers that.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
-- There is no installer, and the Windows program is not signed for Windows.
-- Updating itself was tried on Linux only. There are no programs for ARM.
+- The Windows program and its installer are not signed for Windows.
+- There are no programs for ARM.
 
 ## Licence
 

@@ -78,7 +78,8 @@ async fn restore_shows_only_when_there_is_something_to_restore(cx: &mut TestAppC
 async fn restore_puts_the_desktop_back(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let screen = open(backend.clone(), vec![game("Rust")], cx).await;
-    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.watch();
+    screen.programs.start("game.exe");
     let mut window = screen.see(cx, |window| window.has("restore")).await;
 
     window.press("restore");
@@ -276,7 +277,8 @@ async fn closing_quits_when_the_setting_says_so(cx: &mut TestAppContext) {
 async fn a_refused_quit_opens_the_window_and_says_why(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let screen = open(backend.clone(), vec![game("Rust")], cx).await;
-    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.watch();
+    screen.programs.start("game.exe");
     screen.see(cx, |window| window.has("restore")).await;
     screen.window(cx).cx.simulate_close();
     screen.wait(cx, |cx| cx.windows().is_empty()).await;
@@ -354,10 +356,12 @@ async fn a_failed_switch_notifies_only_when_nobody_is_looking(cx: &mut TestAppCo
 #[gpui::test]
 async fn the_system_ending_the_app_still_saves_and_restores(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
-    let [playing, other] = [game("Rust"), game("Quake")];
+    let [playing, mut other] = [game("Rust"), game("Quake")];
+    other.game.executable_matchers[0].executable_name = "quake.exe".into();
     let id = other.id;
     let screen = open(backend.clone(), vec![playing, other], cx).await;
-    screen.model.update(cx, |model, cx| model.apply(cx));
+    screen.watch();
+    screen.programs.start("game.exe");
     screen
         .until(cx, |model| {
             !model.status().unwrap().active_profile_ids.is_empty()

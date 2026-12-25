@@ -44,7 +44,7 @@ fn seconds_left(view: &mut View) -> u8 {
     let said = view.the("Timer");
     let left = said
         .strip_prefix("Your desktop comes back in ")
-        .and_then(|rest| rest.strip_suffix(" seconds unless you keep it."));
+        .and_then(|rest| rest.strip_suffix(" seconds."));
     left.and_then(|left| left.parse().ok())
         .unwrap_or_else(|| panic!("{said}"))
 }
@@ -54,7 +54,7 @@ async fn a_test_counts_down_and_goes_back_on_request(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let (screen, mut view) = testing(&backend, cx).await;
 
-    assert_eq!(view.the("AlertDialog"), "Does this look right?");
+    assert_eq!(view.the("AlertDialog"), "Testing Rust’s settings");
     let first = seconds_left(&mut view);
     assert!(first <= 15);
     assert_eq!(view.focus(), "Go back now");
@@ -80,20 +80,13 @@ async fn escape_during_a_test_goes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn keeping_a_test_closes_the_question(cx: &mut TestAppContext) {
-    let backend = FakeBackend::default();
-    let (screen, mut view) = testing(&backend, cx).await;
+async fn a_test_cannot_be_left_on(cx: &mut TestAppContext) {
+    let (_screen, mut view) = testing(&FakeBackend::default(), cx).await;
 
-    // Both buttons are within reach of the keyboard, and nothing else is.
-    view.keys("tab");
-    assert_eq!(view.focus(), "Keep it");
+    assert!(!view.has("keep-test"));
+    // Nothing else is within reach of the keyboard.
     view.keys("tab");
     assert_eq!(view.focus(), "Go back now");
-    view.press("keep-test");
-
-    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
-    assert_eq!(backend.count(RESTORED), 0);
-    assert!(view.has("restore"));
 }
 
 #[gpui::test]
@@ -113,6 +106,28 @@ async fn a_test_that_cannot_be_ended_stays_open_and_says_why(cx: &mut TestAppCon
     view.press("end-test");
     screen.see(cx, |view| !view.has("dialog")).await;
     assert_eq!(backend.count(RESTORED), 2);
+}
+
+/// Otherwise the question would cover the page for good.
+#[gpui::test]
+async fn a_test_that_cannot_be_ended_can_be_left_for_later(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let (screen, mut view) = testing(&backend, cx).await;
+    backend.fail_restore();
+    view.press("end-test");
+    let mut view = screen.see(cx, |view| view.has("keep-test")).await;
+
+    view.keys("tab");
+    assert_eq!(view.focus(), "Keep it");
+    view.keys("tab");
+    assert_eq!(view.focus(), "Go back now");
+    view.press("keep-test");
+
+    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+    assert_eq!(view.the("Status"), "Desktop not restored");
+    backend.allow_restore();
+    view.press("restore");
+    screen.see(cx, |view| !view.has("restore")).await;
 }
 
 #[gpui::test]
@@ -320,6 +335,26 @@ async fn stretched_x_turns_on_scaling_for_those_who_ask(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_driver_that_stretches_already_is_not_said_to_need_it(cx: &mut TestAppContext) {
+    const ALREADY: &str =
+        "This is already on in your NVIDIA driver, so nothing has to change there.";
+    let mut monitor = display("display-1", "LG UltraGear", &[(2560, 1440), (1920, 1440)]);
+    monitor.scaling_driver = Some(GpuVendor::Nvidia);
+    monitor.scaling_on = true;
+    let backend = FakeBackend::with_displays(vec![monitor]);
+    let screen = open(backend, vec![game("Rust")], cx).await;
+    let mut view = window(&screen, cx);
+
+    assert!(view.says(ALREADY) && !view.says("Stretch needs this"));
+    assert!(view.has("use-driver-scaling"));
+
+    // While a game's settings are on, it may be Stretched X that turned it on.
+    view.press("test");
+    screen.until(cx, |model| model.countdown().is_some()).await;
+    assert!(!view.says(ALREADY) && view.says("Stretch needs this"));
+}
+
+#[gpui::test]
 async fn scaling_can_still_be_turned_on_by_hand(cx: &mut TestAppContext) {
     let screen = open(on_a_card_by(GpuVendor::Nvidia), vec![game("Rust")], cx).await;
     let mut view = window(&screen, cx);
@@ -402,9 +437,10 @@ async fn changed_monitors_are_asked_about_each_time(cx: &mut TestAppContext) {
     window(&screen, cx).press("restore");
     let mut view = screen.see(cx, |view| view.has("dialog")).await;
     view.press("keep-desktop");
-    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+    screen.see(cx, |view| !view.has("dialog")).await;
 
-    view.press("apply");
+    screen.watch();
+    screen.programs.start("game.exe");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
     view.press("restore");
 

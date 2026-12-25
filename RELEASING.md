@@ -23,7 +23,7 @@ The notes of a release come only from [`changelog.json`](changelog.json). The ap
 ## The way
 
 1. Open a pull request from `develop` into `main`.
-2. Add **one** of `release/patch`, `release/minor` and `release/major`. The version is counted from the newest published tag, not from `Cargo.toml`. The first release is `0.1.0`, with `release/minor`.
+2. Add **one** of `release/patch`, `release/minor` and `release/major`. The version is counted from the newest published tag, not from `Cargo.toml`. The first release is `1.0.0`, with `release/major`.
 3. **Prepare release** runs the checks, builds the program for Windows and Linux as that version, and publishes a prerelease `vX.Y.Z`. It comments on the pull request when it is ready. Every push builds it again.
 4. Try it. For a change that touches switching, that includes the [hardware checklist](docs/testing/windows-displayconfig.md).
 5. Merge with a **merge commit**. **Prepare release** opens a pull request from `release/X.Y.Z` that has the version and the date, and builds its candidate.
@@ -39,6 +39,7 @@ A fix that cannot wait takes the same way from a branch that starts at `main`, w
 
 | File | For |
 | --- | --- |
+| `stretchedx-X.Y.Z-windows-x64-setup.exe` | People. Installs the program on Windows, from [`installer.iss`](scripts/release/installer.iss) |
 | `stretchedx-X.Y.Z-windows-x64.zip`, `stretchedx-X.Y.Z-linux-x64.tar.gz` | People |
 | `stretchedx-X.Y.Z-….update` | The app: the program alone |
 | `latest.json` | The app: the version, its notes, and the size and SHA-256 of each `.update` file, signed. Only a published release has it |
@@ -49,6 +50,8 @@ GitHub also records which workflow run built them: `gh attestation verify FILE -
 ## Updates in the app
 
 The app reads `latest.json` from the latest release, which is never a prerelease. It checks the signature with [`src/update/public-key.txt`](src/update/public-key.txt), and takes only a higher version. The program is downloaded next to the running one, compared with its hash, and put in place when the app ends. See [`src/update/`](src/update/mod.rs).
+
+An updater that does not work cannot be repaired by an update. So [**Update test**](.github/workflows/update-test.yml) updates real programs on Windows, unpacked and installed, whenever a pull request changes something it depends on. It can also be started by hand.
 
 The private key is the secret `UPDATE_SIGNING_KEY` of the `production` environment. **Keep a copy of it somewhere safe.** GitHub does not show it again, and without it the installed apps can never be updated: they only trust this key. To replace it, publish a release that has the new public key but is still signed with the old one. The workflow refuses a key that does not belong to the public key it finds, so do that one by hand.
 
