@@ -15,7 +15,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::theme::{
-    EDGE, FONT, INK, LINE, ON_INK, RAISE, SIGNAL, SIGNAL_INK, SOFT, STRONG, TEXT_SIZE,
+    EDGE, FONT, INK, LINE, ON_INK, PANEL, RAISE, SIGNAL, SIGNAL_INK, SOFT, STRONG, TEXT_SIZE,
 };
 
 actions!(
@@ -44,11 +44,22 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .items_center()
         .occlude()
         .tab_index(0)
-        .focus_visible(|style| style.shadow(vec![focus_ring()]))
+        .focus_visible(|style| style.shadow(focus_ring()))
 }
 
-fn focus_ring() -> BoxShadow {
-    BoxShadow::new(px(0.), px(0.), rgb(SIGNAL).into()).spread_radius(px(2.))
+fn ring(colour: u32, width: f32) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), rgb(colour).into()).spread_radius(px(width))
+}
+
+/// A shadow is drawn behind the whole control. Many have no surface of their own, so the inside is
+/// covered again, or their text would be on the ring's colour.
+fn focus_ring() -> Vec<BoxShadow> {
+    vec![ring(SIGNAL, 2.), ring(PANEL, 0.)]
+}
+
+/// Around something in the ring's own colour, which needs a gap to be seen.
+fn wide_focus_ring() -> Vec<BoxShadow> {
+    vec![ring(SIGNAL, 4.), ring(PANEL, 2.)]
 }
 
 /// A button as wide as the list it is in, which would cut off a ring around it.
@@ -57,7 +68,7 @@ pub fn row(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful
         .w_full()
         .rounded(px(5.))
         .focus_visible(|style| {
-            let mut ring = focus_ring();
+            let mut ring = ring(SIGNAL, 2.);
             ring.inset = true;
             style.shadow(vec![ring])
         })
@@ -281,6 +292,7 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stat
     let label = label.into();
     button(id, label.clone())
         .rounded(px(5.))
+        .focus_visible(|style| style.shadow(wide_focus_ring()))
         .bg(rgb(SIGNAL))
         .text_color(rgb(SIGNAL_INK))
         .font_weight(STRONG)
