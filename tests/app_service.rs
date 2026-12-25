@@ -790,6 +790,48 @@ async fn automation_applies_and_restores_while_unrelated_processes_churn() {
     service.shutdown().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_program_list_is_read_once_a_second_while_no_game_runs() {
+    let temp = TempDir::new().unwrap();
+    let source = Arc::new(CountingSource(AtomicUsize::new(0)));
+    let service = service(&temp, FakeBackend::default(), Arc::default()).await;
+    service.start_automation(source.clone()).await.unwrap();
+
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let before = source.0.load(Ordering::Acquire);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+
+    let looks = source.0.load(Ordering::Acquire) - before;
+    assert!((59..=61).contains(&looks), "{looks} looks in a minute");
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_is_noticed_quickly_although_the_list_is_read_less_often() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &[]).await;
+    // Whatever moment between two looks the game starts at.
+    for wait in [0, 100, 400, 700, 950] {
+        tokio::time::sleep(Duration::from_millis(5_000 + wait)).await;
+        source.start("game.exe");
+        tokio::time::sleep(Duration::from_millis(1_260)).await;
+        assert_eq!(
+            service.get_status().await.active_profile_ids,
+            BTreeSet::from([id]),
+            "{wait} ms"
+        );
+
+        source.stop("game.exe");
+        tokio::time::sleep(Duration::from_millis(1_010)).await;
+        assert!(
+            service.get_status().await.active_profile_ids.is_empty(),
+            "{wait} ms"
+        );
+    }
+    service.shutdown().await.unwrap();
+}
+
 /// A service that watches one game, `game.exe`, and has seen the programs in `running` start.
 async fn watching(
     temp: &TempDir,

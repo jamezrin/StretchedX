@@ -1053,13 +1053,13 @@ impl AppService {
         let weak = Arc::downgrade(&self.inner);
         let task_source = source.clone();
         let handle = tokio::spawn(async move {
-            let mut interval = time::interval(poll_interval);
+            let mut next_look = Duration::ZERO;
             let mut watcher = ProcessWatcher::default();
             let mut watched_epoch = None;
             let mut failed_polls = 0_u32;
             loop {
                 tokio::select! {
-                    _ = interval.tick() => {}
+                    () = time::sleep(next_look) => {}
                     changed = cancelled.changed() => {
                         if changed.is_err() || *cancelled.borrow() {
                             return;
@@ -1067,6 +1067,7 @@ impl AppService {
                         continue;
                     }
                 }
+                next_look = poll_interval;
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
@@ -1115,7 +1116,9 @@ impl AppService {
                     .as_ref()
                     .expect("automation engine is not concurrently owned")
                     .watched_processes(processes);
-                let Some(snapshot) = watcher.observe(watched) else {
+                let change = watcher.observe(watched);
+                next_look = watcher.next_look(poll_interval);
+                let Some(snapshot) = change else {
                     continue;
                 };
                 let mut engine = {

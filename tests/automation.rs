@@ -2,6 +2,7 @@ use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -583,4 +584,31 @@ fn watcher_treats_a_game_with_changing_child_processes_as_still_running() {
     assert_eq!(watcher.observe(game(100)), None);
     assert!(watcher.observe(game(101)).is_some());
     assert_eq!(watcher.observe(game(102)), None);
+}
+
+#[test]
+fn watcher_looks_less_often_until_a_game_shows_up() {
+    let regular = Duration::from_millis(500);
+    let slow = Duration::from_secs(1);
+    let quick = Duration::from_millis(250);
+    let empty = ProcessSnapshot::empty();
+    let running = processes(&[(7, "game.exe")]);
+    let mut watcher = ProcessWatcher::debouncer();
+    let mut wait_after = |seen: &ProcessSnapshot| {
+        watcher.observe(seen.clone());
+        watcher.next_look(regular)
+    };
+
+    assert_eq!(wait_after(&empty), regular, "nothing is certain yet");
+    assert_eq!(wait_after(&empty), slow);
+    assert_eq!(wait_after(&running), quick, "a game seems to have started");
+    assert_eq!(wait_after(&empty), slow, "it was gone again");
+    assert_eq!(wait_after(&running), quick);
+    assert_eq!(wait_after(&running), regular, "the game runs");
+    assert_eq!(
+        wait_after(&empty),
+        regular,
+        "a game that restarts itself needs the time"
+    );
+    assert_eq!(wait_after(&empty), slow);
 }
