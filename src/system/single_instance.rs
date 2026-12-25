@@ -70,6 +70,20 @@ pub fn claim(data_directory: &Path, show: bool, token: Option<&str>) -> io::Resu
     }
 }
 
+/// Waits until a copy that is ending has let go of the data folder, or until patience runs out. An
+/// update starts the new program while the old one still ends, and must not take it for a copy that
+/// could show its window.
+pub fn wait_for_ending_copy(data_directory: &Path) {
+    let give_up = Instant::now() + PATIENCE * 2;
+    while Instant::now() < give_up {
+        let lock = File::open(data_directory.join("running.lock"));
+        if !lock.is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock))) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[cfg(unix)]
 const SOCKET: &str = "running.sock";
 

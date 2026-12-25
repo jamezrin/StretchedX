@@ -3,7 +3,14 @@
 //! This outlives the window, which is destroyed whenever it is closed. Edits show at once and are
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
-use std::{collections::BTreeSet, future::Future, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    future::Future,
+    path::Path,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures::{
     FutureExt as _,
@@ -22,6 +29,7 @@ use crate::{
     programs::Program,
     rules::new_game::{NewGame, new_game_profile},
     settings::AppSettings,
+    update::{Release, Update},
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
 };
 
@@ -29,6 +37,7 @@ use crate::{
 const KEPT_PROBLEMS: usize = 20;
 /// Windows waits five seconds for a program when someone signs out.
 const END_WITHIN: Duration = Duration::from_secs(4);
+const LOOK_FOR_UPDATES_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What has to happen outside the window: in the tray, to the window itself, or on another thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +48,8 @@ pub enum Command {
     CloseWindow,
     Restore,
     Quit,
+    /// Quits and starts again, as the new version if there is one.
+    Restart,
     Event(AppEvent),
 }
 
@@ -70,6 +81,19 @@ enum Origin {
 pub type ChooseProgram =
     Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
 
+/// Finds the newest release, if it is newer than this one.
+pub type LookForRelease = Arc<dyn Fn() -> Result<Option<Release>, AppError> + Send + Sync>;
+
+/// Makes a release ready to take the place of this one when the app ends.
+pub type DownloadRelease = Arc<dyn Fn(&Release) -> Result<(), AppError> + Send + Sync>;
+
+/// How to get a new version. Both take a moment.
+#[derive(Clone)]
+pub struct Updates {
+    pub look: LookForRelease,
+    pub download: DownloadRelease,
+}
+
 pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
 
 /// What only the system around the app can do. By default it can do nothing.
@@ -88,6 +112,8 @@ pub struct System {
     pub find_games: Arc<dyn Fn() -> FoundGames + Send + Sync>,
     /// Looks for the program an installed Steam game runs as. This takes a moment.
     pub find_program: FindProgram,
+    /// `None` where this program cannot replace itself.
+    pub updates: Option<Updates>,
 }
 
 impl Default for System {
@@ -104,6 +130,7 @@ impl Default for System {
             choose_program: None,
             find_games: Arc::new(FoundGames::default),
             find_program: Arc::new(|_| None),
+            updates: None,
         }
     }
 }
@@ -142,6 +169,9 @@ pub struct Model {
     problem: Option<Problem>,
     problems: Vec<AppError>,
     busy: bool,
+    update: Update,
+    /// When someone or the app itself last looked for an update.
+    looked_for_update: Option<Instant>,
 }
 
 impl Model {
@@ -173,6 +203,8 @@ impl Model {
             problem: None,
             problems: Vec::new(),
             busy: false,
+            update: Update::default(),
+            looked_for_update: None,
         };
         model.load(cx);
         model.refresh_displays(cx);
@@ -777,6 +809,94 @@ impl Model {
             if std::mem::take(&mut model.look_again) {
                 model.refresh_displays(cx);
             }
+        });
+    }
+
+    /// Whether this program can get a new version by itself.
+    pub fn can_update(&self) -> bool {
+        self.system.updates.is_some()
+    }
+
+    pub fn update_state(&self) -> &Update {
+        &self.update
+    }
+
+    /// Whether starting again would change the screen under a running game.
+    pub fn can_restart(&self) -> bool {
+        !self.busy && self.status.as_ref().and_then(restore_action).is_none()
+    }
+
+    /// Looks for a new version because someone asked.
+    pub fn look_for_update(&mut self, cx: &mut Context<Self>) {
+        self.look_for_release(true, cx);
+    }
+
+    /// Looks for a new version once a day, for someone who wants that. There is no timer: this is
+    /// asked while the window is in use.
+    pub fn look_for_update_if_due(&mut self, cx: &mut Context<Self>) {
+        let due = self
+            .looked_for_update
+            .is_none_or(|looked| looked.elapsed() >= LOOK_FOR_UPDATES_EVERY);
+        if self.ready && self.settings.look_for_updates && due {
+            self.look_for_release(false, cx);
+        }
+    }
+
+    fn look_for_release(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let Some(updates) = &self.system.updates else {
+            return;
+        };
+        // What is being downloaded or is ready stays what it is.
+        if matches!(
+            self.update,
+            Update::Looking | Update::Downloading(_) | Update::Ready(_)
+        ) {
+            return;
+        }
+        let look = updates.look.clone();
+        let before = std::mem::replace(&mut self.update, Update::Looking);
+        self.looked_for_update = Some(Instant::now());
+        cx.notify();
+        let work = self.runtime.spawn_blocking(move || look());
+        self.then(cx, work, move |model, found, cx| {
+            match found.unwrap_or_else(|error| Err(stopped(&error))) {
+                Ok(release) => {
+                    model.update = release.map_or(Update::None, Update::Available);
+                    if asked {
+                        model.over(Origin::Action);
+                    }
+                }
+                Err(error) => {
+                    model.update = before;
+                    // Without a connection there is nothing to say to someone who did not ask.
+                    if asked {
+                        model.report(error, Origin::Action, cx);
+                    } else {
+                        model.remember(error);
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        let (Some(updates), Update::Available(release)) = (&self.system.updates, &self.update)
+        else {
+            return;
+        };
+        let (download, release) = (updates.download.clone(), release.clone());
+        self.update = Update::Downloading(release.clone());
+        cx.notify();
+        let wanted = release.clone();
+        let work = self.runtime.spawn_blocking(move || download(&wanted));
+        self.then(cx, work, move |model, done, cx| {
+            let done = done.unwrap_or_else(|error| Err(stopped(&error)));
+            model.update = if done.is_ok() {
+                Update::Ready(release)
+            } else {
+                Update::Available(release)
+            };
+            model.settled(done, Origin::Action, cx);
         });
     }
 

@@ -3,7 +3,14 @@
 //! GPUI cannot hide a window, so closing one destroys it and gives back what the graphics need. The
 //! [`Model`] and the service behind it go on.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures::{
     StreamExt as _,
@@ -17,7 +24,7 @@ use gpui::{
 };
 
 use super::{
-    model::{Command, Model, System},
+    model::{Command, Model, System, Updates},
     shell::{self, Page, Shell},
     text_field::Leave,
     title_bar,
@@ -27,6 +34,7 @@ use crate::{
     error::AppError,
     notice,
     system::single_instance::Listener,
+    update::Updater,
     words::{restore_action, status_line},
 };
 
@@ -63,6 +71,8 @@ pub struct Start {
     pub minimised: bool,
     /// Lets the first window come to the front on Wayland.
     pub token: Option<String>,
+    /// Is set when the app ends only to start again.
+    pub start_again: Arc<AtomicBool>,
 }
 
 /// Runs the interface until someone quits.
@@ -84,6 +94,7 @@ pub fn run(start: Start) {
                 listener,
                 minimised,
                 token,
+                start_again,
             } = start;
             let add_tray = service
                 .runs_in_background()
@@ -99,6 +110,7 @@ pub fn run(start: Start) {
             let model = cx.new(|cx| Model::new(service.clone(), runtime, sender, system, cx));
             let mut windows = Windows::new(model, service, add_tray);
             windows.frees_graphics = true;
+            windows.start_again = start_again;
             cx.spawn(async move |cx| windows.run(commands, cx).await)
                 .detach();
         });
@@ -125,6 +137,7 @@ pub fn system() -> System {
         })),
         find_games: Arc::new(FoundGames::look),
         find_program: Arc::new(|game| find_program(&SteamDiscovery::standard_roots(), game)),
+        updates: updates(),
     }
 }
 
@@ -136,8 +149,18 @@ pub fn system() -> System {
         has_tray: false,
         exe_only: false,
         find_games: Arc::new(FoundGames::look),
+        updates: updates(),
         ..System::default()
     }
+}
+
+fn updates() -> Option<Updates> {
+    let updater = Arc::new(Updater::for_this_program()?);
+    let downloader = updater.clone();
+    Some(Updates {
+        look: Arc::new(move || updater.look()),
+        download: Arc::new(move |release| downloader.download(release)),
+    })
 }
 
 #[cfg(windows)]
@@ -174,6 +197,7 @@ pub struct Windows {
     left: Option<(WindowBounds, Page)>,
     /// Tests have no graphics to give back.
     frees_graphics: bool,
+    start_again: Arc<AtomicBool>,
 }
 
 impl Windows {
@@ -187,6 +211,7 @@ impl Windows {
             window: None,
             left: None,
             frees_graphics: false,
+            start_again: Arc::default(),
         }
     }
 
@@ -271,7 +296,10 @@ impl Windows {
                 }
                 false
             }
-            Command::CloseWindow | Command::Quit => {
+            Command::CloseWindow | Command::Quit | Command::Restart => {
+                // A restart that was refused must not come true with a later quit.
+                let again = command == Command::Restart;
+                self.start_again.store(again, Ordering::Relaxed);
                 self.leave_field(cx);
                 let ended = cx.update(|cx| self.model.update(cx, Model::quit)).await;
                 ended.is_ok() || self.show_or_quit(None, cx).await

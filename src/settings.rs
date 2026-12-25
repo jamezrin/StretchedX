@@ -34,6 +34,9 @@ pub struct AppSettings {
     /// Go on without a window where no icon would show that. [`Self::close_to_tray`] is for the rest.
     #[serde(default)]
     pub run_unseen: bool,
+    /// Ask GitHub for a new version once a day. Without this the app only does so when told to.
+    #[serde(default)]
+    pub look_for_updates: bool,
 }
 
 impl AppSettings {
@@ -63,6 +66,7 @@ impl Default for AppSettings {
             watcher_poll_interval_ms: default_watcher_poll_interval_ms(),
             switch_desktop: false,
             run_unseen: false,
+            look_for_updates: false,
         }
     }
 }

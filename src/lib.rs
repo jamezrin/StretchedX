@@ -13,4 +13,5 @@ pub mod settings;
 pub mod storage;
 pub mod system;
 pub mod ui;
+pub mod update;
 pub mod words;

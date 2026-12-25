@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use stretchedx_lib::system::single_instance::{Claim, Listener, claim};
+use stretchedx_lib::system::single_instance::{Claim, Listener, claim, wait_for_ending_copy};
 use tempfile::TempDir;
 
 fn first(data: &Path) -> Listener {
@@ -166,4 +166,23 @@ mod disturbed {
 
         assert_eq!(requests.recv().unwrap(), None);
     }
+}
+
+/// After an update the new program starts while the old one still ends.
+#[test]
+fn an_updated_program_waits_until_the_old_one_has_ended() {
+    let data = TempDir::new().unwrap();
+    wait_for_ending_copy(data.path());
+    let ending = first(data.path());
+    let folder = data.path().to_owned();
+    let started = thread::spawn(move || {
+        wait_for_ending_copy(&folder);
+        claim(&folder, true, None).unwrap()
+    });
+
+    thread::sleep(Duration::from_millis(200));
+    assert!(!started.is_finished());
+    drop(ending);
+
+    assert!(matches!(started.join().unwrap(), Claim::First(_)));
 }

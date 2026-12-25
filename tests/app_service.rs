@@ -1189,6 +1189,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         watcher_poll_interval_ms: 750,
         switch_desktop: true,
         run_unseen: true,
+        look_for_updates: true,
     };
     service.save_settings(settings.clone()).await.unwrap();
     assert_eq!(service.get_settings().await, settings);
