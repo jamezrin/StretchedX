@@ -61,6 +61,9 @@ enum Origin {
     Restoring,
     /// Quitting, which needs the desktop back. Over once it is.
     Quitting,
+    /// The graphics driver's scaling. It concerns a switch that worked, so it stays until someone
+    /// closes it.
+    Driver,
 }
 
 pub type ChooseProgram =
@@ -337,6 +340,7 @@ impl Model {
                 };
                 self.report(error, origin, cx);
             }
+            AppEvent::DriverScaling(error) => self.report(error, Origin::Driver, cx),
             AppEvent::DesktopRecovered => self.refresh_displays(cx),
         }
         cx.notify();

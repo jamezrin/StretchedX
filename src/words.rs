@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{AppStatus, BackendKind, RecoveryState},
-    domain::{Display, DisplaySettings, GameProfile, Resolution, ScalingMode},
+    backend::scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+    domain::{Display, DisplaySettings, GameProfile, GpuVendor, Resolution, ScalingMode},
     error::{AppError, ErrorCategory},
     process::system_name,
     rules::choices::{screen_for, target_display},
@@ -319,6 +320,13 @@ pub fn size(size: Resolution) -> String {
     format!("{} × {}", size.width, size.height)
 }
 
+pub fn vendor_name(vendor: GpuVendor) -> &'static str {
+    match vendor {
+        GpuVendor::Nvidia => "NVIDIA",
+        GpuVendor::Amd => "AMD",
+    }
+}
+
 /// What to tell someone about a problem. The full message stays in the log and the diagnostics.
 pub fn explain(error: &AppError) -> String {
     match error.code() {
@@ -332,6 +340,12 @@ pub fn explain(error: &AppError) -> String {
         "manual_apply_and_rollback_failed"
         | "display_apply_and_rollback_failed"
         | "apply_and_rollback_failed" => "Stretched X couldn’t put your desktop back.",
+        NOT_TURNED_ON => {
+            "Stretched X couldn’t turn on full-screen scaling in your graphics driver, so the picture may have black bars."
+        }
+        NOT_PUT_BACK => {
+            "Your desktop is back, but Stretched X couldn’t put back your graphics driver’s scaling. Check it in NVIDIA Control Panel or AMD Software."
+        }
         "process_list_failed" => "Stretched X can’t see which games are running. It keeps trying.",
         "invalid_profile_document" => {
             "Stretched X couldn’t read your saved games, so the list is empty. The old file was kept."
@@ -383,8 +397,11 @@ pub fn diagnostics(status: &AppStatus, displays: &[Display], problems: &[AppErro
         ),
     ];
     lines.extend(displays.iter().map(|display| {
+        let driver = display.scaling_driver.map_or_else(String::new, |vendor| {
+            format!(", scaling by {}", vendor_name(vendor))
+        });
         format!(
-            "{}: {} at {} Hz, native {}",
+            "{}: {} at {} Hz, native {}{driver}",
             display.name,
             size(display.current_mode.resolution),
             f64::from(display.current_mode.refresh_rate_millihertz) / 1000.,

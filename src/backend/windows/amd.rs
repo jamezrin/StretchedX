@@ -1,0 +1,456 @@
+//! AMD's own scaling setting, through ADLX. **Nobody has tried this on an AMD card yet**, which is
+//! why the window calls it experimental.
+//!
+//! The declarations follow the C interface of <https://github.com/GPUOpen-LibrariesAndSDKs/ADLX>
+//! (MIT). Each table lists the functions before the ones used here only by their number.
+
+use std::{
+    ffi::{CStr, c_char, c_void},
+    mem::transmute,
+    ops::Deref,
+    ptr::{self, NonNull},
+    sync::{Mutex, PoisonError},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use windows::{
+    Win32::System::LibraryLoader::GetProcAddress,
+    core::{s, w},
+};
+
+use super::{
+    display_config::{connected_monitor, connected_monitors},
+    load_system_library,
+};
+use crate::{backend::scaling::ScalingDriver, domain::GpuVendor, error::AppError};
+
+type Status = i32;
+/// "OK", "already enabled" and "already initialized".
+const SUCCESSES: [Status; 3] = [0, 1, 2];
+const FULL_PANEL: i32 = 1;
+
+/// Skips functions of a table.
+type Skip<const COUNT: usize> = [*const c_void; COUNT];
+/// Gets another object from one.
+type Get<T> = unsafe extern "system" fn(*mut T, *mut *mut AnyObject) -> Status;
+type GetOf<T> =
+    unsafe extern "system" fn(*mut T, *mut Object<Display>, *mut *mut AnyObject) -> Status;
+type Read<T, V> = unsafe extern "system" fn(*mut T, *mut V) -> Status;
+type Write<T, V> = unsafe extern "system" fn(*mut T, V) -> Status;
+/// Some object, whose kind follows from the function that returned it.
+type AnyObject = c_void;
+
+/// An ADLX object: a pointer to its table of functions.
+#[repr(C)]
+struct Object<Table> {
+    table: *const Table,
+}
+
+/// What every object but the system starts with.
+#[repr(C)]
+struct Counted {
+    _acquire: *const c_void,
+    release: unsafe extern "system" fn(*mut c_void) -> i32,
+    _query_interface: *const c_void,
+}
+
+#[repr(C)]
+struct System {
+    _before: Skip<3>,
+    displays_services: Get<Object<System>>,
+}
+
+#[repr(C)]
+struct DisplayServices {
+    _counted: Counted,
+    _number_of_displays: Skip<1>,
+    displays: Get<Object<DisplayServices>>,
+    _between: Skip<6>,
+    gpu_scaling: GetOf<Object<DisplayServices>>,
+    scaling_mode: GetOf<Object<DisplayServices>>,
+}
+
+#[repr(C)]
+struct DisplayList {
+    _counted: Counted,
+    size: unsafe extern "system" fn(*mut Object<DisplayList>) -> u32,
+    _between: Skip<7>,
+    at: unsafe extern "system" fn(*mut Object<DisplayList>, u32, *mut *mut AnyObject) -> Status,
+}
+
+#[repr(C)]
+struct Display {
+    _counted: Counted,
+    _between: Skip<3>,
+    name: Read<Object<Display>, *const c_char>,
+}
+
+#[repr(C)]
+struct GpuScaling {
+    _counted: Counted,
+    is_supported: Read<Object<GpuScaling>, u8>,
+    is_enabled: Read<Object<GpuScaling>, u8>,
+    set_enabled: Write<Object<GpuScaling>, u8>,
+}
+
+#[repr(C)]
+struct ScalingMode {
+    _counted: Counted,
+    is_supported: Read<Object<ScalingMode>, u8>,
+    mode: Read<Object<ScalingMode>, i32>,
+    set_mode: Write<Object<ScalingMode>, i32>,
+}
+
+/// An object that is released when it is no longer used.
+struct Owned<Table>(NonNull<Object<Table>>);
+
+impl<Table> Owned<Table> {
+    fn as_ptr(&self) -> *mut Object<Table> {
+        self.0.as_ptr()
+    }
+
+    /// Takes the object that `get` hands over.
+    ///
+    /// # Safety
+    /// `get` must return an object whose table is `Table`, which begins with [`Counted`], and leave
+    /// the caller to release it.
+    unsafe fn from(
+        operation: &str,
+        get: impl FnOnce(*mut *mut AnyObject) -> Status,
+    ) -> Result<Self, AppError> {
+        let mut object = ptr::null_mut();
+        check(operation, get(&mut object))?;
+        NonNull::new(object.cast())
+            .map(Self)
+            .ok_or_else(|| failure(&format!("{operation} returned nothing"), None))
+    }
+}
+
+impl<Table> Deref for Owned<Table> {
+    type Target = Table;
+
+    fn deref(&self) -> &Table {
+        // SAFETY: an object keeps its table for as long as it lives.
+        unsafe { &*self.0.as_ref().table }
+    }
+}
+
+impl<Table> Drop for Owned<Table> {
+    fn drop(&mut self) {
+        // SAFETY: every owned object's table begins with these functions, and this is its only
+        // release.
+        unsafe {
+            let table = self.0.as_ref().table.cast::<Counted>();
+            ((*table).release)(self.0.as_ptr().cast());
+        }
+    }
+}
+
+/// How the driver scales for one monitor, as it is kept in the recovery file.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Setting {
+    gpu_scaling: bool,
+    /// Unknown where the driver only tells it while the graphics card does the scaling.
+    mode: Option<i32>,
+}
+
+pub struct AmdDriver {
+    /// One call at a time.
+    system: Mutex<SystemPointer>,
+}
+
+struct SystemPointer(NonNull<Object<System>>);
+
+// SAFETY: the system lives until ADLX is ended, which never happens here, and the mutex around it
+// lets one thread at a time use it.
+unsafe impl Send for SystemPointer {}
+
+/// A monitor's switches in the driver.
+struct Controls {
+    gpu_scaling: Owned<GpuScaling>,
+    mode: Owned<ScalingMode>,
+}
+
+impl AmdDriver {
+    /// `None` on a computer without an AMD driver.
+    pub fn load() -> Option<Self> {
+        type FullVersion = unsafe extern "C" fn(*mut u64) -> Status;
+        type Initialize = unsafe extern "C" fn(u64, *mut *mut Object<System>) -> Status;
+
+        let library = load_system_library(w!("amdadlx64.dll"))?;
+        let mut version = 0;
+        let mut system = ptr::null_mut();
+        // SAFETY: the library stays loaded, and these are the signatures that AMD declares for the
+        // two names. Both pointers are valid during the calls.
+        let status = unsafe {
+            let full_version = GetProcAddress(library, s!("ADLXQueryFullVersion"))?;
+            let initialize = GetProcAddress(library, s!("ADLXInitialize"))?;
+            let full_version =
+                transmute::<unsafe extern "system" fn() -> isize, FullVersion>(full_version);
+            let initialize =
+                transmute::<unsafe extern "system" fn() -> isize, Initialize>(initialize);
+            // Everything used here is in the first version, so the driver's own one will do.
+            match full_version(&mut version) {
+                0 => initialize(version, &mut system),
+                status => status,
+            }
+        };
+        if !SUCCESSES.contains(&status) {
+            tracing::info!(status, "AMD's driver is there, but not in use");
+            return None;
+        }
+        Some(Self {
+            system: Mutex::new(SystemPointer(NonNull::new(system)?)),
+        })
+    }
+
+    /// Does something with the driver's monitors, which it only knows by name.
+    fn with_displays<T>(
+        &self,
+        work: impl FnOnce(&Owned<DisplayServices>, Vec<(String, Owned<Display>)>) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let system = self.system.lock().unwrap_or_else(PoisonError::into_inner);
+        let system = system.0.as_ptr();
+        // SAFETY: the objects are alive, and each function returns what its name in ADLX says.
+        let (services, displays) = unsafe {
+            let services = Owned::<DisplayServices>::from("GetDisplaysServices", |object| {
+                ((*(*system).table).displays_services)(system, object)
+            })?;
+            let list = Owned::<DisplayList>::from("GetDisplays", |object| {
+                (services.displays)(services.as_ptr(), object)
+            })?;
+            let displays = (0..(list.size)(list.as_ptr()))
+                .map(|index| {
+                    let display = Owned::<Display>::from("At_DisplayList", |object| {
+                        (list.at)(list.as_ptr(), index, object)
+                    })?;
+                    let mut name = ptr::null();
+                    check("Name", (display.name)(display.as_ptr(), &mut name))?;
+                    let name = if name.is_null() {
+                        String::new()
+                    } else {
+                        CStr::from_ptr(name).to_string_lossy().trim().to_owned()
+                    };
+                    Ok((name, display))
+                })
+                .collect::<Result<Vec<_>, AppError>>()?;
+            (services, displays)
+        };
+        work(&services, displays)
+    }
+
+    fn change(
+        &self,
+        display_id: &str,
+        change: impl FnOnce(&Controls) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let monitor = connected_monitor(display_id)?;
+        let names = names(&connected_monitors()?);
+        self.with_displays(|services, displays| {
+            let display = the_only(&monitor.name, &names, &displays)
+                .ok_or_else(|| failure("cannot tell which monitor this is", None))?;
+            change(&Controls::of(services, display)?)
+        })
+    }
+}
+
+fn names(monitors: &[super::display_config::Monitor]) -> Vec<String> {
+    monitors
+        .iter()
+        .map(|monitor| monitor.name.clone())
+        .collect()
+}
+
+/// The driver's monitor with this name, unless there are two alike.
+fn the_only<'a, T>(name: &str, connected: &[String], displays: &'a [(String, T)]) -> Option<&'a T> {
+    let alike = connected.iter().filter(|other| other.trim() == name.trim());
+    let mut found = displays.iter().filter(|(other, _)| other == name.trim());
+    let (_, display) = found.next()?;
+    (alike.count() == 1 && found.next().is_none()).then_some(display)
+}
+
+impl Controls {
+    fn of(services: &Owned<DisplayServices>, display: &Owned<Display>) -> Result<Self, AppError> {
+        // SAFETY: both objects are alive, and each function returns what its name in ADLX says.
+        unsafe {
+            Ok(Self {
+                gpu_scaling: Owned::from("GetGPUScaling", |object| {
+                    (services.gpu_scaling)(services.as_ptr(), display.as_ptr(), object)
+                })?,
+                mode: Owned::from("GetScalingMode", |object| {
+                    (services.scaling_mode)(services.as_ptr(), display.as_ptr(), object)
+                })?,
+            })
+        }
+    }
+
+    fn supported(&self) -> Result<bool, AppError> {
+        // SAFETY: the object is alive.
+        read("GPU scaling: IsSupported", |supported| unsafe {
+            (self.gpu_scaling.is_supported)(self.gpu_scaling.as_ptr(), supported)
+        })
+        .map(|supported: u8| supported != 0)
+    }
+
+    fn setting(&self) -> Result<Setting, AppError> {
+        // SAFETY: the objects are alive.
+        let (enabled, has_mode) = unsafe {
+            (
+                read("GPU scaling: IsEnabled", |enabled: *mut u8| {
+                    (self.gpu_scaling.is_enabled)(self.gpu_scaling.as_ptr(), enabled)
+                })?,
+                read("Scaling mode: IsSupported", |supported: *mut u8| {
+                    (self.mode.is_supported)(self.mode.as_ptr(), supported)
+                })?,
+            )
+        };
+        let mode = if has_mode == 0 {
+            None
+        } else {
+            // SAFETY: the object is alive.
+            Some(read("GetMode", |mode| unsafe {
+                (self.mode.mode)(self.mode.as_ptr(), mode)
+            })?)
+        };
+        Ok(Setting {
+            gpu_scaling: enabled != 0,
+            mode,
+        })
+    }
+
+    fn set_gpu_scaling(&self, on: bool) -> Result<(), AppError> {
+        // SAFETY: the object is alive.
+        let status =
+            unsafe { (self.gpu_scaling.set_enabled)(self.gpu_scaling.as_ptr(), u8::from(on)) };
+        check("GPU scaling: SetEnabled", status)
+    }
+
+    fn set_mode(&self, mode: i32) -> Result<(), AppError> {
+        // SAFETY: the object is alive.
+        check("SetMode", unsafe {
+            (self.mode.set_mode)(self.mode.as_ptr(), mode)
+        })
+    }
+}
+
+impl ScalingDriver for AmdDriver {
+    fn vendor(&self) -> GpuVendor {
+        GpuVendor::Amd
+    }
+
+    fn settings(&self) -> Result<Vec<(String, Value)>, AppError> {
+        let monitors = connected_monitors()?;
+        let names = names(&monitors);
+        self.with_displays(|services, displays| {
+            let mut settings = Vec::new();
+            for monitor in monitors {
+                let Some(display) = the_only(&monitor.name, &names, &displays) else {
+                    continue;
+                };
+                let controls = Controls::of(services, display)?;
+                if controls.supported()? {
+                    let setting = serde_json::to_value(controls.setting()?)
+                        .map_err(|error| failure(&error.to_string(), None))?;
+                    settings.push((monitor.id, setting));
+                }
+            }
+            Ok(settings)
+        })
+    }
+
+    fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
+        self.change(display_id, |controls| {
+            let now = controls.setting()?;
+            if !now.gpu_scaling {
+                controls.set_gpu_scaling(true)?;
+            }
+            if now.mode != Some(FULL_PANEL) {
+                controls.set_mode(FULL_PANEL)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn put_back(&self, display_id: &str, setting: &Value) -> Result<(), AppError> {
+        let before: Setting = serde_json::from_value(setting.clone())
+            .map_err(|error| failure(&format!("the saved setting is damaged: {error}"), None))?;
+        self.change(display_id, |controls| {
+            let now = controls.setting()?;
+            // The mode first: it may only be possible while the graphics card does the scaling.
+            if let Some(mode) = before.mode.filter(|_| before.mode != now.mode) {
+                controls.set_mode(mode)?;
+            }
+            if before.gpu_scaling != now.gpu_scaling {
+                controls.set_gpu_scaling(before.gpu_scaling)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn read<V: Default>(operation: &str, get: impl FnOnce(*mut V) -> Status) -> Result<V, AppError> {
+    let mut value = V::default();
+    check(operation, get(&mut value))?;
+    Ok(value)
+}
+
+fn check(operation: &str, status: Status) -> Result<(), AppError> {
+    if SUCCESSES.contains(&status) {
+        Ok(())
+    } else {
+        Err(failure(operation, Some(status)))
+    }
+}
+
+fn failure(what: &str, status: Option<Status>) -> AppError {
+    let code = status.map_or_else(String::new, |status| {
+        format!(" failed with status {status}")
+    });
+    AppError::backend(
+        "amd_scaling_failed",
+        format!("AMD's driver: {what}{code}."),
+        status.map(i64::from),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::offset_of;
+
+    use super::*;
+
+    /// The place of a function in AMD's table.
+    const fn number(offset: usize) -> usize {
+        offset / size_of::<*const c_void>()
+    }
+
+    #[test]
+    fn the_tables_match_the_c_headers() {
+        assert_eq!(number(offset_of!(System, displays_services)), 3);
+        assert_eq!(number(offset_of!(DisplayServices, displays)), 4);
+        assert_eq!(number(offset_of!(DisplayServices, gpu_scaling)), 11);
+        assert_eq!(number(offset_of!(DisplayServices, scaling_mode)), 12);
+        assert_eq!(number(offset_of!(DisplayList, size)), 3);
+        assert_eq!(number(offset_of!(DisplayList, at)), 11);
+        assert_eq!(number(offset_of!(Display, name)), 6);
+        assert_eq!(number(offset_of!(GpuScaling, set_enabled)), 5);
+        assert_eq!(number(offset_of!(ScalingMode, set_mode)), 5);
+    }
+
+    #[test]
+    fn monitors_that_are_named_alike_are_left_alone() {
+        let all = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let displays = [("LG".to_owned(), 1), ("Dell".to_owned(), 2)];
+
+        assert_eq!(the_only("LG", &all(&["LG", "Dell"]), &displays), Some(&1));
+        assert_eq!(the_only("LG", &all(&["LG", "LG"]), &displays), None);
+        assert_eq!(the_only("BenQ", &all(&["BenQ"]), &displays), None);
+    }
+}

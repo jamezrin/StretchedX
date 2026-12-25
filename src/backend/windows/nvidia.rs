@@ -1,0 +1,325 @@
+//! NVIDIA's own scaling setting, through NVAPI.
+//!
+//! The declarations follow `nvapi.h` from <https://github.com/NVIDIA/nvapi> (MIT) for 64-bit
+//! Windows. Which calls and flags work was tried on an RTX 5080 with driver 621.47: without
+//! `SAVE_TO_PERSISTENCE` the driver answers "OK" and may keep the old setting.
+
+use std::{
+    ffi::{CString, c_char, c_void},
+    mem::{size_of, transmute},
+    ptr,
+    thread::sleep,
+    time::Duration,
+};
+
+use serde_json::Value;
+use windows::{
+    Win32::System::LibraryLoader::GetProcAddress,
+    core::{s, w},
+};
+
+use super::{
+    display_config::{Monitor, connected_monitor, connected_monitors},
+    load_system_library,
+};
+use crate::{backend::scaling::ScalingDriver, domain::GpuVendor, error::AppError};
+
+type Status = i32;
+const OK: Status = 0;
+/// The screen is still being switched.
+const DEVICE_BUSY: Status = -108;
+const BUSY_ATTEMPTS: u32 = 10;
+const BUSY_WAIT: Duration = Duration::from_millis(100);
+
+const SAVE_TO_PERSISTENCE: u32 = 2;
+/// "Full-screen", performed on the GPU.
+const GPU_FULL_SCREEN: i32 = 2;
+const NOT_NVIDIA: u32 = 1;
+
+#[repr(C)]
+struct PathInfo {
+    version: u32,
+    source_id: u32,
+    target_count: u32,
+    targets: *mut TargetInfo,
+    source_mode: *mut SourceMode,
+    /// [`NOT_NVIDIA`] and reserved bits.
+    flags: u32,
+    os_adapter: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone)]
+struct TargetInfo {
+    display_id: u32,
+    details: *mut TargetDetails,
+    target_id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Default)]
+struct TargetDetails {
+    version: u32,
+    rotation: i32,
+    scaling: i32,
+    refresh_rate: u32,
+    flags: u32,
+    connector: i32,
+    tv_format: i32,
+    timing_override: i32,
+    /// `NV_TIMING`, which goes back as it came.
+    timing: [u32; 24],
+}
+
+#[repr(C)]
+#[derive(Clone, Default)]
+struct SourceMode {
+    /// Size, format, position and flags, which go back as they came.
+    contents: [u32; 8],
+}
+
+const _: () = {
+    assert!(size_of::<PathInfo>() == 0x30);
+    assert!(size_of::<TargetInfo>() == 0x18);
+    assert!(size_of::<TargetDetails>() == 0x80);
+    assert!(size_of::<SourceMode>() == 0x20);
+};
+
+const fn version<T>(number: u32) -> u32 {
+    size_of::<T>() as u32 | (number << 16)
+}
+
+type QueryInterface = unsafe extern "C" fn(u32) -> *const c_void;
+type Initialize = unsafe extern "C" fn() -> Status;
+type GetDisplayId = unsafe extern "C" fn(*const c_char, *mut u32) -> Status;
+type GetDisplayConfig = unsafe extern "C" fn(*mut u32, *mut PathInfo) -> Status;
+type SetDisplayConfig = unsafe extern "C" fn(u32, *mut PathInfo, u32) -> Status;
+
+pub struct NvidiaDriver {
+    get_display_id: GetDisplayId,
+    get_display_config: GetDisplayConfig,
+    set_display_config: SetDisplayConfig,
+}
+
+/// The whole display setup as the driver has it. The paths point into the other lists.
+struct Config {
+    paths: Vec<PathInfo>,
+    targets: Vec<Vec<TargetInfo>>,
+    details: Vec<Vec<TargetDetails>>,
+    _sources: Vec<SourceMode>,
+    _adapters: Vec<[u32; 2]>,
+}
+
+impl NvidiaDriver {
+    /// `None` on a computer without an NVIDIA driver.
+    pub fn load() -> Option<Self> {
+        let library = load_system_library(w!("nvapi64.dll"))?;
+        // SAFETY: the library stays loaded, and these are the signatures that NVIDIA declares for
+        // the function and for each of the identifiers below.
+        unsafe {
+            let query = GetProcAddress(library, s!("nvapi_QueryInterface"))?;
+            let query = transmute::<unsafe extern "system" fn() -> isize, QueryInterface>(query);
+            let function = |id| Some(query(id)).filter(|function| !function.is_null());
+            let initialize = transmute::<*const c_void, Initialize>(function(0x0150_e828)?);
+            let status = initialize();
+            if status != OK {
+                tracing::info!(status, "NVIDIA's driver is there, but not in use");
+                return None;
+            }
+            Some(Self {
+                get_display_id: transmute::<*const c_void, GetDisplayId>(function(0xae45_7190)?),
+                get_display_config: transmute::<*const c_void, GetDisplayConfig>(function(
+                    0x11ab_ccf8,
+                )?),
+                set_display_config: transmute::<*const c_void, SetDisplayConfig>(function(
+                    0x5d8c_f8de,
+                )?),
+            })
+        }
+    }
+
+    /// What the driver calls a monitor, or `None` when it is on another card.
+    fn display_id(&self, monitor: &Monitor) -> Option<u32> {
+        let name = CString::new(monitor.source_device_name.as_str()).ok()?;
+        let mut id = 0;
+        // SAFETY: the name ends with a zero and both pointers are valid during the call.
+        let status = unsafe { (self.get_display_id)(name.as_ptr(), &mut id) };
+        (status == OK).then_some(id)
+    }
+
+    fn config(&self) -> Result<Config, AppError> {
+        let mut count = 0;
+        // SAFETY: without a list the driver only counts the paths.
+        retry("NvAPI_DISP_GetDisplayConfig", || unsafe {
+            (self.get_display_config)(&mut count, ptr::null_mut())
+        })?;
+        let length = count as usize;
+        let mut sources = vec![SourceMode::default(); length];
+        let mut adapters = vec![[0_u32; 2]; length];
+        let mut paths: Vec<PathInfo> = sources
+            .iter_mut()
+            .map(|source| PathInfo {
+                version: version::<PathInfo>(2),
+                source_id: 0,
+                target_count: 0,
+                targets: ptr::null_mut(),
+                source_mode: source,
+                flags: 0,
+                os_adapter: ptr::null_mut(),
+            })
+            .collect();
+        self.fill(&mut paths)?;
+
+        let mut targets = Vec::with_capacity(length);
+        let mut details = Vec::with_capacity(length);
+        for (path, adapter) in paths.iter_mut().zip(&mut adapters) {
+            let nvidia = path.flags & NOT_NVIDIA == 0;
+            let empty = TargetDetails {
+                version: version::<TargetDetails>(1),
+                ..TargetDetails::default()
+            };
+            let mut own_details = vec![empty; path.target_count as usize];
+            let mut own_targets: Vec<TargetInfo> = own_details
+                .iter_mut()
+                .map(|details| TargetInfo {
+                    display_id: 0,
+                    // Other cards have no details here.
+                    details: if nvidia { details } else { ptr::null_mut() },
+                    target_id: 0,
+                })
+                .collect();
+            path.targets = own_targets.as_mut_ptr();
+            if !nvidia {
+                path.os_adapter = adapter.as_mut_ptr().cast();
+            }
+            targets.push(own_targets);
+            details.push(own_details);
+        }
+        self.fill(&mut paths)?;
+        Ok(Config {
+            paths,
+            targets,
+            details,
+            _sources: sources,
+            _adapters: adapters,
+        })
+    }
+
+    fn fill(&self, paths: &mut [PathInfo]) -> Result<(), AppError> {
+        let expected = paths.len() as u32;
+        let mut count = expected;
+        // SAFETY: the list has `count` paths, and everything they point to is alive and as long as
+        // the driver said.
+        retry("NvAPI_DISP_GetDisplayConfig", || unsafe {
+            count = expected;
+            (self.get_display_config)(&mut count, paths.as_mut_ptr())
+        })?;
+        if count == expected {
+            Ok(())
+        } else {
+            Err(failure(
+                "NvAPI_DISP_GetDisplayConfig: monitors changed",
+                None,
+            ))
+        }
+    }
+
+    fn set(&self, display_id: &str, scaling: i32) -> Result<(), AppError> {
+        let monitor = connected_monitor(display_id)?;
+        let id = self
+            .display_id(&monitor)
+            .ok_or_else(|| failure("the monitor is not on an NVIDIA card", None))?;
+        let mut config = self.config()?;
+        let details = config
+            .details_of(id)
+            .ok_or_else(|| failure("the driver does not list the monitor", None))?;
+        if details.scaling == scaling {
+            return Ok(());
+        }
+        details.scaling = scaling;
+        // SAFETY: the setup came from the driver just now, and all it points to is alive.
+        retry("NvAPI_DISP_SetDisplayConfig", || unsafe {
+            (self.set_display_config)(
+                config.paths.len() as u32,
+                config.paths.as_mut_ptr(),
+                SAVE_TO_PERSISTENCE,
+            )
+        })?;
+        // It has been seen to say "OK" and change nothing.
+        let now = self.config()?.details_of(id).map(|details| details.scaling);
+        if now == Some(scaling) {
+            Ok(())
+        } else {
+            Err(failure(
+                &format!("asked for scaling {scaling}, but the driver shows {now:?}"),
+                None,
+            ))
+        }
+    }
+}
+
+impl Config {
+    fn details_of(&mut self, display_id: u32) -> Option<&mut TargetDetails> {
+        self.targets
+            .iter()
+            .zip(&mut self.details)
+            .flat_map(|(targets, details)| targets.iter().zip(details))
+            .find(|(target, _)| target.display_id == display_id && !target.details.is_null())
+            .map(|(_, details)| details)
+    }
+}
+
+impl ScalingDriver for NvidiaDriver {
+    fn vendor(&self) -> GpuVendor {
+        GpuVendor::Nvidia
+    }
+
+    fn settings(&self) -> Result<Vec<(String, Value)>, AppError> {
+        let mut config = self.config()?;
+        let monitors = connected_monitors()?.into_iter();
+        Ok(monitors
+            .filter_map(|monitor| {
+                let details = config.details_of(self.display_id(&monitor)?)?;
+                Some((monitor.id, Value::from(details.scaling)))
+            })
+            .collect())
+    }
+
+    fn fill_screen(&self, display_id: &str) -> Result<(), AppError> {
+        self.set(display_id, GPU_FULL_SCREEN)
+    }
+
+    fn put_back(&self, display_id: &str, setting: &Value) -> Result<(), AppError> {
+        let scaling = serde_json::from_value(setting.clone())
+            .map_err(|error| failure(&format!("the saved setting is damaged: {error}"), None))?;
+        self.set(display_id, scaling)
+    }
+}
+
+/// Calls the driver again while the screen is still being switched.
+fn retry(operation: &str, mut call: impl FnMut() -> Status) -> Result<(), AppError> {
+    let mut status = call();
+    for _ in 1..BUSY_ATTEMPTS {
+        if status != DEVICE_BUSY {
+            break;
+        }
+        sleep(BUSY_WAIT);
+        status = call();
+    }
+    if status == OK {
+        Ok(())
+    } else {
+        Err(failure(operation, Some(status)))
+    }
+}
+
+fn failure(what: &str, status: Option<Status>) -> AppError {
+    let code = status.map_or_else(String::new, |status| {
+        format!(" failed with status {status}")
+    });
+    AppError::backend(
+        "nvidia_scaling_failed",
+        format!("NVIDIA's driver: {what}{code}."),
+        status.map(i64::from),
+    )
+}
