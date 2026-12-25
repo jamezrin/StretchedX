@@ -35,6 +35,8 @@ fn profile() -> GameProfile {
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
             use_driver_scaling: false,
+            keep_desktop_scale: false,
+            turn_off_other_monitors: false,
         },
         automation_rules: AutomationRules {
             apply_on_process_start: true,

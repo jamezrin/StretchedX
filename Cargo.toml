@@ -64,6 +64,8 @@ sysinfo = { version = "0.35", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 drm = "0.15"
+# Already there through GPUI. Its `tokio` feature would break GPUI's own use of it.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
 [profile.release]
 strip = true

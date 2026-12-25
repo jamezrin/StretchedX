@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    domain::{Display, DisplayMode, GameProfile, Resolution},
+    domain::{BackendCapabilities, Display, DisplayMode, GameProfile, Resolution},
     rules::shapes::{Screen, available_shapes, shape_resolution},
 };
 
@@ -50,17 +50,23 @@ pub fn target_display<'a>(
 }
 
 /// What a connected monitor can show.
-pub fn screen_of(display: &Display, launch_only: bool) -> Screen {
+pub fn screen_of(display: &Display, can: &BackendCapabilities) -> Screen {
     Screen {
         native: display.native_resolution,
         modes: display.available_modes.clone(),
-        any_game_size: launch_only,
+        any_game_size: can.launch_only(),
+        signal_follows_game: can.signal_follows_game,
     }
 }
 
-pub fn screen_for(profile: &GameProfile, displays: &[Display], launch_only: bool) -> Screen {
+pub fn screen_for(
+    profile: &GameProfile,
+    displays: &[Display],
+    can: &BackendCapabilities,
+) -> Screen {
+    let launch_only = can.launch_only();
     if let Some(display) = target_display(profile, displays, launch_only) {
-        return screen_of(display, launch_only);
+        return screen_of(display, can);
     }
     let settings = &profile.display_settings;
     let sizes = [settings.game_resolution, settings.output_resolution];
@@ -78,6 +84,7 @@ pub fn screen_for(profile: &GameProfile, displays: &[Display], launch_only: bool
             modes.into()
         },
         any_game_size: launch_only,
+        signal_follows_game: can.signal_follows_game,
     }
 }
 
@@ -115,12 +122,12 @@ pub struct RateChoice {
     pub value: Option<u32>,
 }
 
-/// Refresh rates to choose from at one screen size, always with the current one.
+/// Refresh rates to choose from at the size of one signal, always with the current one.
 ///
 /// Monitors list both 59.94 and 60, or 143.981 and 144. Only the rounder of such a pair is offered.
 pub fn rate_choices(
     modes: &[DisplayMode],
-    output: Resolution,
+    signal: Resolution,
     current: Option<u32>,
 ) -> Vec<RateChoice> {
     let offered: Vec<u32> = if modes.is_empty() {
@@ -128,7 +135,7 @@ pub fn rate_choices(
     } else {
         modes
             .iter()
-            .filter(|mode| mode.resolution == output)
+            .filter(|mode| mode.resolution == signal)
             .map(|mode| mode.refresh_rate_millihertz)
             .collect()
     };

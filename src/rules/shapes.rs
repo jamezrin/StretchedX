@@ -60,9 +60,20 @@ pub struct Screen {
     pub modes: Vec<DisplayMode>,
     /// Gamescope draws a game at any size. Windows can only use the monitor's own modes.
     pub any_game_size: bool,
+    /// The monitor runs at the game's size, so the refresh rates are those at that size.
+    pub signal_follows_game: bool,
 }
 
 impl Screen {
+    /// The size that the monitor gets its picture in, which decides its refresh rates.
+    pub fn signal(&self, settings: &DisplaySettings) -> Resolution {
+        if self.signal_follows_game {
+            settings.game_resolution
+        } else {
+            settings.output_resolution
+        }
+    }
+
     pub fn has_size(&self, size: Resolution) -> bool {
         self.modes.iter().any(|mode| mode.resolution == size)
     }
@@ -148,7 +159,7 @@ pub fn apply_shape(
         scaling_mode,
         ..settings.clone()
     };
-    with_supported_refresh(settings, &screen.modes)
+    with_supported_refresh(settings, screen)
 }
 
 /// Uses two sizes that were chosen one by one.
@@ -156,7 +167,7 @@ pub fn with_sizes(
     settings: &DisplaySettings,
     game: Resolution,
     output: Resolution,
-    modes: &[DisplayMode],
+    screen: &Screen,
     can: &BackendCapabilities,
 ) -> DisplaySettings {
     let scaling_mode = if game == output {
@@ -170,17 +181,18 @@ pub fn with_sizes(
         scaling_mode,
         ..settings.clone()
     };
-    with_supported_refresh(settings, modes)
+    with_supported_refresh(settings, screen)
 }
 
 /// Falls back to the system's rate when the monitor cannot use the chosen one at this size.
-pub fn with_supported_refresh(settings: DisplaySettings, modes: &[DisplayMode]) -> DisplaySettings {
-    let supported = modes.is_empty()
+pub fn with_supported_refresh(settings: DisplaySettings, screen: &Screen) -> DisplaySettings {
+    let signal = screen.signal(&settings);
+    let supported = screen.modes.is_empty()
         || settings.refresh_rate_millihertz.is_none_or(|rate| {
-            modes.iter().any(|mode| {
-                mode.resolution == settings.output_resolution
-                    && mode.refresh_rate_millihertz == rate
-            })
+            screen
+                .modes
+                .iter()
+                .any(|mode| mode.resolution == signal && mode.refresh_rate_millihertz == rate)
         });
     if supported {
         settings
@@ -219,5 +231,5 @@ pub fn move_to_screen(
         supported(settings.game_resolution)
     };
     let output = supported(settings.output_resolution);
-    with_sizes(settings, game, output, &screen.modes, can)
+    with_sizes(settings, game, output, screen, can)
 }

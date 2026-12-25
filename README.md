@@ -1,6 +1,6 @@
 # Stretched X
 
-Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it never changes your desktop: it prepares the launch options that make Steam run the game through Gamescope.
+Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it prepares the launch options that make Steam run the game through Gamescope, and leaves your desktop alone. On GNOME it can switch your monitor instead, if you ask it to.
 
 ![The page of a game, with a picture of how it will look on the monitor](docs/design/app-window.png)
 
@@ -12,9 +12,10 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | --- | --- | --- |
 | Windows 10 and 11 | Release target | Reads, changes and restores the monitor setup through Windows' own DisplayConfig. Switching for a game and restoring afterwards work on the one PC tested so far. |
 | Current Linux, on Wayland or X11 | Release target | Finds your Steam games and prepares Gamescope launch options. |
+| GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the desktop on Linux, HDR, VRR, custom modes, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, VRR, custom modes, and editing Steam's `localconfig.vdf`.
 
 There is no release yet. For now you have to build it yourself.
 
@@ -72,12 +73,27 @@ You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `
 
 To undo it, delete that text in Steam. Stretched X never writes to Steam's files. See [Linux and Gamescope](docs/testing/linux-gamescope.md) when something does not work.
 
+## Linux: switching your monitor on GNOME
+
+This needs no Gamescope and no launch options, and works for games from any launcher.
+
+1. In **Settings**, turn on **Switch my monitor instead of using Gamescope**. It counts at once, and you can go back at any time except while a game's settings are on. The switch is only there on GNOME.
+2. Start your game, then select **Add game** and pick it. The list shows running programs from Steam's folders and everything that runs through Wine or Proton. For other games, pick any and type the name of the program.
+3. On the game's page, select **Test for 15 seconds**. If you see black bars, change the aspect ratio in your monitor's own menu. GNOME has no setting for it.
+4. Stretched X has to be running while you play. Closing its window quits and puts your desktop back, unless you turn on **Keep running when I close the window** in **Settings**. There is no icon to show that it runs: open it again to see the window.
+
+Games you prepared for Gamescope are kept. They only need a program and a monitor chosen. If your desktop is scaled, it goes to 100% during a game, so that the game gets all its pixels. **Keep my desktop’s scale during the game** on the game's page turns that off. With more than one monitor, the page can also turn the others off during the game.
+
+**Start when I sign in** in **Settings** lets Stretched X watch for your games from the start, without a window. Open it to see the window.
+
+GNOME never writes these changes down, so signing out always ends them too. See [GNOME](docs/testing/linux-gnome.md) for the details.
+
 ## How it behaves
 
 - **Every change saves itself.** It counts from the game's next start. While a game is running its settings are locked.
 - **It is always on.** While Stretched X runs, it watches for your games. Turn off **Switch when … starts** to leave one game out, or quit to stop it.
 - **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. If other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
-- **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. At sign-in it always starts in the tray; **Start minimised** makes it do the same when you start it yourself, and starting it again shows the window. On Linux closing quits, because nothing has to run in the background.
+- **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. At sign-in it always starts in the tray; **Start minimised** makes it do the same when you start it yourself, and starting it again shows the window. On Linux closing quits, unless you switch your monitor and ask it to keep running.
 - **Opening it again** shows the window that is already there. There is never a second copy.
 - **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
 - **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
@@ -97,7 +113,7 @@ One Rust program with a [GPUI](https://www.gpui.rs) window.
 src/main.rs        start-up, in order
 src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
-  backend/         Windows DisplayConfig; Gamescope launch options
+  backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for graphics drivers, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
   storage/         profiles, settings and the recovery file
@@ -115,6 +131,7 @@ Each backend reports what it can do, and the window only offers that.
 - On Windows, switching and restoring work on one tested PC. The [hardware checklist](docs/testing/windows-displayconfig.md) has not been run yet.
 - Scaling in the driver was tried on one NVIDIA card and on no AMD card. Two AMD monitors with the same name cannot be told apart, so they are left alone.
 - Steam only names a launcher for some games. When Stretched X cannot tell which program is the game, start the game or choose its `.exe` once.
+- On GNOME, switching was tried on virtual monitors with Mutter 46 and the current one, not on a real monitor or with a real game. Whether the picture is stretched is up to the monitor and the graphics driver.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
 - There is no installer, no signed build and no updater yet.
@@ -131,5 +148,6 @@ Stretched X is free software: you can redistribute it and change it under the te
 - [How the window looks and behaves](docs/design/ui-direction.md)
 - [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md)
 - [Linux and Gamescope](docs/testing/linux-gamescope.md)
+- [Switching on GNOME](docs/testing/linux-gnome.md)
 - [Third-party licences](THIRD-PARTY-LICENCES.md)
 - From v0.1, before the move to GPUI: [design](docs/superpowers/specs/2026-08-26-v0.1-design.md), [plan](docs/superpowers/plans/2026-08-26-v0.1.md) and [verification](docs/testing/v0.1-verification.md)

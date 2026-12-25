@@ -59,6 +59,12 @@ fn start() -> Result<(), String> {
             Arc::new(CommandSink(sender.clone())),
         ))
         .map_err(|error| explain(&error))?;
+    if minimised && runtime.block_on(service.is_not_needed_unseen()) {
+        tracing::info!("there is nothing to watch for, so ending again");
+        return runtime
+            .block_on(service.shutdown())
+            .map_err(|error| explain(&error));
+    }
     runtime.spawn(watch(service.clone()));
 
     windows::run(Start {
@@ -80,11 +86,10 @@ fn start() -> Result<(), String> {
 
 /// Undoes what an unclean exit left behind, then watches for games.
 async fn watch(service: AppService) {
-    #[cfg(windows)]
     if service.get_settings().await.start_with_os
         && let Err(error) = stretchedx_lib::system::autostart::repair()
     {
-        tracing::warn!(message = %error.message, "could not repair starting with Windows");
+        tracing::warn!(message = %error.message, "could not repair starting at sign-in");
     }
     service.recover_at_startup().await;
     let source = Arc::new(SystemProcessSource::default());

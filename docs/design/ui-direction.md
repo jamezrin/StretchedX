@@ -58,3 +58,7 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 ## On Linux
 
 There is no status, no automatic switching, no program and no test. Instead the page shows the text to paste into Steam. It changes together with every choice. If no monitor was detected, the page asks for its size. If Gamescope is missing or too old, the page says what to do about it.
+
+On GNOME, someone can choose in **Settings** to have the monitor switched instead. Then the page is the one Windows has, without a restart, and with three differences, because the monitor itself gets the game's size. The refresh rates are those it has at that size, and there is no second size to choose. And instead of a driver setting, the page points to the monitor's own menu for black bars. And a game can keep the scale of the desktop, and turn the other monitors off if there are any.
+
+There is no icon next to the clock there, so closing the window quits. **Start when I sign in** starts without a window. **Keep running when I close the window** is a separate setting on Linux, off by default, and says that nothing will show that Stretched X runs.

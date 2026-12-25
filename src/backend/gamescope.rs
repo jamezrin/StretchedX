@@ -3,7 +3,7 @@ use std::process::Command;
 use async_trait::async_trait;
 
 use crate::{
-    backend::DisplayBackend,
+    backend::{DisplayBackend, choice::SAVED_BY_ANOTHER},
     domain::{
         BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile, ScalingMode,
     },
@@ -89,6 +89,9 @@ impl GamescopeBackend {
             physical_switching: false,
             snapshot_restoration: false,
             launch_wrapping: false,
+            signal_follows_game: false,
+            desktop_scale: false,
+            other_monitors_off: false,
         };
         let supports_fullscreen = has_option(help, "-f", "--fullscreen");
         let mut capabilities = capabilities;
@@ -158,8 +161,8 @@ impl DisplayBackend for GamescopeBackend {
 
     async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
         Err(AppError::unsupported(
-            "unsupported_physical_restore",
-            "Gamescope launch wrapping cannot restore a physical desktop display profile.",
+            SAVED_BY_ANOTHER,
+            "Gamescope launch wrapping never changes the desktop, so another backend saved this.",
         ))
     }
 

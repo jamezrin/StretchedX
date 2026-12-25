@@ -5,7 +5,9 @@ use crate::{
     error::AppError,
 };
 
+pub mod choice;
 pub mod gamescope;
+pub mod gnome;
 #[cfg(target_os = "linux")]
 mod linux_displays;
 pub mod scaling;
@@ -15,7 +17,11 @@ pub mod windows;
 pub fn does_not_fit(error: &AppError) -> bool {
     matches!(
         error.code(),
-        "unsafe_windows_restore_topology" | "invalid_windows_snapshot" | "wrong_snapshot_backend"
+        "unsafe_windows_restore_topology"
+            | "invalid_windows_snapshot"
+            | "unsafe_gnome_restore_layout"
+            | "invalid_gnome_snapshot"
+            | choice::SAVED_BY_ANOTHER
     )
 }
 

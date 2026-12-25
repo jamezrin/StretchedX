@@ -4,6 +4,8 @@
 
 Stretched X uses Gamescope as a per-game Steam launch wrapper. It reads the connected monitors' names, resolutions, and refresh rates so it can offer sensible choices, but it does not change, snapshot, or restore the Linux desktop's physical monitor modes. The workflow is intentionally transparent: Stretched X generates text, the user pastes or removes it in Steam, and Stretched X never writes Steam's shared `localconfig.vdf`.
 
+On GNOME there is another way, which someone has to turn on: [switching the monitor](linux-gnome.md). This page is about the standard one.
+
 ## Prerequisites and probes
 
 Install Steam and Gamescope using packages appropriate for the distribution. Run these commands in the same desktop/session environment that will launch Stretched X:
@@ -64,7 +66,7 @@ If a launch fails:
 - No status in the title bar, no switches, no programs, and neither **Apply now** nor **Test for 15 seconds**.
 - The launch options, **Copy launch options**, and **Open in Steam** for games with a Steam number.
 - `Copied to the clipboard` at the bottom until the text changes.
-- In **Settings**, only diagnostics, logs, version and licences.
+- In **Settings**, only diagnostics, logs, version and licences. On GNOME also **Switch my monitor instead of using Gamescope**.
 - No `recovery.json` is ever written.
 
 ## What is tested

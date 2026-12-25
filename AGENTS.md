@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-Stretched X is one Rust program with a [GPUI](https://www.gpui.rs) window. On Windows it switches the monitor for a game and puts the desktop back afterwards. On Linux it only prepares Gamescope launch options. [README.md](README.md) describes what it does and has a map of `src/`.
+Stretched X is one Rust program with a [GPUI](https://www.gpui.rs) window. On Windows it switches the monitor for a game and puts the desktop back afterwards. On Linux it prepares Gamescope launch options, or switches the monitor on GNOME for those who ask for that. [README.md](README.md) describes what it does and has a map of `src/`.
 
 ## Work in a Worktree
 
@@ -73,7 +73,8 @@ XDG_CONFIG_HOME="$(mktemp -d)" cargo run
 - **Save before you switch.** What a switch will change has to be in `recovery.json` before anything changes, and the file goes away only once the desktop is back. `apply` must not change anything its snapshot cannot restore. A graphics driver that fails must not stop a switch or a restore.
 - **Claim first.** `claim` in `src/main.rs` runs before anything touches the display or the recovery file.
 - **Never lose a file.** Files are replaced in one step through `src/storage/`. A damaged file is copied before it is replaced.
-- **Never write to Steam's files**, and never change the desktop on Linux.
+- **Never write to Steam's files.**
+- **On Linux, change the desktop only for someone who asked for it** in the settings, and only in a way that ends with their session.
 - **No network, no telemetry.** Diagnostics leave out game names and device paths.
 - **Keep decisions out of the window.** Rules about shapes and choices are plain functions in `src/rules/`. Sentences about a state or a problem are in `src/words.rs`. `src/ui/model.rs` holds what the window shows and keeps working while the window is closed.
 - **Stay light.** Do no work while nobody looks, and weigh every new dependency, timer and thread. The memory limits are in [ui-direction.md](docs/design/ui-direction.md).
@@ -87,6 +88,7 @@ Read [ui-direction.md](docs/design/ui-direction.md) before you change the window
 - A change in behaviour comes with a test. For a bug fix, see the test fail first.
 - Tests use temporary folders and fake backends. They must never touch a real display, the user's settings or their Steam library.
 - Tests marked `#[ignore]` need something special. `tests/real_drivers.rs` changes the real screen, so run it only when the maintainer asks.
+- `tests/real_gnome.rs` changes the monitors of a real GNOME. It only runs through `tests/lab/run.sh`, which starts one in a container or a virtual machine. Never point it at your own session.
 - Say what you could not test. Passing tests do not show that a real monitor or graphics card behaves; the [hardware checklist](docs/testing/windows-displayconfig.md) is for that. Never record a check as done when nobody did it.
 
 ## Style

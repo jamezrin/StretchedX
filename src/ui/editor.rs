@@ -81,7 +81,7 @@ enum Side {
 impl Shell {
     fn page_of(&self, model: &Model, game: &GameProfile, status: &AppStatus) -> Page {
         let launch_only = status.launch_only();
-        let screen = screen_for(game, model.displays(), launch_only);
+        let screen = screen_for(game, model.displays(), &status.capabilities);
         Page {
             shape: self.shape(game, &screen),
             game: game.clone(),
@@ -111,7 +111,7 @@ impl Shell {
             let (Some(game), Some(status)) = (model.selected(), model.status()) else {
                 return;
             };
-            let screen = screen_for(game, model.displays(), status.launch_only());
+            let screen = screen_for(game, model.displays(), &status.capabilities);
             let settings = change(&game.display_settings, &screen, &status.capabilities);
             model.edit(|game| game.display_settings = settings, cx);
         });
@@ -133,7 +133,7 @@ impl Shell {
                 Side::Game => (chosen, settings.output_resolution),
                 Side::Screen => (settings.game_resolution, chosen),
             };
-            with_sizes(settings, game, output, &screen.modes, can)
+            with_sizes(settings, game, output, screen, can)
         });
     }
 
@@ -149,7 +149,7 @@ impl Shell {
                 model,
                 game,
                 status,
-                &screen_of(display, status.launch_only()),
+                &screen_of(display, &status.capabilities),
             );
             let id = display.id.clone();
             model.edit(
@@ -170,7 +170,7 @@ impl Shell {
             };
             let screen = Screen {
                 native,
-                ..screen_for(game, model.displays(), status.launch_only())
+                ..screen_for(game, model.displays(), &status.capabilities)
             };
             let settings = self.moved(model, game, status, &screen);
             model.edit(|game| game.display_settings = settings, cx);
@@ -185,7 +185,7 @@ impl Shell {
         status: &AppStatus,
         to: &Screen,
     ) -> DisplaySettings {
-        let from = screen_for(game, model.displays(), status.launch_only());
+        let from = screen_for(game, model.displays(), &status.capabilities);
         let shape = self.shape(game, &from);
         move_to_screen(shape, &game.display_settings, to, &status.capabilities)
     }
@@ -268,9 +268,13 @@ impl Shell {
                 let display = target_display(&page.game, &page.displays, false);
                 let driver = display.and_then(|display| display.scaling_driver);
                 let on = settings.use_driver_scaling;
+                if page.can.signal_follows_game {
+                    return fields.child(monitor_stretches(settings.stretches()));
+                }
                 fields.child(stretch_note(settings.stretches(), driver, on, cx))
             })
             .child(self.monitor(page, cx))
+            .children(desktop_options(page, cx))
     }
 
     fn shapes(
@@ -316,8 +320,10 @@ impl Shell {
             Side::Game,
             settings.game_resolution,
         );
-        // The one of a monitor that was not detected is asked for below.
-        let output = (!page.unknown_monitor()).then(|| {
+        // The one of a monitor that was not detected is asked for below. Where the monitor changes to
+        // the game's size, there is no other to choose.
+        let one_size = page.unknown_monitor() || page.can.signal_follows_game;
+        let output = (!one_size).then(|| {
             list(
                 "screen-size",
                 "Screen size",
@@ -418,7 +424,7 @@ impl Shell {
         let settings = &page.game.display_settings;
         let rates = rate_choices(
             &page.screen.modes,
-            settings.output_resolution,
+            page.screen.signal(settings),
             settings.refresh_rate_millihertz,
         );
         let now = settings.refresh_rate_millihertz;
@@ -431,7 +437,7 @@ impl Shell {
                     refresh_rate_millihertz: rate,
                     ..settings.clone()
                 };
-                with_supported_refresh(settings, &screen.modes)
+                with_supported_refresh(settings, screen)
             });
         });
         let rates = select(
@@ -681,6 +687,100 @@ fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
         )
 }
 
+/// Small print below a line of controls.
+fn note_below() -> Div {
+    div()
+        .ml(LABELS + px(12.))
+        .mt(px(-3.))
+        .flex()
+        .flex_wrap()
+        .gap_x(px(4.))
+        .text_size(px(12.))
+        .text_color(rgb(SOFT))
+}
+
+/// What to do about black bars where nothing on the computer decides about them. Keeps its place
+/// while it is hidden, so that nothing below it moves.
+fn monitor_stretches(shown: bool) -> impl IntoElement {
+    const ABOUT: &str = "Your monitor does the stretching. If you see black bars, change the aspect ratio in its own menu.";
+    let note = note_below().debug_selector(|| "monitor-stretches".into());
+    if shown {
+        note.child(text!(ABOUT))
+    } else {
+        note.invisible().child(ABOUT)
+    }
+}
+
+/// What happens to the rest of the desktop during the game.
+fn desktop_options(page: &Page, cx: &Context<Shell>) -> Option<impl IntoElement + use<>> {
+    const SCALE: &str = "Only matters on a desktop that is larger than 100%. A game may then get fewer pixels than its size.";
+    const OTHERS: &str =
+        "They come back when it closes. Windows on them move to the game’s monitor.";
+    let settings = &page.game.display_settings;
+    // Nothing to turn off, unless that is why there is only one now.
+    let others = page.displays.len() > 1 || settings.turn_off_other_monitors;
+    let scale = page.can.desktop_scale.then(|| {
+        let keep = switch(
+            "keep-scale",
+            "Keep my desktop’s scale during the game",
+            settings.keep_desktop_scale,
+        );
+        desktop_option(page, keep, SCALE, cx, |settings| {
+            settings.keep_desktop_scale = !settings.keep_desktop_scale;
+        })
+    });
+    let others = (page.can.other_monitors_off && others).then(|| {
+        let off = switch(
+            "other-monitors-off",
+            "Turn off my other monitors during the game",
+            settings.turn_off_other_monitors,
+        );
+        desktop_option(page, off, OTHERS, cx, |settings| {
+            settings.turn_off_other_monitors = !settings.turn_off_other_monitors;
+        })
+    });
+    if scale.is_none() && others.is_none() {
+        return None;
+    }
+    let options = div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(7.))
+        .min_w_0()
+        .children(others)
+        .children(scale);
+    Some(group("desktop", "Desktop").items_start().child(options))
+}
+
+fn desktop_option(
+    page: &Page,
+    switch: Stateful<Div>,
+    about: &'static str,
+    cx: &Context<Shell>,
+    change: fn(&mut DisplaySettings),
+) -> impl IntoElement + use<> {
+    let switch = switch.aria_description(about).press(
+        page.usable,
+        cx.listener(move |shell, _, _, cx| {
+            shell.edit(cx, |game| change(&mut game.display_settings));
+        }),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(2.))
+        .child(switch)
+        .child(
+            div()
+                .ml(px(48.))
+                .text_size(px(12.))
+                .text_color(rgb(SOFT))
+                .child(text!(id = about, about)),
+        )
+}
+
 /// Keeps its place while it is hidden, so that nothing below it moves.
 fn stretch_note(
     shown: bool,
@@ -699,15 +799,7 @@ fn stretch_note(
         Some(_) => (NEEDED.into(), "Turn it on"),
         None => (NEEDED.into(), "Show me how"),
     };
-    let note = div()
-        .debug_selector(|| "stretch-help".into())
-        .ml(LABELS + px(12.))
-        .mt(px(-3.))
-        .flex()
-        .flex_wrap()
-        .gap_x(px(4.))
-        .text_size(px(12.))
-        .text_color(rgb(SOFT));
+    let note = note_below().debug_selector(|| "stretch-help".into());
     if shown {
         note.child(text!(about))
             .child(link("show-stretch-help", help, INK).press(

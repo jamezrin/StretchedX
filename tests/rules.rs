@@ -10,7 +10,7 @@ use stretchedx_lib::{
     },
     programs::{same_program, typed_program_name},
     rules::{
-        choices::{RateChoice, default_display, rate_choices, screen_for, size_choices},
+        choices::{RateChoice, default_display, rate_choices, screen_for, screen_of, size_choices},
         new_game::{NewGame, added_profile, new_game_problem, new_game_profile, new_game_shapes},
         shapes::{
             AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
@@ -41,6 +41,7 @@ fn monitor(native: &str, list: &str) -> Screen {
             .map(|text| mode(text, 60_000))
             .collect(),
         any_game_size: false,
+        signal_follows_game: false,
     }
 }
 
@@ -50,6 +51,7 @@ fn wrapped(native: &str) -> Screen {
         native: size(native),
         modes: Vec::new(),
         any_game_size: true,
+        signal_follows_game: false,
     }
 }
 
@@ -91,6 +93,15 @@ fn windows() -> BackendCapabilities {
     }
 }
 
+/// What the GNOME backend can do.
+fn gnome() -> BackendCapabilities {
+    BackendCapabilities {
+        scaling_fit: false,
+        signal_follows_game: true,
+        ..windows()
+    }
+}
+
 /// What the Gamescope backend can do.
 fn gamescope() -> BackendCapabilities {
     BackendCapabilities {
@@ -108,6 +119,8 @@ fn native_settings(native: &str, hertz: Option<u32>) -> DisplaySettings {
         scaling_mode: ScalingMode::Native,
         fullscreen: true,
         use_driver_scaling: false,
+        keep_desktop_scale: false,
+        turn_off_other_monitors: false,
     }
 }
 
@@ -143,6 +156,7 @@ fn status(capabilities: BackendCapabilities) -> AppStatus {
             name: "Test".into(),
         },
         capabilities,
+        has_alternative: false,
         automation_paused: false,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
@@ -467,15 +481,8 @@ fn two_different_sizes_always_get_a_scaling() {
         scaling_mode: ScalingMode::Native,
         ..native_settings("2560x1440", Some(60))
     };
-    let sizes = |game, output| {
-        with_sizes(
-            &native,
-            size(game),
-            size(output),
-            &quad_hd().modes,
-            &windows(),
-        )
-    };
+    let sizes =
+        |game, output| with_sizes(&native, size(game), size(output), &quad_hd(), &windows());
 
     let smaller = sizes("1280x960", "2560x1440");
     assert_eq!(smaller.game_resolution, size("1280x960"));
@@ -494,6 +501,7 @@ fn two_different_sizes_always_get_a_scaling() {
             modes: vec![mode("1280x960", 60_000)],
             native: size("1920x1200"),
             any_game_size: true,
+            signal_follows_game: false,
         },
         &windows(),
     );
@@ -599,6 +607,7 @@ fn a_monitors_sizes_are_listed_once_and_in_order() {
         ]
         .concat(),
         any_game_size: false,
+        signal_follows_game: false,
     };
 
     assert_eq!(
@@ -612,7 +621,7 @@ fn a_game_whose_monitor_is_gone_is_measured_by_what_it_was_set_to() {
     let profile = profile("Rust", None, &["RustClient.exe"]);
     let other = display("other", "1920x1080", &[], mode("1920x1080", 60_000));
 
-    let screen = screen_for(&profile, &[other], false);
+    let screen = screen_for(&profile, &[other], &windows());
 
     assert_eq!(screen.native, size("2560x1440"));
     let sizes: Vec<Resolution> = screen.modes.iter().map(|mode| mode.resolution).collect();
@@ -627,7 +636,7 @@ fn a_game_whose_monitor_is_gone_is_measured_by_what_it_was_set_to() {
 fn a_launch_profile_without_any_monitor_may_use_every_common_size() {
     let profile = profile("Rust", None, &[]);
 
-    let screen = screen_for(&profile, &[], true);
+    let screen = screen_for(&profile, &[], &gamescope());
 
     assert!(screen.modes.is_empty());
     assert!(size_choices(size("1280x960"), &screen).contains(&size("3440x1440")));
@@ -643,10 +652,40 @@ fn a_launch_profile_without_a_monitor_follows_the_main_one() {
     main.primary = true;
     let side = display("side", "1920x1080", &[], mode("1920x1080", 60_000));
 
-    let screen = screen_for(&profile, &[side, main], true);
+    let screen = screen_for(&profile, &[side, main], &gamescope());
 
     assert_eq!(screen.native, size("3440x1440"));
     assert!(screen.any_game_size);
+}
+
+#[test]
+fn refresh_rates_are_those_of_the_size_the_monitor_gets() {
+    let modes = [
+        mode("2560x1440", 240_000),
+        mode("1920x1440", 120_000),
+        mode("1920x1440", 60_000),
+    ];
+    let display = display("main", "2560x1440", &modes, modes[0]);
+    let four_to_three = |can: &BackendCapabilities, rate| {
+        let settings = DisplaySettings {
+            refresh_rate_millihertz: Some(rate),
+            ..native_settings("2560x1440", None)
+        };
+        let shape = Shape::Aspect(AspectShape::R4x3);
+        let screen = screen_of(&display, can);
+        let settings = apply_shape(shape, &settings, &screen, can);
+        assert_eq!(settings.game_resolution, size("1920x1440"));
+        (settings.refresh_rate_millihertz, screen.signal(&settings))
+    };
+
+    // Windows scales, so the monitor goes on at its own size.
+    assert_eq!(
+        four_to_three(&windows(), 240_000),
+        (Some(240_000), size("2560x1440"))
+    );
+    // GNOME does not, and at the game's size this monitor is slower.
+    assert_eq!(four_to_three(&gnome(), 240_000), (None, size("1920x1440")));
+    assert_eq!(four_to_three(&gnome(), 120_000).0, Some(120_000));
 }
 
 // New games
@@ -739,8 +778,9 @@ fn a_new_launch_profile_never_asks_for_automation() {
         profile.display_settings.refresh_rate_millihertz,
         Some(175_000)
     );
-    assert!(!profile.automation_rules.apply_on_process_start);
-    assert!(!profile.automation_rules.restore_on_final_process_exit);
+    // They count if someone has the monitor switched instead some day.
+    assert!(profile.automation_rules.apply_on_process_start);
+    assert!(profile.automation_rules.restore_on_final_process_exit);
     assert!(!profile.enabled);
 }
 

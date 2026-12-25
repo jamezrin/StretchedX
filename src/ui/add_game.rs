@@ -339,10 +339,11 @@ impl AddGame {
             }));
             let [running, steam] = [self.running(found, cx), self.steam(found, cx)];
             if running.is_empty() && steam.is_empty() {
-                parts.push(message(if watches {
-                    "Nothing matches. Start the game, or browse for its .exe file."
-                } else {
-                    "Nothing matches. Check that the game is installed with Steam."
+                let can_browse = self.model.read(cx).choose_program().is_some();
+                parts.push(message(match (watches, can_browse) {
+                    (true, true) => "Nothing matches. Start the game, or browse for its .exe file.",
+                    (true, false) => "Nothing matches. Start the game, then come back here.",
+                    (false, _) => "Nothing matches. Check that the game is installed with Steam.",
                 }));
             }
             for (id, title, games) in [
@@ -541,7 +542,9 @@ impl AddGame {
     }
 
     fn programs(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let hint = if draft.steam_app_id.is_some() {
+        let hint = if self.model.read(cx).choose_program().is_none() {
+            "Start the game and come back here, or type the name of its program."
+        } else if draft.steam_app_id.is_some() {
             "Choose its .exe, or start the game and come back here."
         } else {
             "Choose the program that starts when you play this game."
