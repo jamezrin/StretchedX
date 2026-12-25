@@ -8,7 +8,10 @@ use crate::{
     app::{AppStatus, BackendKind, RecoveryState},
     backend::{
         scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
-        vibrance::{NOT_APPLIED as VIBRANCE_NOT_APPLIED, NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK},
+        vibrance::{
+            DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED, NOT_APPLIED as VIBRANCE_NOT_APPLIED,
+            NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
+        },
     },
     domain::{Display, DisplaySettings, GameProfile, GpuVendor, Resolution, ScalingMode},
     error::{AppError, ErrorCategory},
@@ -406,11 +409,14 @@ pub fn explain(error: &AppError) -> String {
         NOT_PUT_BACK => {
             "Your desktop is back, but Stretched X couldn’t put back your graphics driver’s scaling. Check it in NVIDIA Control Panel or AMD Software."
         }
+        VIBRANCE_DISCOVERY_FAILED => {
+            "Stretched X couldn’t read color vibrance support from your graphics driver right now."
+        }
         VIBRANCE_NOT_APPLIED => {
-            "Stretched X couldn’t change color vibrance in your graphics driver, so colors look as usual."
+            "Stretched X couldn’t apply or verify color vibrance in your graphics driver. Check it in NVIDIA Control Panel or AMD Software if colors look off."
         }
         VIBRANCE_NOT_PUT_BACK => {
-            "Your desktop is back, but Stretched X couldn’t put back your graphics driver’s color vibrance. Check it in NVIDIA Control Panel or AMD Software."
+            "Your desktop is back, but Stretched X couldn’t restore or verify your graphics driver’s color vibrance. Check it in NVIDIA Control Panel or AMD Software."
         }
         "process_list_failed" => "Stretched X can’t see which games are running. It keeps trying.",
         "invalid_profile_document" => {

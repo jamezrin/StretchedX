@@ -126,6 +126,7 @@ impl<B: DisplayBackend> VibranceBackend<B> {
     }
 }
 
+pub const DISCOVERY_FAILED: &str = "driver_vibrance_discovery_failed";
 pub const NOT_APPLIED: &str = "driver_vibrance_not_applied";
 pub const NOT_PUT_BACK: &str = "driver_vibrance_not_put_back";
 
@@ -144,6 +145,7 @@ impl<B: DisplayBackend> DisplayBackend for VibranceBackend<B> {
                     %error,
                     "could not read the driver's color vibrance"
                 );
+                self.failed(DISCOVERY_FAILED, &error);
                 Vec::new()
             });
             for display in &mut displays {

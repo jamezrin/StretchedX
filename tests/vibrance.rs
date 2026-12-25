@@ -12,7 +12,7 @@ use stretchedx_lib::{
     automation::AutomationEngine,
     backend::{
         DisplayBackend,
-        vibrance::{NOT_APPLIED, NOT_PUT_BACK, VibranceBackend, VibranceDriver},
+        vibrance::{DISCOVERY_FAILED, NOT_APPLIED, NOT_PUT_BACK, VibranceBackend, VibranceDriver},
     },
     domain::{DisplaySnapshot, DriverVibrance, GameProfile, GpuVendor, ScalingMode},
     error::AppError,
@@ -175,6 +175,8 @@ async fn a_vibrance_driver_that_fails_is_reported_and_holds_nothing_up() {
     let game = game_with_vibrance("game.exe", Some(90));
 
     driver.fail_read.store(true, Ordering::Release);
+    let displays = backend.list_displays().await.unwrap();
+    assert_eq!(displays[0].vibrance_driver, None);
     let before = play(&backend, &game).await;
     driver.fail_read.store(false, Ordering::Release);
     assert!(before.driver_vibrance.is_empty() && driver.writes().is_empty());
@@ -184,7 +186,7 @@ async fn a_vibrance_driver_that_fails_is_reported_and_holds_nothing_up() {
     backend.restore(&before).await.unwrap();
     assert_eq!(
         *failures.lock().unwrap(),
-        [NOT_APPLIED, NOT_APPLIED, NOT_PUT_BACK]
+        [DISCOVERY_FAILED, NOT_APPLIED, NOT_APPLIED, NOT_PUT_BACK]
     );
 }
 
