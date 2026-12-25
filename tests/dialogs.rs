@@ -307,17 +307,29 @@ async fn stretched_x_turns_on_scaling_for_those_who_ask(cx: &mut TestAppContext)
     let mut view = window(&screen, cx);
     assert!(!screen.on_disk()[0].display_settings.use_driver_scaling);
 
-    view.press("show-stretch-help");
-    assert!(view.says("Or turn it on yourself"));
-    assert!(view.says("NVIDIA: open") && !view.says("AMD"));
     view.press("use-driver-scaling");
-    view.keys("escape");
 
-    assert!(view.says("Stretched X turns on full-screen scaling in your NVIDIA driver."));
-    assert_eq!(view.focus(), "Change");
+    assert!(!view.has("dialog"));
+    assert_eq!(view.focus(), "Turn on full-screen scaling");
+    assert!(view.says(
+        "Stretch needs this in your NVIDIA driver. Your own setting comes back with your desktop."
+    ));
     cx.run_until_parked();
     screen.until(cx, |model| !model.saving()).await;
     assert!(screen.on_disk()[0].display_settings.use_driver_scaling);
+}
+
+#[gpui::test]
+async fn scaling_can_still_be_turned_on_by_hand(cx: &mut TestAppContext) {
+    let screen = open(on_a_card_by(GpuVendor::Nvidia), vec![game("Rust")], cx).await;
+    let mut view = window(&screen, cx);
+
+    view.press("show-stretch-help");
+
+    assert_eq!(view.the("Dialog"), "Turn on full-screen scaling");
+    assert!(view.says("NVIDIA: open") && !view.says("AMD"));
+    view.keys("escape");
+    assert_eq!(view.focus(), "Change manually");
 }
 
 #[gpui::test]
@@ -325,13 +337,12 @@ async fn people_with_an_amd_card_are_asked_for_help(cx: &mut TestAppContext) {
     let screen = open(on_a_card_by(GpuVendor::Amd), vec![game("Rust")], cx).await;
     let mut view = window(&screen, cx);
 
-    view.press("show-stretch-help");
-
-    assert!(view.says("experimental on AMD") && view.says("please help us"));
-    assert!(view.says("AMD: open") && !view.says("NVIDIA"));
+    assert!(view.says("experimental on AMD") && view.says("please say whether it works"));
     view.press("report-amd");
     let opened = view.cx.opened_url().unwrap();
     assert!(opened.ends_with("template=amd-scaling.yml"), "{opened}");
+    view.press("show-stretch-help");
+    assert!(view.says("AMD: open") && !view.says("NVIDIA"));
 }
 
 const DOES_NOT_FIT: &str = "Stretched X can’t put your desktop back";

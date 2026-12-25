@@ -12,7 +12,7 @@ the GPUI build has not switched a real display yet. See the
 [v0.1 verification boundary](v0.1-verification.md#windows-verification-boundary).
 
 Stretched X switches through Windows CCD/DisplayConfig. It calls NVIDIA NVAPI or AMD ADLX only for a game
-whose player selected **Turn it on**, and only to change scaling. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
+whose player switched on **Turn on full-screen scaling**, and only to change scaling. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
 a particular stretch policy. Confirm the desired GPU/monitor scaling policy before testing Stretch.
 Fill/crop and Integer are reported unsupported by this backend.
 
@@ -191,7 +191,7 @@ next start tries again. Keeping the screen renames the journal, so that it ends 
 ### 7. Scaling in the graphics driver
 
 1. Set the driver to keep the aspect ratio, and note the setting.
-2. Choose 4:3 and Stretch for a game, select **Turn it on**, and then **Test for 15 seconds**.
+2. Choose 4:3 and Stretch for a game, switch on **Turn on full-screen scaling**, and then **Test for 15 seconds**.
 3. Watch the monitor, and check the driver's setting after the test.
 4. Repeat with the game itself, and once while force-terminating Stretched X during the game and
    starting it again.
