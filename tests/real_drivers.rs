@@ -1,0 +1,87 @@
+//! Changes the real screen, so it only runs when it is asked for:
+//! `cargo test --test real_drivers -- --ignored --nocapture`
+#![cfg(windows)]
+
+mod support;
+
+use std::{
+    sync::{Arc, Mutex},
+    thread::sleep,
+    time::Duration,
+};
+
+use stretchedx_lib::{
+    backend::{
+        DisplayBackend,
+        scaling::ScaledBackend,
+        windows::{WindowsDisplayBackend, scaling_drivers},
+    },
+    domain::ScalingMode,
+};
+use support::profile;
+use uuid::Uuid;
+
+/// How long to look at each stretched picture.
+const LOOK: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+#[ignore = "changes the real screen for some seconds"]
+async fn the_real_drivers_stretch_and_are_put_back() {
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&failures);
+    let backend = ScaledBackend::new(
+        WindowsDisplayBackend::new(),
+        scaling_drivers(),
+        move |error| heard.lock().unwrap().push(error.to_string()),
+    );
+    let mut tried = 0;
+    for display in backend.list_displays().await.unwrap() {
+        let native = display.native_resolution;
+        let four_to_three = display
+            .available_modes
+            .iter()
+            .map(|mode| mode.resolution)
+            .filter(|size| size.width * 3 == size.height * 4 && size.height <= native.height)
+            .max_by_key(|size| size.height);
+        println!(
+            "{}: scaling by {:?}, 4:3 size {four_to_three:?}",
+            display.name, display.scaling_driver
+        );
+        let upright = native.width > native.height
+            && display.current_mode.resolution.width > display.current_mode.resolution.height;
+        let (Some(_), Some(four_to_three), true) = (display.scaling_driver, four_to_three, upright)
+        else {
+            continue;
+        };
+        let mut game = profile(Uuid::new_v4(), "game.exe");
+        game.target_display_id = display.id.clone();
+        let settings = &mut game.display_settings;
+        settings.game_resolution = four_to_three;
+        settings.output_resolution = native;
+        settings.refresh_rate_millihertz = None;
+        settings.scaling_mode = ScalingMode::Stretch;
+        settings.use_driver_scaling = true;
+
+        let before = backend.snapshot(&game).await.unwrap();
+        let applied = backend.apply(&game, &before).await;
+        let during = backend.snapshot(&game).await;
+        sleep(LOOK);
+        let restored = backend.restore(&before).await;
+        let after = backend.snapshot(&game).await.unwrap();
+
+        println!("before {:?}", before.driver_scaling);
+        println!("during {:?}", during.map(|during| during.driver_scaling));
+        println!("after  {:?}", after.driver_scaling);
+        restored.unwrap();
+        match applied {
+            Err(error) if error.code() == "portrait_monitor" => continue,
+            applied => applied.unwrap(),
+        }
+        assert!(!before.driver_scaling.is_empty());
+        assert_eq!(after.driver_scaling, before.driver_scaling);
+        assert_eq!(after.payload, before.payload);
+        tried += 1;
+    }
+    assert!(failures.lock().unwrap().is_empty(), "{failures:?}");
+    assert!(tried > 0, "no monitor could be tried");
+}

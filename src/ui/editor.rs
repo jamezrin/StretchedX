@@ -23,8 +23,8 @@ use super::{
 use crate::{
     app::AppStatus,
     domain::{
-        BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, GameProfile, Resolution,
-        ScalingMode,
+        BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, GameProfile, GpuVendor,
+        Resolution, ScalingMode,
     },
     error::AppError,
     integrations::steam::launch_url,
@@ -37,7 +37,7 @@ use crate::{
             shaped_scaling, with_sizes, with_supported_refresh,
         },
     },
-    words::{explain, missing, page_notice, picture, restore_action, size},
+    words::{explain, missing, page_notice, picture, restore_action, size, vendor_name},
 };
 
 const LABELS: gpui::Pixels = px(82.);
@@ -265,9 +265,10 @@ impl Shell {
             .children(custom.then(|| self.sizes(page, cx)))
             .child(self.scaling(page, window, cx))
             .when(!page.launch_only, |fields| {
-                let shown = settings.scaling_mode == ScalingMode::Stretch
-                    && settings.game_resolution != settings.output_resolution;
-                fields.child(stretch_note(shown, cx))
+                let display = target_display(&page.game, &page.displays, false);
+                let driver = display.and_then(|display| display.scaling_driver);
+                let on = settings.use_driver_scaling;
+                fields.child(stretch_note(settings.stretches(), driver, on, cx))
             })
             .child(self.monitor(page, cx))
     }
@@ -681,9 +682,23 @@ fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
 }
 
 /// Keeps its place while it is hidden, so that nothing below it moves.
-fn stretch_note(shown: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
-    const NOTE: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
-    const HELP: &str = "Show me how";
+fn stretch_note(
+    shown: bool,
+    driver: Option<GpuVendor>,
+    on: bool,
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<> {
+    const NEEDED: &str = "Stretch needs full-screen scaling turned on in your graphics driver.";
+    let (about, help) = match driver {
+        Some(vendor) if on => {
+            let vendor = vendor_name(vendor);
+            let about =
+                format!("Stretched X turns on full-screen scaling in your {vendor} driver.");
+            (about, "Change")
+        }
+        Some(_) => (NEEDED.into(), "Turn it on"),
+        None => (NEEDED.into(), "Show me how"),
+    };
     let note = div()
         .debug_selector(|| "stretch-help".into())
         .ml(LABELS + px(12.))
@@ -694,14 +709,14 @@ fn stretch_note(shown: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
         .text_size(px(12.))
         .text_color(rgb(SOFT));
     if shown {
-        note.child(text!(NOTE))
-            .child(link("show-stretch-help", HELP, INK).press(
+        note.child(text!(about))
+            .child(link("show-stretch-help", help, INK).press(
                 true,
                 cx.listener(|shell, _, window, cx| shell.ask(About::Stretching, window, cx)),
             ))
     } else {
         // Without a name and a role, screen readers pass over it too.
-        note.invisible().child(NOTE).child(HELP)
+        note.invisible().child(about).child(help)
     }
 }
 

@@ -346,11 +346,11 @@ Choices made while building the first piece:
 4. Test alongside common anti-cheat software, and document that Stretched X only lists processes.
 5. Release a public beta, then 1.0 once no display-recovery bugs remain open.
 
-**Start step 1 now, on the current build.** If Windows stretch cannot be made dependable without vendor APIs, the product promise changes.
+**Start step 1 now, on the current build.** Windows stretch turned out not to be dependable without vendor APIs, because the driver's own setting wins. Since 2026-12-25 a player can let Stretched X change that setting: tried on NVIDIA, experimental on AMD.
 
 ## Out of scope
 
-HDR, VRR, custom modes, vendor scaling APIs, switching Linux desktop modes, cloud sync, and a light theme.
+HDR, VRR, custom modes, switching Linux desktop modes, cloud sync, and a light theme.
 
 ## Decisions needed
 

@@ -96,10 +96,14 @@ impl DisplayBackend for FailOnceRestoreBackend {
     async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
         Ok(Vec::new())
     }
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         Ok(snapshot("Retry baseline"))
     }
-    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        _profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         Ok(())
     }
     async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
@@ -125,11 +129,15 @@ impl DisplayBackend for BlockingApplyBackend {
         Ok(Vec::new())
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         Ok(snapshot("Pre-test desktop"))
     }
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         self.calls
             .lock()
             .unwrap()
@@ -158,11 +166,15 @@ impl DisplayBackend for BlockingRestoreBackend {
         Ok(Vec::new())
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         Ok(snapshot("Blocking baseline"))
     }
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         self.calls
             .lock()
             .unwrap()
@@ -1301,7 +1313,9 @@ async fn a_readable_saved_desktop_is_never_forgotten() {
     let temp = TempDir::new().unwrap();
     let journal = RecoveryJournal::new(temp.path().join("recovery.json"));
     let backend = FakeBackend::default();
-    journal.write(&backend.snapshot().await.unwrap()).unwrap();
+    journal
+        .write(&snapshot("Desktop before Stretched X"))
+        .unwrap();
     let service = service(&temp, backend.clone(), Arc::default()).await;
 
     let error = service.forget_saved_desktop().await.unwrap_err();

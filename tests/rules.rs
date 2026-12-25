@@ -107,6 +107,7 @@ fn native_settings(native: &str, hertz: Option<u32>) -> DisplaySettings {
         refresh_rate_millihertz: hertz.map(|hertz| hertz * 1000),
         scaling_mode: ScalingMode::Native,
         fullscreen: true,
+        use_driver_scaling: false,
     }
 }
 
@@ -131,6 +132,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         current_mode: current,
         available_modes: modes.to_vec(),
         primary: false,
+        scaling_driver: None,
     }
 }
 

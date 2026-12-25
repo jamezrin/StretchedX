@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     backend::DisplayBackend,
-    domain::{ActiveProfileLayer, ActiveProfileStatus, GameProfile},
+    domain::{ActiveProfileLayer, ActiveProfileStatus, DisplaySnapshot, GameProfile},
     error::AppError,
     process::{ExecutableCaseSensitivity, ProcessSnapshot},
     storage::RecoveryJournal,
@@ -278,7 +278,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             });
         }
 
-        let prior_snapshot = match self.backend.snapshot().await {
+        let prior_snapshot = match self.backend.snapshot(&profile).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 return Some(AutomationEvent::ApplyFailed {
@@ -288,18 +288,16 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             }
         };
 
-        let recovery_baseline = self
-            .layers
-            .first()
-            .map_or(&prior_snapshot, |layer| &layer.prior_snapshot);
-        if let Err(error) = self.journal.write(recovery_baseline) {
+        let snapshots = self.layers.iter().map(|layer| &layer.prior_snapshot);
+        let recovery_baseline = undoing_all(snapshots.chain([&prior_snapshot]));
+        if let Err(error) = recovery_baseline.map_or(Ok(()), |all| self.journal.write(&all)) {
             return Some(AutomationEvent::ApplyFailed {
                 profile_id: profile.id,
                 error,
             });
         }
 
-        if let Err(apply_error) = self.backend.apply(&profile).await {
+        if let Err(apply_error) = self.backend.apply(&profile, &prior_snapshot).await {
             return Some(
                 self.rollback_failed_apply(profile.id, &prior_snapshot, apply_error)
                     .await,
@@ -323,7 +321,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     async fn rollback_failed_apply(
         &mut self,
         profile_id: Uuid,
-        prior_snapshot: &crate::domain::DisplaySnapshot,
+        prior_snapshot: &DisplaySnapshot,
         apply_error: AppError,
     ) -> AutomationEvent {
         if let Err(restore_error) = self.backend.restore(prior_snapshot).await {
@@ -340,8 +338,8 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             };
         }
 
-        let recovery_result = match self.layers.first() {
-            Some(layer) => self.journal.write(&layer.prior_snapshot),
+        let recovery_result = match self.active_baseline() {
+            Some(baseline) => self.journal.write(&baseline),
             None => self.journal.clear(),
         };
         if let Err(recovery_error) = recovery_result {
@@ -361,6 +359,11 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             profile_id,
             error: apply_error,
         }
+    }
+
+    /// What undoes every active layer at once.
+    fn active_baseline(&self) -> Option<DisplaySnapshot> {
+        undoing_all(self.layers.iter().map(|layer| &layer.prior_snapshot))
     }
 
     fn top_layer_is_ready_to_restore(&self) -> bool {
@@ -385,16 +388,16 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
         // Once the top layer is removed, recovery must unwind every remaining
         // physical layer, so persist the bottom layer's desktop snapshot first.
-        if self.layers.len() > 1 {
-            let base_snapshot = &self.layers[0].prior_snapshot;
-            if let Err(error) = self.journal.write(base_snapshot) {
-                self.layers[top_index].status = ActiveProfileStatus::RestorationFailed;
-                self.paused = true;
-                return AutomationEvent::Critical {
-                    profile_id: Some(profile_id),
-                    error,
-                };
-            }
+        if self.layers.len() > 1
+            && let Some(baseline) = self.active_baseline()
+            && let Err(error) = self.journal.write(&baseline)
+        {
+            self.layers[top_index].status = ActiveProfileStatus::RestorationFailed;
+            self.paused = true;
+            return AutomationEvent::Critical {
+                profile_id: Some(profile_id),
+                error,
+            };
         }
 
         if let Err(error) = self.backend.restore(&target).await {
@@ -419,4 +422,16 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
         AutomationEvent::Restored { profile_id }
     }
+}
+
+/// The desktop before the first change, with the driver settings that later ones changed. Each layer
+/// only remembers the driver settings that it changes itself.
+fn undoing_all<'a>(
+    mut snapshots: impl Iterator<Item = &'a DisplaySnapshot>,
+) -> Option<DisplaySnapshot> {
+    let mut baseline = snapshots.next()?.clone();
+    for later in snapshots {
+        baseline.also_undo_driver_scaling_of(later);
+    }
+    Some(baseline)
 }

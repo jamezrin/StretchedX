@@ -93,14 +93,18 @@ impl DisplayBackend for FakeBackend {
         Ok(Vec::new())
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         let mut state = self.state.lock().unwrap();
         let current = state.current.clone();
         state.operations.push(format!("snapshot:{current}"));
         Ok(snapshot(&current))
     }
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         let mut state = self.state.lock().unwrap();
         state.operations.push(format!(
             "apply:{}:journal={}",
@@ -136,6 +140,7 @@ fn snapshot(state: &str) -> DisplaySnapshot {
         captured_at: Utc::now(),
         payload: json!({ "state": state }),
         summary: state.into(),
+        driver_scaling: Vec::new(),
     }
 }
 
@@ -159,6 +164,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             refresh_rate_millihertz: Some(120_000),
             scaling_mode: ScalingMode::Stretch,
             fullscreen: true,
+            use_driver_scaling: false,
         },
         automation_rules: AutomationRules {
             apply_on_process_start: true,

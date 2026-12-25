@@ -11,8 +11,8 @@ when the game closed. That run did not follow the steps below, so every scenario
 the GPUI build has not switched a real display yet. See the
 [v0.1 verification boundary](v0.1-verification.md#windows-verification-boundary).
 
-Stretched X v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel
-vendor APIs. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
+Stretched X switches through Windows CCD/DisplayConfig. It calls NVIDIA NVAPI or AMD ADLX only for a game
+whose player selected **Turn it on**, and only to change scaling. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
 a particular stretch policy. Confirm the desired GPU/monitor scaling policy before testing Stretch.
 Fill/crop and Integer are reported unsupported by this backend.
 
@@ -43,6 +43,28 @@ Found on 2026-12-24 with validate-only calls on Windows 11, an RTX 5080 (driver 
   stretched.
 - When the main monitor's desktop got narrower, Windows moved the monitor beside it to close the gap.
   Restoring put it back at its old position.
+
+### Scaling in the NVIDIA driver
+
+Measured on 2026-12-25 with a separate probe on Windows 11 and an RTX 5080 (driver 621.47), with a
+1920x1440 picture on a 2560x1440 signal at 239.970 Hz. The numbers are what the two interfaces
+report. Nobody has written down yet what the monitor showed.
+
+| Order | Windows reports | NVIDIA reports |
+| --- | --- | --- |
+| Before | 1 Identity | 1 Balanced, full-screen |
+| Aspect ratio in the driver, then Windows' Stretch | 1 Identity | 5 GPU, aspect ratio |
+| Windows' Stretch, then full-screen in the driver | 3 Stretched | 2 GPU, full-screen |
+| Full-screen in the driver, then Windows' Stretch | 1 Identity | 2 GPU, full-screen |
+
+- The driver's setting outlives Windows' request, so Stretched X has to change it there.
+- Stretched X switches Windows first, because only then do both report a stretch.
+- With flags 0, `NvAPI_DISP_SetDisplayConfig` said "OK" and did not always change the setting. With
+  `NV_DISPLAYCONFIG_SAVE_TO_PERSISTENCE` it did. Stretched X uses that and reads the setting again.
+- That makes the setting outlive a crash, so the recovery file has the old one.
+- Everything was restored exactly, Windows first and the driver second.
+
+The AMD adapter was written from the documentation of ADLX and has never run on an AMD card.
 
 ## Independent implementation and license notes
 
@@ -167,7 +189,18 @@ retain the journal and report `unsafe_windows_restore_topology` instead of submi
 The window then asks whether to try again or keep the screen as it is. Quitting works too, and the
 next start tries again. Keeping the screen renames the journal, so that it ends in `.old`.
 
-### 7. Clone-topology safety
+### 7. Scaling in the graphics driver
+
+1. Set the driver to keep the aspect ratio, and note the setting.
+2. Choose 4:3 and Stretch for a game, select **Turn it on**, and then **Test for 15 seconds**.
+3. Watch the monitor, and check the driver's setting after the test.
+4. Repeat with the game itself, and once while force-terminating Stretched X during the game and
+   starting it again.
+
+Pass: the picture fills the screen, and the driver's setting is back each time. With an AMD card,
+please report the result with the issue form for it.
+
+### 8. Clone-topology safety
 
 1. Put two displays in Duplicate/Clone mode.
 2. Request a different game/source resolution for only one cloned target.

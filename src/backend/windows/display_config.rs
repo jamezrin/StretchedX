@@ -108,7 +108,7 @@ impl DisplayBackend for WindowsDisplayBackend {
             .collect()
     }
 
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+    async fn snapshot(&self, _profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
         let snapshot = capture_snapshot()?;
         let path_count = snapshot.paths.len();
         let payload = serde_json::to_value(snapshot).map_err(|error| {
@@ -125,10 +125,15 @@ impl DisplayBackend for WindowsDisplayBackend {
             captured_at: Utc::now(),
             payload,
             summary: format!("Windows DisplayConfig snapshot with {path_count} active path(s)"),
+            driver_scaling: Vec::new(),
         })
     }
 
-    async fn apply(&self, profile: &GameProfile) -> Result<(), AppError> {
+    async fn apply(
+        &self,
+        profile: &GameProfile,
+        _before: &DisplaySnapshot,
+    ) -> Result<(), AppError> {
         let capabilities = Self::capabilities_value();
         profile.validate(&capabilities)?;
 
@@ -327,6 +332,38 @@ impl Switch {
         tracing::info!(asked, shown, "switched the display");
         Ok(())
     }
+}
+
+/// A monitor that is on, by the names that graphics drivers know it by.
+pub(super) struct Monitor {
+    /// The same as `Display::id`.
+    pub id: String,
+    pub name: String,
+    /// Such as `\\.\DISPLAY1`. It can change whenever monitors do.
+    pub source_device_name: String,
+}
+
+pub(super) fn connected_monitors() -> Result<Vec<Monitor>, AppError> {
+    let targets = capture_topology(Awareness::Plain)?.targets.into_iter();
+    Ok(targets
+        .map(|target| Monitor {
+            id: target.stable_id,
+            name: target.friendly_name,
+            source_device_name: target.source_device_name,
+        })
+        .collect())
+}
+
+pub(super) fn connected_monitor(id: &str) -> Result<Monitor, AppError> {
+    connected_monitors()?
+        .into_iter()
+        .find(|monitor| monitor.id == id)
+        .ok_or_else(|| {
+            AppError::validation(
+                "display_target_not_found",
+                "The monitor is not part of the active topology.",
+            )
+        })
 }
 
 /// How much of the newer Windows display model a query or a request uses.
@@ -827,6 +864,7 @@ fn display_from_target(
         current_mode,
         available_modes,
         primary,
+        scaling_driver: None,
     })
 }
 

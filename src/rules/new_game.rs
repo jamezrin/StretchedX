@@ -101,6 +101,7 @@ pub fn new_game_profile(
                 .map(|display| display.current_mode.refresh_rate_millihertz),
             scaling_mode: preferred_scaling(&status.capabilities).unwrap_or(ScalingMode::Native),
             fullscreen: true,
+            use_driver_scaling: false,
         },
         &screen.modes,
     );
