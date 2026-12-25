@@ -1,0 +1,153 @@
+//! Turning what the user picked in "Add game" into a profile.
+
+use uuid::Uuid;
+
+use crate::{
+    app::AppStatus,
+    domain::{
+        AutomationRules, BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, Game,
+        GameProfile, Resolution, SCHEMA_VERSION, ScalingMode,
+    },
+    error::AppError,
+    programs::same_program,
+    rules::{
+        choices::default_display,
+        shapes::{
+            AspectShape, Screen, Shape, apply_shape, available_shapes, with_supported_refresh,
+        },
+    },
+};
+
+const SCALING_PREFERENCE: [ScalingMode; 5] = [
+    ScalingMode::Native,
+    ScalingMode::Stretch,
+    ScalingMode::Fit,
+    ScalingMode::Fill,
+    ScalingMode::Integer,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewGame {
+    pub name: String,
+    pub steam_app_id: Option<u32>,
+    pub programs: Vec<String>,
+    pub shape: Shape,
+    pub switch_on_start: bool,
+    pub restore_on_exit: bool,
+}
+
+fn preferred_scaling(can: &BackendCapabilities) -> Option<ScalingMode> {
+    SCALING_PREFERENCE
+        .into_iter()
+        .find(|mode| can.supports_scaling(*mode))
+}
+
+/// Why no game can be added right now, or `None` when one can.
+pub fn new_game_problem(status: &AppStatus, displays: &[Display]) -> Option<AppError> {
+    if preferred_scaling(&status.capabilities).is_none() {
+        return Some(AppError::unsupported(
+            "unsupported_scaling_mode",
+            "This computer cannot change how a game fills the screen.",
+        ));
+    }
+    if status.capabilities.physical_switching && displays.is_empty() {
+        return Some(AppError::validation(
+            "display_required",
+            "Connect a monitor before adding a game.",
+        ));
+    }
+    None
+}
+
+/// The main monitor, or a common one when it could not be detected.
+fn new_game_screen(status: &AppStatus, displays: &[Display]) -> Screen {
+    let display = default_display(displays);
+    Screen {
+        native: display.map_or(
+            Resolution {
+                width: 1920,
+                height: 1080,
+            },
+            |display| display.native_resolution,
+        ),
+        modes: display.map_or_else(Vec::new, |display| display.available_modes.clone()),
+        any_game_size: status.launch_only(),
+    }
+}
+
+pub fn new_game_shapes(status: &AppStatus, displays: &[Display]) -> Vec<AspectShape> {
+    if status.capabilities.can_change_shape() {
+        available_shapes(&new_game_screen(status, displays))
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn new_game_profile(
+    game: &NewGame,
+    status: &AppStatus,
+    displays: &[Display],
+) -> Result<GameProfile, AppError> {
+    if let Some(problem) = new_game_problem(status, displays) {
+        return Err(problem);
+    }
+    let display = default_display(displays);
+    let screen = new_game_screen(status, displays);
+    let at_native_size = with_supported_refresh(
+        DisplaySettings {
+            game_resolution: screen.native,
+            output_resolution: screen.native,
+            refresh_rate_millihertz: display
+                .map(|display| display.current_mode.refresh_rate_millihertz),
+            scaling_mode: preferred_scaling(&status.capabilities).unwrap_or(ScalingMode::Native),
+            fullscreen: true,
+        },
+        &screen.modes,
+    );
+    let watched = status.capabilities.physical_switching;
+    Ok(GameProfile {
+        schema_version: SCHEMA_VERSION,
+        id: Uuid::new_v4(),
+        game: Game {
+            id: Uuid::new_v4(),
+            name: game.name.trim().to_owned(),
+            steam_app_id: game.steam_app_id,
+            executable_matchers: game
+                .programs
+                .iter()
+                .map(|program| ExecutableMatcher {
+                    executable_name: program.clone(),
+                })
+                .collect(),
+            artwork: None,
+        },
+        target_display_id: display.map_or_else(String::new, |display| display.id.clone()),
+        display_settings: apply_shape(game.shape, &at_native_size, &screen, &status.capabilities),
+        automation_rules: AutomationRules {
+            apply_on_process_start: watched && game.switch_on_start,
+            restore_on_final_process_exit: watched && game.restore_on_exit,
+        },
+        enabled: watched && !game.programs.is_empty(),
+    })
+}
+
+/// The profile that already covers a Steam game or a program.
+pub fn added_profile(
+    profiles: &[GameProfile],
+    steam_app_id: Option<u32>,
+    program: Option<&str>,
+) -> Option<Uuid> {
+    profiles
+        .iter()
+        .find(|profile| {
+            (steam_app_id.is_some() && profile.game.steam_app_id == steam_app_id)
+                || program.is_some_and(|program| {
+                    profile
+                        .game
+                        .executable_matchers
+                        .iter()
+                        .any(|matcher| same_program(&matcher.executable_name, program))
+                })
+        })
+        .map(|profile| profile.id)
+}

@@ -1,12 +1,12 @@
-/node_modules/
-/dist/
 /target/
-/src-tauri/target/
-/src-tauri/gen/
-.DS_Store
 *.log
+.DS_Store
 .env
 .env.*
 !.env.example
 /references/
 /.worktrees/
+# Left on disk by checkouts from before the move to GPUI. They can be deleted.
+/node_modules/
+/dist/
+/src-tauri/

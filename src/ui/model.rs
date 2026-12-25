@@ -1,0 +1,827 @@
+//! What the window shows and what can be done in it.
+//!
+//! This outlives the window, which is destroyed whenever it is closed. Edits show at once and are
+//! saved in the background. The service has the last word: what it refuses is undone and explained.
+
+use std::{collections::BTreeSet, future::Future, path::Path, rc::Rc, sync::Arc, time::Duration};
+
+use futures::{
+    FutureExt as _,
+    channel::mpsc,
+    future::{BoxFuture, Shared, join_all},
+};
+use gpui::{Context, Task, Window};
+use uuid::Uuid;
+
+use crate::{
+    app::{AppEvent, AppService, AppStatus, EventSink, FoundGames},
+    automation::AutomationEvent,
+    domain::{Display, GameProfile},
+    error::{AppError, ErrorCategory},
+    programs::Program,
+    rules::new_game::{NewGame, new_game_profile},
+    settings::AppSettings,
+    words::{RestoreAction, desktop_not_restored, explain, restore_action},
+};
+
+/// Enough for a report, without growing for as long as the computer runs.
+const KEPT_PROBLEMS: usize = 20;
+/// Windows waits five seconds for a program when someone signs out.
+const END_WITHIN: Duration = Duration::from_secs(4);
+
+/// What has to happen outside the window: in the tray, to the window itself, or on another thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Carries what lets the window come to the front on Wayland.
+    Show(Option<String>),
+    /// Someone closed the window, which hides it or quits.
+    CloseWindow,
+    Restore,
+    Quit,
+    Event(AppEvent),
+}
+
+pub struct CommandSink(pub mpsc::UnboundedSender<Command>);
+
+impl EventSink for CommandSink {
+    fn emit(&self, event: AppEvent) {
+        // Nobody listens any more once the app is quitting.
+        let _ = self.0.unbounded_send(Command::Event(event));
+    }
+}
+
+/// Where a problem came from, which decides when it is over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Something someone just did. Over when the next thing works.
+    Action,
+    /// Watching for games. Over when a game is switched for again.
+    Watching,
+    /// Putting the desktop back. The status says so for as long as it is true.
+    Restoring,
+    /// Quitting, which needs the desktop back. Over once it is.
+    Quitting,
+}
+
+pub type ChooseProgram =
+    Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
+
+/// What only the system around the app can do. By default it can do nothing.
+#[derive(Clone)]
+pub struct System {
+    pub set_autostart: fn(bool) -> Result<(), AppError>,
+    /// Lets someone pick a program's file, starting in the folder of this Steam game. `None` where
+    /// the app cannot watch for programs.
+    pub choose_program: Option<ChooseProgram>,
+    /// Looks for games to add. This takes a moment.
+    pub find_games: Arc<dyn Fn() -> FoundGames + Send + Sync>,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self {
+            set_autostart: |_| {
+                Err(AppError::unsupported(
+                    "autostart_unsupported",
+                    "Stretched X only starts by itself with Windows.",
+                ))
+            },
+            choose_program: None,
+            find_games: Arc::new(FoundGames::default),
+        }
+    }
+}
+
+struct Problem {
+    text: String,
+    origin: Origin,
+}
+
+enum Unsaved {
+    Profile(GameProfile),
+    Settings(AppSettings),
+}
+
+type Saving = Shared<Task<Result<(), AppError>>>;
+
+pub struct Model {
+    service: AppService,
+    runtime: tokio::runtime::Handle,
+    commands: mpsc::UnboundedSender<Command>,
+    system: System,
+    ready: bool,
+    /// Whether the first look for monitors is over.
+    looked: bool,
+    status: Option<AppStatus>,
+    profiles: Vec<GameProfile>,
+    saved_profiles: Vec<GameProfile>,
+    settings: AppSettings,
+    saved_settings: AppSettings,
+    saving: Option<Saving>,
+    displays: Vec<Display>,
+    looking_for_displays: bool,
+    look_again: bool,
+    running: BTreeSet<Uuid>,
+    selected: Option<Uuid>,
+    problem: Option<Problem>,
+    problems: Vec<AppError>,
+    busy: bool,
+}
+
+impl Model {
+    pub fn new(
+        service: AppService,
+        runtime: tokio::runtime::Handle,
+        commands: mpsc::UnboundedSender<Command>,
+        system: System,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut model = Self {
+            service,
+            runtime,
+            commands,
+            system,
+            ready: false,
+            looked: false,
+            status: None,
+            profiles: Vec::new(),
+            saved_profiles: Vec::new(),
+            settings: AppSettings::default(),
+            saved_settings: AppSettings::default(),
+            saving: None,
+            displays: Vec::new(),
+            looking_for_displays: false,
+            look_again: false,
+            running: BTreeSet::new(),
+            selected: None,
+            problem: None,
+            problems: Vec::new(),
+            busy: false,
+        };
+        model.load(cx);
+        model.refresh_displays(cx);
+        model
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move {
+            let status = service.get_status().await;
+            let settings = service.get_settings().await;
+            Ok((status, settings, service.list_profiles().await))
+        });
+        self.then(cx, work, |model, loaded, cx| match loaded {
+            Ok((status, settings, profiles)) => {
+                // An event may have brought a newer one already.
+                model.status.get_or_insert(status);
+                model.settings = settings.clone();
+                model.saved_settings = settings;
+                match profiles {
+                    Ok(profiles) => {
+                        model.selected = profiles.first().map(|profile| profile.id);
+                        model.profiles.clone_from(&profiles);
+                        model.saved_profiles = profiles;
+                    }
+                    Err(error) => model.report(error, Origin::Action, cx),
+                }
+                model.ready = true;
+            }
+            Err(error) => model.report(error, Origin::Action, cx),
+        });
+    }
+
+    /// Whether there is something to show: what was saved, and which monitors there are.
+    pub fn ready(&self) -> bool {
+        self.ready && self.looked
+    }
+
+    pub fn status(&self) -> Option<&AppStatus> {
+        self.status.as_ref()
+    }
+
+    pub fn profiles(&self) -> &[GameProfile] {
+        &self.profiles
+    }
+
+    pub fn displays(&self) -> &[Display] {
+        &self.displays
+    }
+
+    pub fn looking_for_displays(&self) -> bool {
+        self.looking_for_displays
+    }
+
+    pub fn settings(&self) -> &AppSettings {
+        &self.settings
+    }
+
+    /// The games that automation switched for. One that was applied by hand is not among them.
+    pub fn running(&self) -> &BTreeSet<Uuid> {
+        &self.running
+    }
+
+    pub fn selected(&self) -> Option<&GameProfile> {
+        self.selected.and_then(|id| find(&self.profiles, id))
+    }
+
+    /// Whether a game's settings are in use, so that they cannot change now.
+    pub fn locked(&self, id: Uuid) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.active_profile_ids.contains(&id))
+    }
+
+    /// The seconds until a test ends by itself.
+    pub fn countdown(&self) -> Option<u8> {
+        self.status.as_ref()?.test_seconds_remaining
+    }
+
+    /// What went wrong last, in words. A desktop that was not restored is told by the status.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem
+            .as_ref()
+            .filter(|problem| {
+                problem.origin != Origin::Restoring
+                    || !self.status.as_ref().is_some_and(desktop_not_restored)
+            })
+            .map(|problem| problem.text.as_str())
+    }
+
+    /// The last problems as they happened, for a report.
+    pub fn problems(&self) -> &[AppError] {
+        &self.problems
+    }
+
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Whether the screen is being changed right now.
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// `None` while still looking.
+    pub fn runs_in_background(&self) -> bool {
+        self.service.runs_in_background()
+    }
+
+    /// What to paste into Steam for the chosen game, or why there is nothing to paste. `None` where
+    /// the app switches the screen itself.
+    pub fn launch_options(&self) -> Option<Result<String, AppError>> {
+        self.status.as_ref().filter(|status| status.launch_only())?;
+        let settings = &self.selected()?.display_settings;
+        Some(self.service.launch_options(settings))
+    }
+
+    pub fn logs_path(&self) -> &Path {
+        self.service.logs_path()
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.unbounded_send(command);
+    }
+
+    pub fn handle(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+        match event {
+            AppEvent::Status(status) => {
+                self.running
+                    .retain(|id| status.active_profile_ids.contains(id));
+                let screen_changed = self
+                    .status
+                    .replace(status)
+                    .zip(self.status.as_ref())
+                    .is_some_and(|(old, new)| old.active_profile_ids != new.active_profile_ids);
+                if screen_changed {
+                    self.refresh_displays(cx);
+                }
+            }
+            AppEvent::Automation(AutomationEvent::Applied { profile_id, .. }) => {
+                self.running.insert(profile_id);
+                self.over(Origin::Watching);
+            }
+            AppEvent::Automation(AutomationEvent::Restored { profile_id }) => {
+                self.running.remove(&profile_id);
+            }
+            AppEvent::Automation(AutomationEvent::ApplyFailed { profile_id, error }) => {
+                let name = find(&self.profiles, profile_id)
+                    .map_or("your game", |profile| &profile.game.name);
+                let text = format!(
+                    "Stretched X couldn’t switch for {name}. {}",
+                    explain(&error)
+                );
+                self.remember(error);
+                self.problem = Some(Problem {
+                    text,
+                    origin: Origin::Watching,
+                });
+            }
+            // The same failure also arrives as a critical event.
+            AppEvent::Automation(AutomationEvent::Critical { .. }) => {}
+            AppEvent::TestCountdown {
+                seconds_remaining, ..
+            } => {
+                if let Some(status) = &mut self.status
+                    && status.test_seconds_remaining.is_some()
+                {
+                    status.test_seconds_remaining = Some(seconds_remaining);
+                }
+            }
+            AppEvent::Critical(error) => {
+                let about_the_screen = !(error.category == ErrorCategory::Storage
+                    || error.code().starts_with("process_"));
+                let origin = if about_the_screen {
+                    Origin::Restoring
+                } else {
+                    Origin::Watching
+                };
+                self.report(error, origin, cx);
+            }
+            AppEvent::DesktopRecovered => self.refresh_displays(cx),
+        }
+        cx.notify();
+    }
+
+    pub fn select(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        cx.notify();
+    }
+
+    /// Changes the selected game. This shows at once and is saved in the background.
+    pub fn edit(&mut self, change: impl FnOnce(&mut GameProfile), cx: &mut Context<Self>) {
+        let watches = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.capabilities.physical_switching);
+        let Some(id) = self.selected.filter(|id| !self.locked(*id)) else {
+            return;
+        };
+        if let Some(profile) = self.profiles.iter_mut().find(|profile| profile.id == id) {
+            change(profile);
+            // Without a program there is nothing to watch for.
+            profile.enabled = watches && !profile.game.executable_matchers.is_empty();
+        }
+        drop(self.save(cx));
+        cx.notify();
+    }
+
+    pub fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut AppSettings),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.settings);
+        drop(self.save(cx));
+        cx.notify();
+    }
+
+    /// The changes that are not on disk yet.
+    fn unsaved(&self) -> impl Iterator<Item = Unsaved> {
+        let profiles = self.profiles.iter();
+        let profiles = profiles
+            .filter(|profile| find(&self.saved_profiles, profile.id) != Some(*profile))
+            .cloned()
+            .map(Unsaved::Profile);
+        let settings = (self.settings != self.saved_settings).then(|| self.settings.clone());
+        profiles.chain(settings.map(Unsaved::Settings))
+    }
+
+    /// Saves until nothing is left. Changes made meanwhile are included, and only the newest version
+    /// of each game is written. Ends with the first problem.
+    fn save(&mut self, cx: &mut Context<Self>) -> Saving {
+        if let Some(saving) = &self.saving {
+            return saving.clone();
+        }
+        if self.unsaved().next().is_none() {
+            return Task::ready(Ok(())).shared();
+        }
+        let saving = cx
+            .spawn(async move |this, cx| {
+                let mut outcome = Ok(());
+                loop {
+                    let next = this.update(cx, |model, cx| {
+                        let next = model.unsaved().next();
+                        let next = next.map(|next| (model.write(&next), next));
+                        if next.is_none() {
+                            model.saving = None;
+                            cx.notify();
+                        }
+                        next
+                    });
+                    let Ok(Some((written, next))) = next else {
+                        return outcome;
+                    };
+                    let written = written.await;
+                    outcome = outcome.and(written.clone());
+                    let _ = this.update(cx, |model, cx| model.settle(next, written, cx));
+                }
+            })
+            .shared();
+        self.saving = Some(saving.clone());
+        saving
+    }
+
+    fn write(&self, change: &Unsaved) -> impl Future<Output = Result<(), AppError>> + use<> {
+        let service = self.service.clone();
+        match change {
+            Unsaved::Profile(profile) => {
+                let profile = profile.clone();
+                ask(
+                    &self.runtime,
+                    async move { service.save_profile(profile).await },
+                )
+                .left_future()
+            }
+            Unsaved::Settings(settings) => {
+                let settings = settings.clone();
+                let set_autostart = self.system.set_autostart;
+                let before = self.saved_settings.start_with_os;
+                ask(&self.runtime, async move {
+                    let wanted = settings.start_with_os;
+                    if wanted != before {
+                        set_autostart(wanted)?;
+                    }
+                    let saved = service.save_settings(settings).await;
+                    if saved.is_err() && wanted != before {
+                        set_autostart(before)?;
+                    }
+                    saved
+                })
+                .right_future()
+            }
+        }
+    }
+
+    /// Notes what is on disk now. A refused change is undone, unless it was changed again since.
+    fn settle(&mut self, change: Unsaved, written: Result<(), AppError>, cx: &mut Context<Self>) {
+        match (&written, change) {
+            (Ok(()), Unsaved::Profile(profile)) => {
+                match self.saved_profiles.iter_mut().find(|p| p.id == profile.id) {
+                    Some(saved) => *saved = profile,
+                    None => self.saved_profiles.push(profile),
+                }
+            }
+            (Ok(()), Unsaved::Settings(settings)) => self.saved_settings = settings,
+            (Err(_), Unsaved::Profile(refused)) => {
+                let saved = find(&self.saved_profiles, refused.id).cloned();
+                if let Some(shown) = self.profiles.iter_mut().find(|p| **p == refused)
+                    && let Some(saved) = saved
+                {
+                    *shown = saved;
+                }
+            }
+            (Err(_), Unsaved::Settings(refused)) => {
+                if self.settings == refused {
+                    self.settings = self.saved_settings.clone();
+                }
+            }
+        }
+        self.settled(written, Origin::Action, cx);
+    }
+
+    pub fn add(&mut self, game: NewGame, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        let Some(status) = &self.status else {
+            return Task::ready(Ok(()));
+        };
+        let profile = match new_game_profile(&game, status, &self.displays) {
+            Ok(profile) => profile,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let service = self.service.clone();
+        let added = profile.clone();
+        let work = ask(
+            &self.runtime,
+            async move { service.save_profile(added).await },
+        );
+        cx.spawn(async move |this, cx| {
+            work.await?;
+            this.update(cx, |model, cx| {
+                model.selected = Some(profile.id);
+                model.saved_profiles.push(profile.clone());
+                model.profiles.push(profile);
+                model.settled(Ok(()), Origin::Action, cx);
+            })
+            .ok();
+            Ok(())
+        })
+    }
+
+    pub fn remove(&mut self, id: Uuid, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        let saves = self.save(cx);
+        let service = self.service.clone();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            // An edit that was refused does not matter for a game that goes.
+            let _ = saves.await;
+            let removed = ask(&runtime, async move { service.delete_profile(id).await }).await;
+            this.update(cx, |model, cx| {
+                if removed.is_ok() {
+                    model.forget(id);
+                }
+                model.settled(removed.clone(), Origin::Action, cx);
+            })
+            .ok();
+            removed
+        })
+    }
+
+    fn forget(&mut self, id: Uuid) {
+        let position = self.profiles.iter().position(|profile| profile.id == id);
+        self.profiles.retain(|profile| profile.id != id);
+        self.saved_profiles.retain(|profile| profile.id != id);
+        if self.selected == Some(id) {
+            self.selected = position
+                .and_then(|position| self.profiles.get(position))
+                .or(self.profiles.first())
+                .map(|profile| profile.id);
+        }
+    }
+
+    pub fn apply(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.change_screen(
+                cx,
+                move |service| async move { service.apply_profile(id).await },
+            );
+        }
+    }
+
+    pub fn test(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.change_screen(
+                cx,
+                move |service| async move { service.test_profile(id).await },
+            );
+        }
+    }
+
+    pub fn keep_test(&mut self, cx: &mut Context<Self>) {
+        self.change_screen(cx, |service| async move { service.keep_test().await });
+    }
+
+    pub fn end_test(&mut self, cx: &mut Context<Self>) {
+        self.change_screen(cx, |service| async move { service.revert_test().await });
+    }
+
+    /// Runs one change of the screen at a time, after the edits made before it were saved. A second
+    /// click while one runs does nothing.
+    fn change_screen<Work>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(AppService) -> Work + 'static,
+    ) where
+        Work: Future<Output = Result<(), AppError>> + Send + 'static,
+    {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let saves = self.save(cx);
+        let service = self.service.clone();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let changed = if saves.await.is_ok() {
+                Some(ask(&runtime, work(service)).await)
+            } else {
+                None
+            };
+            this.update(cx, |model, cx| {
+                model.busy = false;
+                match changed {
+                    Some(Err(error)) if error.code() == "manual_apply_and_rollback_failed" => {
+                        model.report(error, Origin::Restoring, cx);
+                    }
+                    Some(changed) => model.settled(changed, Origin::Action, cx),
+                    None => cx.notify(),
+                }
+            })
+        })
+        .detach();
+    }
+
+    /// Puts the desktop back, or gives up on a saved one that cannot be read.
+    pub fn restore(&mut self, cx: &mut Context<Self>) {
+        let action = self.status.as_ref().and_then(restore_action);
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move {
+            if action == Some(RestoreAction::StartWatchingAgain) {
+                service.forget_saved_desktop().await
+            } else {
+                service.restore_desktop().await
+            }
+        });
+        self.then(cx, work, Self::restored);
+    }
+
+    /// Leaves the screen as it is, because the saved desktop does not fit it any more.
+    pub fn keep_desktop(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move {
+            service.forget_saved_desktop().await
+        });
+        self.then(cx, work, Self::restored);
+    }
+
+    fn restored(&mut self, restored: Result<(), AppError>, cx: &mut Context<Self>) {
+        self.settled(restored, Origin::Restoring, cx);
+    }
+
+    /// Saves what is left, puts the desktop back, and ends the service. When that fails the app
+    /// stays open, because closing it would leave a changed screen behind.
+    pub fn quit(&mut self, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        let saves = self.save(cx);
+        let service = self.service.clone();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            saves.await?;
+            let ended = ask(&runtime, async move { service.shutdown().await }).await;
+            if let Err(error) = &ended {
+                this.update(cx, |model, cx| {
+                    model.remember(error.clone());
+                    model.problem = Some(Problem {
+                        text: "Stretched X couldn’t put your desktop back, so it’s still open. Restore your desktop, then quit again.".into(),
+                        origin: Origin::Quitting,
+                    });
+                    cx.notify();
+                })
+                .ok();
+            }
+            ended
+        })
+    }
+
+    /// Does what [`quit`](Self::quit) does while the system ends the app, which leaves no time for
+    /// anything else. What does not succeed is up to the next start.
+    pub fn end(&self) {
+        if self.service.shutdown_complete() {
+            return;
+        }
+        let saves: Vec<_> = self.unsaved().map(|change| self.write(&change)).collect();
+        let service = self.service.clone();
+        let (done, ended) = std::sync::mpsc::channel();
+        self.runtime.spawn(async move {
+            for error in join_all(saves).await.into_iter().filter_map(Result::err) {
+                tracing::error!(code = error.code(), message = %error.message, "could not save");
+            }
+            let _ = done.send(service.shutdown().await);
+        });
+        match ended.recv_timeout(END_WITHIN) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(code = error.code(), message = %error.message, "could not end well");
+            }
+            Err(_) => tracing::error!("there was no time to end well"),
+        }
+    }
+
+    pub fn find_games(&self) -> impl Future<Output = FoundGames> + use<> {
+        let find = self.system.find_games.clone();
+        let looking = self.runtime.spawn_blocking(move || find());
+        looking.map(|found| {
+            found.unwrap_or_else(|error| FoundGames {
+                errors: vec![stopped(&error)],
+                ..FoundGames::default()
+            })
+        })
+    }
+
+    /// Looks which monitors there are, one look at a time, so that an old answer cannot replace a
+    /// new one.
+    pub fn refresh_displays(&mut self, cx: &mut Context<Self>) {
+        if self.looking_for_displays {
+            self.look_again = true;
+            return;
+        }
+        self.looking_for_displays = true;
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move { service.list_displays().await });
+        self.then(cx, work, |model, displays, cx| {
+            model.looking_for_displays = false;
+            model.looked = true;
+            match displays {
+                Ok(displays) => model.displays = displays,
+                // Some Linux desktops do not say which monitors there are.
+                Err(error) if error.code() == "unsupported_display_enumeration" => {
+                    model.displays.clear();
+                }
+                // The page itself says so, in words.
+                Err(error) if error.code() == "gamescope_unavailable" => model.remember(error),
+                Err(error) => model.report(error, Origin::Action, cx),
+            }
+            if std::mem::take(&mut model.look_again) {
+                model.refresh_displays(cx);
+            }
+        });
+    }
+
+    /// Lets someone pick a program's file, where that is possible.
+    pub fn choose_program(&self) -> Option<ChooseProgram> {
+        self.system.choose_program.clone()
+    }
+
+    /// Tells about something that went wrong elsewhere.
+    pub fn complain(&mut self, error: AppError, cx: &mut Context<Self>) {
+        self.report(error, Origin::Action, cx);
+    }
+
+    pub fn dismiss_problem(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        cx.notify();
+    }
+
+    fn then<T: 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl Future<Output = T> + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |model, cx| {
+                done(model, result, cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    fn settled(&mut self, result: Result<(), AppError>, origin: Origin, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.over(Origin::Action);
+                self.over(origin);
+                cx.notify();
+            }
+            Err(error) => self.report(error, origin, cx),
+        }
+    }
+
+    fn over(&mut self, origin: Origin) {
+        self.problem.take_if(|problem| {
+            problem.origin == origin
+                || (problem.origin == Origin::Quitting && origin == Origin::Restoring)
+        });
+    }
+
+    fn report(&mut self, error: AppError, origin: Origin, cx: &mut Context<Self>) {
+        let cause_of_a_refused_quit = origin == Origin::Restoring
+            && self
+                .problem
+                .as_ref()
+                .is_some_and(|problem| problem.origin == Origin::Quitting);
+        if !cause_of_a_refused_quit {
+            self.problem = Some(Problem {
+                text: explain(&error),
+                origin,
+            });
+        }
+        self.remember(error);
+        cx.notify();
+    }
+
+    fn remember(&mut self, error: AppError) {
+        // A failed action is reported by the event and by its own result.
+        if self.problems.last() == Some(&error) {
+            return;
+        }
+        tracing::warn!(
+            category = ?error.category,
+            code = error.code(),
+            platform_code = error.platform_code,
+            message = %error.message,
+            "something went wrong"
+        );
+        if self.problems.len() == KEPT_PROBLEMS {
+            self.problems.remove(0);
+        }
+        self.problems.push(error);
+    }
+}
+
+fn find(profiles: &[GameProfile], id: Uuid) -> Option<&GameProfile> {
+    profiles.iter().find(|profile| profile.id == id)
+}
+
+/// Starts work on the service's own threads. The result is what waits for the interface, not the
+/// work.
+fn ask<T, Work>(
+    runtime: &tokio::runtime::Handle,
+    work: Work,
+) -> impl Future<Output = Result<T, AppError>> + use<T, Work>
+where
+    T: Send + 'static,
+    Work: Future<Output = Result<T, AppError>> + Send + 'static,
+{
+    runtime
+        .spawn(work)
+        .map(|ended| ended.unwrap_or_else(|error| Err(stopped(&error))))
+}
+
+fn stopped(error: &tokio::task::JoinError) -> AppError {
+    AppError::backend(
+        "task_failed",
+        format!("Stretched X stopped working on this: {error}"),
+        None,
+    )
+}

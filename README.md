@@ -1,151 +1,128 @@
-# GameResX
+# Stretched X
 
-GameResX is a local-first display profile manager for Steam games. It keeps a profile for each game, applies native display settings on Windows when a matching process starts, and restores the exact previous desktop state after the final matching process exits. On Linux it produces transparent Gamescope launch options instead of changing the desktop mode.
+Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it never changes your desktop: it prepares the launch options that make Steam run the game through Gamescope.
 
-![GameResX v0.1 interface concept](docs/design/gameresx-v0.1-concept.png)
+![The page of a game, with a picture of how it will look on the monitor](docs/design/app-window.png)
 
-The image is the v0.1 design concept; current release QA screenshots and evidence are linked from [the v0.1 verification record](docs/testing/v0.1-verification.md).
+The picture was taken on Linux with a pretend monitor and pretend games. On Windows the window buttons look like those of other Windows programs.
 
 ## Platform support
 
-| Platform | v0.1 support | Behavior |
+| Platform | Support | What it does |
 | --- | --- | --- |
-| Windows 10/11 | Release target | Native CCD/DisplayConfig enumeration, apply, snapshot, and restoration. Windows hardware validation is still required before production use. |
-| Contemporary Linux | Release target | Steam discovery and Gamescope launch wrapping. The physical desktop mode is never changed. |
-| macOS | Not a release target | The web UI may run for development, but there is no supported display backend. |
+| Windows 10 and 11 | Release target | Reads, changes and restores the monitor setup through Windows' own DisplayConfig. Switching for a game and restoring afterwards work on the one PC tested so far. |
+| Current Linux, on Wayland or X11 | Release target | Finds your Steam games and prepares Gamescope launch options. |
+| macOS | Not supported | |
 
-GameResX v0.1 deliberately excludes vendor GPU scaling APIs, native Linux compositor switching, HDR, VRR, custom modes, non-Steam launcher discovery, and automatic Steam `localconfig.vdf` editing.
+Not part of it: vendor scaling APIs, switching the desktop on Linux, HDR, VRR, custom modes, and editing Steam's `localconfig.vdf`.
 
-## Prerequisites
+There is no release yet. For now you have to build it yourself.
 
-- Rust 1.85 or newer with Cargo, `rustfmt`, and Clippy.
-- Node.js 24 LTS and pnpm 10.30.0. Corepack can provide the pinned pnpm version from `package.json`.
-- The [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/). Linux requires WebKitGTK 4.1 and the usual GTK/build packages; Windows requires the MSVC C++ Build Tools and WebView2.
-- Linux runtime: Steam and a Gamescope build whose help output advertises `-w`, `-h`, `-W`, `-H`, `-f`, and a supported `-S` scaler.
-- Windows runtime: an interactive Windows 10/11 desktop with a WDDM display driver. Do not validate display switching through Remote Desktop.
+## Build and test
 
-On Debian or Ubuntu, install Tauri's Linux dependencies with:
+You need Rust through [rustup](https://rustup.rs), which installs the version pinned in `rust-toolchain.toml`.
 
-```bash
-sudo apt update
-sudo apt install --no-install-recommends \
-  build-essential curl file libayatana-appindicator3-dev librsvg2-dev \
-  libssl-dev libwebkit2gtk-4.1-dev libxdo-dev wget
-```
+- **Windows** also needs the MSVC C++ Build Tools.
+- **Debian and Ubuntu** also need:
 
-Install the JavaScript dependencies once:
+  ```bash
+  sudo apt install --no-install-recommends build-essential pkg-config \
+    libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+  ```
 
 ```bash
-pnpm install --frozen-lockfile
+cargo run              # start it
+cargo build --release  # target/release/stretchedx, or stretchedx.exe
 ```
 
-## Develop, test, and build
-
-Run the complete desktop application:
+These are the checks that [CI](.github/workflows/ci.yml) runs on Linux and Windows. On Windows it also keeps the finished `stretchedx.exe` with each run.
 
 ```bash
-pnpm tauri dev
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
 ```
 
-Run only the browser client against its built-in non-Tauri fallback:
+The tests open the real window on a pretend screen, press its buttons and read it the way a screen reader does. They never change a display.
 
-```bash
-pnpm dev
-```
+## Windows: adding a game
 
-Build platform bundles, or a debug executable without bundling:
+1. Select **Add game**. The list shows the programs that are running now and your installed Steam games. Type to search it.
+2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
+3. Check the name, the program Stretched X watches for, and the shape, then select **Add game**. A game can have several programs, such as a launcher and the game itself.
+4. On the game's page, select **Test for 15 seconds**. Your desktop comes back by itself unless you keep the change.
 
-```bash
-pnpm tauri build
-pnpm tauri build --debug --no-bundle
-```
+The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
-Run the release gates locally:
+**Stretch needs one setting outside Stretched X.** Turn on full-screen scaling in your graphics driver first; **Show me how** on the game's page has the steps for NVIDIA and AMD. Windows treats scaling as a wish, so Stretched X cannot promise that the picture fills the screen.
 
-```bash
-pnpm typecheck
-pnpm lint
-pnpm test --run
-pnpm build
-pnpm qa:e2e
-cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
-cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
-```
+## Linux: launch options for Steam
 
-The GitHub Actions workflow repeats the non-browser gates on Linux and on the actual Windows MSVC
-host. `pnpm qa:e2e` builds the UI, starts the repository's production preview, runs the tracked
-Playwright state/interaction harness, and refreshes [the browser QA artifacts](docs/testing/artifacts/README.md).
+You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `-H`, `-f` and `-S`; older versions without `-S` cannot do this.
 
-## Linux: Gamescope and Steam
+1. Select **Add game** and pick an installed Steam game.
+2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. Stretched X knows your monitor's size. If it could not detect the monitor, choose its size under **Monitor**.
+3. Select **Copy launch options**.
+4. In Steam, open the game's **Properties → General → Launch Options** and paste the text.
 
-1. Install Steam and Gamescope, then confirm `gamescope --help` works in the same environment that launches GameResX.
-2. Open **Discover**, select **Scan Steam**, and create a profile for an installed game. Libraries are shown separately.
-3. In **Games**, choose the game size, output size, refresh rate, fullscreen state, and scaler. Unsupported choices remain disabled.
-4. Select **Generate launch options**, then **Copy launch options**.
-5. In Steam, open the game's **Properties → General → Launch Options** and paste the complete `gamescope … -- %command%` value.
-6. Return to GameResX and select **Open in Steam**, or launch the game normally from Steam.
+To undo it, delete that text in Steam. Stretched X never writes to Steam's files. See [Linux and Gamescope](docs/testing/linux-gamescope.md) when something does not work.
 
-GameResX never writes `localconfig.vdf`. The profile is the local per-game configuration record, and the Steam edit stays explicit and reversible: remove the pasted text from Launch Options to return to Steam's normal launch. See [Linux Gamescope testing and troubleshooting](docs/testing/linux-gamescope.md) for exact probes and recovery steps.
+## How it behaves
 
-## Windows behavior and scaling limitation
+- **Every change saves itself.** It counts from the game's next start. While a game is running its settings are locked.
+- **It is always on.** While Stretched X runs, it watches for your games. Turn off **Switch when … starts** to leave one game out, or quit to stop it.
+- **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. If other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
+- **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. On Linux closing quits, because nothing has to run in the background.
+- **Opening it again** shows the window that is already there. There is never a second copy.
+- **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
+- **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
 
-The Windows backend snapshots the complete active DisplayConfig topology before a physical change, writes the recovery journal, validates the requested enumerated mode, and only then submits the change. Restoration retains unrelated display positions, rotation, active state, and primary arrangement.
+## Privacy
 
-**Stretch does not configure the GPU or monitor scaling policy.** Windows DisplayConfig can request scaling intent but cannot guarantee vendor stretch behavior. Configure scaling in the existing GPU control panel or monitor before using a Stretch profile; GameResX's UI discloses this whenever native physical switching is selected.
+- There is no account, no cloud service, no telemetry and no update check. Stretched X does not use the network.
+- Games, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
+- Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
+- The diagnostics leave out game names and device paths.
 
-Native Windows hardware testing has not been run for v0.1 on this Linux development host. Use the exact [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md), leave every scenario marked **Not run** until it is exercised on real Windows display hardware, and record the build SHA, driver, monitors, and observed topology.
+## How it is built
 
-## Tray, startup, testing, and recovery
-
-- Closing the window hides it when **Close to tray** is enabled. The tray provides **Show GameResX**, active-profile status, **Restore Desktop**, **Pause/Resume Automation**, and **Quit**.
-- **Start with OS** is opt-in and uses the official Tauri autostart plugin. A startup launch opens minimized.
-- On a physical-switching backend, open **Displays**, select a saved profile under **Safe profile test**, and choose **Test profile**. The mode applies with a 15-second countdown; **Keep** retains it, while **Revert** or timeout restores the captured snapshot. The action is disabled when no profile or safe-restoration capability is available.
-- A physical apply always persists `recovery.json` first. It is cleared only after successful restoration. A restore failure leaves the journal in place, pauses automation, and raises a persistent critical banner.
-- At startup, a pending journal is handled before automation. **Restore Desktop** is available from the tray/sidebar, and graceful Quit attempts restoration before exiting.
-- Gamescope profiles are launch-only, so Apply, Test, physical automation, and desktop restoration are unavailable on Linux by design.
-
-## Architecture
+One Rust program with a [GPUI](https://www.gpui.rs) window.
 
 ```text
-React + TypeScript UI
-  └─ typed Tauri commands and events
-      └─ Rust application service (sequencing and lifecycle)
-          ├─ ProfileStore + SettingsStore + RecoveryJournal
-          ├─ ProcessWatcher → AutomationEngine
-          ├─ DisplayBackend
-          │   ├─ Windows CCD/DisplayConfig
-          │   └─ Linux Gamescope launch wrapper
-          └─ SteamDiscovery + VDF parser
+src/main.rs        start-up, in order
+src/app.rs         the service: one change at a time, saving, recovery, tests
+  automation/      which game is running, and what to switch for it
+  backend/         Windows DisplayConfig; Gamescope launch options
+  process/, programs/, integrations/    running programs, their names and icons, Steam's games
+  storage/         profiles, settings and the recovery file
+src/rules/         shapes, choices and new games, as plain functions
+src/words.rs       what the window says about a state or a problem
+src/system/        one copy only, starting with Windows, the tray
+src/ui/            the window
+  model.rs         what it shows and can do; goes on while the window is closed
 ```
 
-Domain and orchestration code is platform-neutral. Each adapter reports capabilities, and the UI disables unsupported controls with an explanation rather than guessing from the operating system.
-
-## Security and privacy
-
-- No cloud service, account, analytics, or telemetry is used.
-- Profiles, settings, the recovery journal, and daily rotating logs stay in Tauri's per-user application configuration directory.
-- Persisted JSON is schema-versioned. Writes use a flushed sibling temporary file followed by atomic replacement (`MoveFileExW` with replace/write-through on Windows, rename plus directory sync on Unix); malformed input is preserved as a timestamped `.invalid` copy.
-- Commands return typed error envelopes. Home-directory prefixes are redacted when errors are serialized for the UI; logs remain local for diagnosis.
-- The frontend cannot open arbitrary URLs. The Rust command accepts a positive Steam App ID, constructs `steam://rungameid/<id>`, and delegates only that URI to Tauri's opener plugin.
-- Steam's shared `localconfig.vdf` is never modified.
+Each backend reports what it can do, and the window only offers that.
 
 ## Known limitations
 
-- The Windows backend is target-compiled and conversion-tested, but the required physical DisplayConfig scenarios remain unverified.
-- Windows Stretch relies on the user's current GPU/monitor scaling configuration.
-- Linux profiles wrap game launches with Gamescope; they do not change a compositor or physical output mode.
-- Steam manifests do not define a canonical executable. Executable matching must be user-confirmed for Windows automation.
-- Gamescope capability detection depends on the installed build's `--help` output.
-- The product does not yet ship signing, updater, HDR/VRR/custom-mode control, vendor APIs, or non-Steam discovery.
+- On Windows, switching and restoring work on one tested PC. The [hardware checklist](docs/testing/windows-displayconfig.md) has not been run yet.
+- Steam does not say which program a game runs as. On Windows, start the game or choose its `.exe` once.
+- Programs are matched by file name, so two games whose programs share a name cannot be told apart.
+- Games from other launchers than Steam are not listed until they are running.
+- There is no installer, no signed build and no updater yet.
+
+## Licence
+
+Copyright (C) 2026 Jaime Martínez Rincón
+
+Stretched X is free software: you can redistribute it and change it under the terms of the [GNU General Public License, version 3](LICENSE). It comes without any warranty. The parts made by others keep their own licences, listed in [third-party licences](THIRD-PARTY-LICENCES.md).
 
 ## Project records
 
-- [v0.1 design specification](docs/superpowers/specs/2026-08-26-v0.1-design.md)
-- [v0.1 implementation plan](docs/superpowers/plans/2026-08-26-v0.1.md)
-- [v0.1 verification and acceptance matrix](docs/testing/v0.1-verification.md)
-- [Tracked browser QA artifacts and reproduction command](docs/testing/artifacts/README.md)
+- [Public release: gaps and plan](docs/superpowers/specs/2026-12-24-public-release-design.md)
+- [How the window looks and behaves](docs/design/ui-direction.md)
 - [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md)
-- [Linux Gamescope workflow](docs/testing/linux-gamescope.md)
-- [UI direction](docs/design/ui-direction.md)
+- [Linux and Gamescope](docs/testing/linux-gamescope.md)
+- [Third-party licences](THIRD-PARTY-LICENCES.md)
+- From v0.1, before the move to GPUI: [design](docs/superpowers/specs/2026-08-26-v0.1-design.md), [plan](docs/superpowers/plans/2026-08-26-v0.1.md) and [verification](docs/testing/v0.1-verification.md)

@@ -2,25 +2,47 @@
 
 ## Status and scope
 
-This checklist is required before calling the Windows backend hardware-validated. The owned native
-Rust source has been compile-checked and linted in a build-script-free harness against the Windows
-GNU Rust target and its platform-neutral topology conversion is covered by automated tests. The
-full Tauri Windows target remains unverified on this Linux host because the MinGW `windres`
-resource compiler is unavailable. `.github/workflows/ci.yml` checks the actual application on a
-Windows MSVC runner, but a configured or passing CI job does not constitute hardware validation.
-The backend has **not** been exercised on Windows display hardware. See the
+This checklist is required before calling the Windows backend hardware-validated. Automated tests
+cover how a monitor setup is read, changed and compared, and CI runs them on Windows, but neither
+touches a real display.
+On 2026-12-24 a Windows 11 PC with two monitors switched for a game twice and was put back both times
+when the game closed. That run did not follow the steps below, so every scenario is still marked
+**Not run**. It also used the build before the move to GPUI. The code that switches is the same, but
+the GPUI build has not switched a real display yet. See the
 [v0.1 verification boundary](v0.1-verification.md#windows-verification-boundary).
 
-GameResX v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel
+Stretched X v0.1 uses Windows CCD/DisplayConfig. It does not call NVIDIA NVAPI, AMD ADL/ADLX, or Intel
 vendor APIs. DisplayConfig scaling is a driver scaling intent, not a guarantee that the GPU will use
 a particular stretch policy. Confirm the desired GPU/monitor scaling policy before testing Stretch.
 Fill/crop and Integer are reported unsupported by this backend.
 
-`EnumDisplaySettingsW` exposes whole-Hz nominal refresh buckets. GameResX tracks those entries as
+`EnumDisplaySettingsW` exposes whole-Hz nominal refresh buckets. Stretched X tracks those entries as
 nominal rather than exact CCD rationals: nominal 60 and 120 Hz may result in exact CCD timings of
 59.94 and 119.88 Hz. Record both the requested nominal value and the rational rate reported after
-apply. On Windows 11 the backend first requests virtual-refresh-rate-aware CCD queries and uses
-matching SetDisplayConfig flags; an older system must exercise the compatible non-aware fallback.
+apply. On Windows 11 the backend first requests virtual-refresh-rate-aware CCD queries for the
+saved desktop and uses matching SetDisplayConfig flags to restore it; an older system must exercise
+the compatible non-aware fallback.
+
+### How a switch is requested
+
+Found on 2026-12-24 with validate-only calls on Windows 11, an RTX 5080 (driver 32.0.16.2147), a
+2560x1440 240 Hz monitor and a 4K portrait monitor beside it:
+
+- Windows refuses a target signal with empty fields (status 87). A switch sends the current signal
+  back when only the game resolution changes, and a complete one otherwise.
+- Windows wants the exact refresh rate. It accepts 119.998 Hz and refuses 120 Hz, although
+  `EnumDisplaySettingsW` lists 120. The exact rates come from DXGI.
+- With the virtual-mode flags, Windows refused to scale most smaller sizes, such as 1920x1080 and
+  1280x1024, to the current signal (status 1610). Without them it accepted every listed size, so a
+  switch is sent without them.
+- With `SDC_ALLOW_CHANGES`, Windows accepted 77 Hz and 1234x777. A pass with that flag proves
+  nothing, so it is not used.
+- After three real switches with Stretch (`scaling=3`), Windows reported Identity (`scaling=1`) each
+  time. Microsoft calls scaling an intent, so a difference is logged and does not undo the switch.
+  Look for `switched the display` in the log, and record both values and whether the picture was
+  stretched.
+- When the main monitor's desktop got narrower, Windows moved the monitor beside it to close the gap.
+  Restoring put it back at its old position.
 
 ## Independent implementation and license notes
 
@@ -33,9 +55,9 @@ Both repositories contain a GNU GPL version 3 license. Inspection was limited to
 component boundaries, and Windows/vendor API names. DisplayMagician separates Windows CCD from
 NVIDIA NVAPI, AMD ADL/ADLX, and Intel adapters. AutoActions separates generic display handling from
 NVIDIA-specific handling and has a DisplayConfig-based HDR helper. No source code, control flow,
-data layout, comments, or expressive structure from either project was copied into GameResX.
+data layout, comments, or expressive structure from either project was copied into Stretched X.
 
-GameResX's implementation was written independently from the public Microsoft contracts for
+Stretched X's implementation was written independently from the public Microsoft contracts for
 [`GetDisplayConfigBufferSizes`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdisplayconfigbuffersizes),
 [`QueryDisplayConfig`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-querydisplayconfig),
 [`DisplayConfigGetDeviceInfo`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-displayconfiggetdeviceinfo),
@@ -48,16 +70,15 @@ implementation shortcut.
 
 - Windows 10 or 11 with a WDDM display driver and an interactive console session (not Remote
   Desktop).
-- A debug or release build produced with the Windows MSVC toolchain. The GitHub Actions Windows job
-  runs fmt, Clippy, tests, and check natively on `windows-latest`.
+- A release build. CI keeps one with each run, as `stretchedx-windows`.
 - Two physical displays in Extend mode. Record each display's friendly name, resolution, refresh,
   rotation, scale, desktop coordinates, and which display is primary.
 - At least one enumerated non-current resolution and refresh rate on the target display.
-- A test game/executable with process-start apply and final-process-exit restore enabled.
+- A test game with **Switch when … starts** and **Put my desktop back when it closes** turned on.
 - Keep Windows Settings > System > Display open on a second device or have a recovery plan in case
   the local screens become unusable.
 
-Before each scenario, save the baseline values below and confirm GameResX has no stale recovery
+Before each scenario, save the baseline values below and confirm Stretched X has no stale recovery
 journal:
 
 | Display | Stable ID | Resolution | Refresh (mHz) | Position | Rotation | Primary |
@@ -70,17 +91,18 @@ journal:
 ### 1. Dual-display target-only apply
 
 1. Put two displays in Extend mode with different resolutions and non-zero horizontal positions.
-2. In GameResX, choose the non-primary display and an enumerated game resolution, output
+2. In Stretched X, choose the non-primary display and an enumerated game resolution, output
    resolution, and refresh rate.
-   Native is valid only when the game/source and output resolutions are identical; choose Stretch
-   or Fit for deliberately different sizes.
-3. Apply the profile.
+   For two different sizes, choose **Custom** under **Shape**, and Stretch or Fit.
+3. Select **Apply now**.
 4. Confirm the selected display reaches the requested source/output sizes and refresh.
-5. Confirm the unrelated display retains its resolution, refresh, rotation, active state, and
-   desktop position.
+5. Confirm the unrelated display retains its resolution, refresh, rotation, and active state. Its
+   desktop position may change: Windows allows no gaps between displays, so it moves a neighbour
+   when the selected display becomes smaller.
 
-Pass: only the selected path changes. Any change to the unrelated path is a failure; capture the
-error/event and verify GameResX immediately restores the baseline snapshot.
+Pass: only the selected path changes, apart from positions. Any other change to the unrelated path
+is a failure; capture the error/event and verify Stretched X immediately restores the baseline
+snapshot.
 
 ### 2. Primary and position preservation
 
@@ -88,18 +110,20 @@ error/event and verify GameResX immediately restores the baseline snapshot.
 2. Apply and restore a profile on the non-primary display.
 3. Repeat on the primary display.
 4. After both apply and restore, inspect Windows Display Settings and confirm the primary display,
-   signed desktop coordinates, orientation, and path order did not move.
+   orientation, and path order did not change. After restore, confirm the signed desktop coordinates
+   too.
 
-Pass: the display at desktop origin remains primary and every unrelated source position is exactly
-the baseline value.
+Pass: the display at desktop origin remains primary throughout, and after restore every source
+position is exactly the baseline value.
 
 ### 3. Unsupported mode validation
 
-1. Submit a resolution/refresh pair not returned by `list_displays` (for example by editing a test
-   fixture or invoking the command boundary directly).
-2. Observe the returned error and both displays.
+1. Quit Stretched X and write a size that the monitor does not have into the game's profile in
+   `profiles.json`. Start Stretched X again.
+2. Confirm the game's page names the size that does not work, then select **Apply now**.
+3. Watch both displays, and look for the error in **Copy diagnostics**.
 
-Pass: GameResX returns `unsupported_display_mode`, never calls the applying configuration, produces
+Pass: Stretched X returns `unsupported_display_mode`, never calls the applying configuration, produces
 no visible mode switch, and leaves every baseline value unchanged.
 
 ### 4. Game crash restoration
@@ -108,42 +132,47 @@ no visible mode switch, and leaves every baseline value unchanged.
 2. Terminate the game from Task Manager without a normal shutdown.
 3. Wait for the final matching process exit to be observed.
 
-Pass: GameResX restores the full saved DisplayConfig snapshot, clears recovery only after the
+Pass: Stretched X restores the full saved DisplayConfig snapshot, clears recovery only after the
 restore succeeds, and reports a critical/recovery error if restoration fails.
 
 ### 5. App quit restoration
 
 1. Launch the game and wait for the profile to become active.
-2. Use the GameResX tray Quit action while the game is still running.
+2. Select **Quit** in the tray menu while the game is still running.
 
-Pass: graceful quit restores the baseline before process exit. Relaunching GameResX finds no stale
-active journal after a successful restore.
+3. Repeat, but sign out of Windows instead of quitting, and sign in again.
+
+Pass: graceful quit restores the baseline before process exit. Relaunching Stretched X finds no stale
+active journal after a successful restore. Signing out does the same within four seconds, or leaves
+the journal for the next start.
 
 ### 6. Reboot recovery
 
 1. Record each connected monitor's `monitorDevicePath` and the current adapter LUID, target ID, and
    source ID from a diagnostic snapshot.
 2. Launch the game and wait for the changed display mode and durable recovery journal.
-3. Force-terminate GameResX so normal restoration cannot run; do not manually clear recovery.
+3. Force-terminate Stretched X so normal restoration cannot run; do not manually clear recovery.
 4. Reboot Windows. If practical, disconnect/reconnect the same monitor or update/restart the
    display adapter so runtime LUID/source/target identifiers are reassigned without changing the
    connected `monitorDevicePath` set.
-5. Capture the post-reboot identifiers, launch GameResX, and accept/observe startup recovery.
+5. Capture the post-reboot identifiers, launch Stretched X, and accept/observe startup recovery.
 6. Repeat once with one saved monitor disconnected before recovery.
 
 Pass: when only runtime identifiers changed, startup recovery matches every display by its stable,
 case-insensitive `monitorDevicePath`, remaps every saved source/target/desktop mode record to the
 current identifiers, restores both displays' baseline topology, and clears the journal only after
 success. If the baseline is already active, recovery performs no SetDisplayConfig call. If monitor
-paths were added, removed, duplicated, or the source/clone mapping became ambiguous, GameResX must
+paths were added, removed, duplicated, or the source/clone mapping became ambiguous, Stretched X must
 retain the journal and report `unsafe_windows_restore_topology` instead of submitting stale LUIDs.
+The window then asks whether to try again or keep the screen as it is. Quitting works too, and the
+next start tries again. Keeping the screen renames the journal, so that it ends in `.old`.
 
 ### 7. Clone-topology safety
 
 1. Put two displays in Duplicate/Clone mode.
 2. Request a different game/source resolution for only one cloned target.
 
-Pass: GameResX rejects the request as an invalid shared-source topology and does not break the clone
+Pass: Stretched X rejects the request as an invalid shared-source topology and does not break the clone
 group or change either display. v0.1 does not synthesize a new source or restructure clone groups.
 
 ## Result record
