@@ -680,6 +680,103 @@ async fn a_game_that_is_only_switched_for_in_front_follows_every_change_of_windo
     assert!(!backend.operations().contains(&"snapshot:A".to_owned()));
 }
 
+/// Both games run, and the window in front is on this monitor. The games' own is "display-1".
+fn both_running_on(in_front: InFront, display: &str) -> ProcessSnapshot {
+    both_running(in_front).with_front_displays([display.to_owned()].into())
+}
+
+#[tokio::test]
+async fn a_window_on_another_monitor_leaves_the_screen_of_the_game_as_it_is() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+
+    for (in_front, display, screen) in [
+        // The desktop stays too, until the game comes to the front.
+        (InFront::Other, "display-2", "desktop"),
+        (InFront::Process(1), "display-1", "A"),
+        (InFront::Other, "display-2", "A"),
+        (InFront::Process(1), "display-1", "A"),
+        (InFront::Other, "display-2", "A"),
+        (InFront::Other, "DISPLAY-1", "desktop"),
+        (InFront::Other, "display-2", "desktop"),
+        (InFront::Process(1), "display-1", "A"),
+        // Another game with its own settings still gets them, from a clean desktop.
+        (InFront::Process(2), "display-2", "B"),
+        (InFront::Process(1), "display-1", "A"),
+    ] {
+        engine.reconcile(both_running_on(in_front, display)).await;
+        assert_eq!(backend.screen(), screen, "{in_front:?} on {display}");
+    }
+    assert!(!backend.operations().contains(&"snapshot:A".to_owned()));
+
+    // Two monitors that show the same picture count as one place.
+    let both = ["display-1", "display-2"].map(str::to_owned).into();
+    let mirrored = both_running(InFront::Other).with_front_displays(both);
+    engine.reconcile(mirrored).await;
+    assert_eq!(backend.screen(), "desktop");
+}
+
+#[tokio::test]
+async fn a_game_that_closes_gives_the_desktop_back_also_while_another_monitor_is_used() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = in_front_only(directory.path());
+    engine
+        .reconcile(both_running_on(InFront::Process(1), "display-1"))
+        .await;
+    let closed = processes(&[(2, "game-b.exe")])
+        .with_in_front(InFront::Other)
+        .with_front_displays(["display-2".to_owned()].into());
+
+    engine.reconcile(closed).await;
+
+    assert_eq!(backend.screen(), "desktop");
+}
+
+#[tokio::test(start_paused = true)]
+async fn going_on_to_another_monitor_ends_the_wait() {
+    let directory = tempdir().unwrap();
+    let (backend, mut engine) = first_one_waits(directory.path());
+    let away = || both_running_on(InFront::Other, "display-2");
+    engine
+        .reconcile(both_running_on(InFront::Process(1), "display-1"))
+        .await;
+    engine
+        .reconcile(both_running_on(InFront::Other, "display-1"))
+        .await;
+    engine.reconcile(away()).await;
+    tokio::time::advance(WINDOW_WAIT).await;
+
+    assert!(!engine.wait_is_over(InFront::Other));
+    engine.reconcile(away()).await;
+    assert_eq!(backend.screen(), "A");
+}
+
+#[test]
+fn watcher_reports_a_change_of_monitor_between_two_other_windows() {
+    let directory = tempdir().unwrap();
+    let (_, engine) = in_front_only(directory.path());
+    let window = |display| engine.watched_processes(both_running_on(InFront::Process(77), display));
+    let mut watcher = ProcessWatcher::debouncer();
+    watcher.observe(window("display-2"));
+    assert!(watcher.observe(window("display-2")).is_some());
+
+    assert_eq!(watcher.observe(window("display-1")), None);
+    assert_eq!(
+        watcher.observe(window("display-1")),
+        Some(window("display-1"))
+    );
+
+    // While no game runs, nobody has to know.
+    let nothing = processes(&[(77, "explorer.exe")])
+        .with_in_front(InFront::Process(77))
+        .with_front_displays(["display-1".to_owned()].into());
+    let watched = engine.watched_processes(nothing);
+    assert_eq!(
+        watched,
+        ProcessSnapshot::empty().with_in_front(InFront::Other)
+    );
+}
+
 #[tokio::test]
 async fn a_game_in_front_gives_the_desktop_back_when_it_closes_whatever_the_other_switch_says() {
     let directory = tempdir().unwrap();

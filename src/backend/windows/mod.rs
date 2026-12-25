@@ -56,6 +56,19 @@ pub fn drivers() -> GraphicsDrivers {
     GraphicsDrivers { scaling, vibrance }
 }
 
+/// The [`crate::domain::Display::id`] of each monitor that shows this part of the desktop, which
+/// Windows calls something like `\\.\DISPLAY1`.
+#[cfg(windows)]
+pub fn displays_showing(
+    source_device_name: &str,
+) -> Result<std::collections::BTreeSet<String>, crate::error::AppError> {
+    let monitors = display_config::connected_monitors()?.into_iter();
+    Ok(monitors
+        .filter(|monitor| monitor.source_device_name == source_device_name)
+        .map(|monitor| monitor.id)
+        .collect())
+}
+
 /// The graphics drivers on this computer whose scaling can be changed.
 #[cfg(windows)]
 pub fn scaling_drivers() -> Vec<Box<dyn ScalingDriver>> {

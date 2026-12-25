@@ -33,6 +33,8 @@ pub fn system_name() -> String {
 /// takes one call and opens none of the processes, which anti-cheat software watches for.
 #[derive(Default)]
 pub struct SystemProcessSource {
+    #[cfg(windows)]
+    front: std::sync::Arc<std::sync::Mutex<Option<FrontWindow>>>,
     #[cfg(not(windows))]
     system: std::sync::Arc<std::sync::Mutex<sysinfo::System>>,
 }
@@ -41,7 +43,10 @@ pub struct SystemProcessSource {
 impl ProcessSource for SystemProcessSource {
     async fn snapshot(&self) -> Result<ProcessSnapshot, AppError> {
         #[cfg(windows)]
-        let list = list_processes;
+        let list = {
+            let front = std::sync::Arc::clone(&self.front);
+            move || list_processes(&front)
+        };
         #[cfg(not(windows))]
         let list = {
             let system = std::sync::Arc::clone(&self.system);
@@ -58,8 +63,18 @@ impl ProcessSource for SystemProcessSource {
     }
 }
 
+/// The window that was in front at the last look, and the monitors that show it.
 #[cfg(windows)]
-fn list_processes() -> Result<ProcessSnapshot, AppError> {
+struct FrontWindow {
+    window: isize,
+    monitor: isize,
+    displays: std::collections::BTreeSet<String>,
+}
+
+#[cfg(windows)]
+fn list_processes(
+    front: &std::sync::Mutex<Option<FrontWindow>>,
+) -> Result<ProcessSnapshot, AppError> {
     use std::mem::size_of;
 
     use windows::{
@@ -82,7 +97,7 @@ fn list_processes() -> Result<ProcessSnapshot, AppError> {
     };
 
     // Asked first, so that a program that starts in between is not in front without being listed.
-    let in_front = in_front();
+    let (in_front, front_displays) = in_front(front);
     // SAFETY: the call takes no pointers, and `Owned` closes the handle it returns.
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(|handle| Owned::new(handle)) }
@@ -111,22 +126,110 @@ fn list_processes() -> Result<ProcessSnapshot, AppError> {
     // A list that was cut short would look like a game that has just closed.
     match read {
         Err(error) if error.code() != ERROR_NO_MORE_FILES.to_hresult() => Err(failed(error)),
-        _ => Ok(ProcessSnapshot::new(processes).with_in_front(in_front)),
+        _ => Ok(ProcessSnapshot::new(processes)
+            .with_in_front(in_front)
+            .with_front_displays(front_displays)),
     }
 }
 
-/// Whose window is in front. Like the list, this opens no process.
+/// Whose window is in front, and on which monitors. Like the list, this opens no process.
 #[cfg(windows)]
-fn in_front() -> super::InFront {
+fn in_front(
+    last: &std::sync::Mutex<Option<FrontWindow>>,
+) -> (super::InFront, std::collections::BTreeSet<String>) {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     let mut pid = 0;
+    // SAFETY: the call takes nothing.
+    let window = unsafe { GetForegroundWindow() };
     // SAFETY: `pid` outlives the call, which accepts a window that is gone or none at all.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&raw mut pid)) };
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
     match pid {
-        0 => super::InFront::Unclear,
-        pid => super::InFront::Process(pid),
+        0 => (super::InFront::Unclear, Default::default()),
+        pid => (super::InFront::Process(pid), displays_of(window, last)),
     }
+}
+
+/// The monitors that show this window, or none if Windows does not say. Windows is only asked for
+/// their names when the window or its monitor is another one than at the last look.
+#[cfg(windows)]
+fn displays_of(
+    window: windows::Win32::Foundation::HWND,
+    last: &std::sync::Mutex<Option<FrontWindow>>,
+) -> std::collections::BTreeSet<String> {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow},
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+
+    let mut last = last
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let window_id = window.0 as isize;
+    let monitor = if is_desktop(window) {
+        // One window lies behind everything on all monitors, so only the pointer can tell where it
+        // was clicked. That counts once: afterwards the pointer may cross the game's monitor
+        // without anyone going there.
+        if let Some(seen) = last.as_ref().filter(|seen| seen.window == window_id) {
+            return seen.displays.clone();
+        }
+        let mut pointer = POINT::default();
+        // SAFETY: `pointer` outlives the call.
+        if unsafe { GetCursorPos(&raw mut pointer) }.is_err() {
+            return Default::default();
+        }
+        // SAFETY: the call takes no pointers.
+        unsafe { MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        // SAFETY: the call accepts a window that is gone.
+        unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }
+    };
+    let monitor_id = monitor.0 as isize;
+    if let Some(seen) = last
+        .as_ref()
+        .filter(|seen| (seen.window, seen.monitor) == (window_id, monitor_id))
+    {
+        return seen.displays.clone();
+    }
+
+    let displays = source_device_name(monitor)
+        .and_then(|name| crate::backend::windows::displays_showing(&name).ok())
+        .unwrap_or_default();
+    // Windows may not answer while it switches a monitor, so then it is asked again.
+    *last = (!displays.is_empty()).then(|| FrontWindow {
+        window: window_id,
+        monitor: monitor_id,
+        displays: displays.clone(),
+    });
+    displays
+}
+
+/// Whether this is the desktop itself, with the wallpaper and the icons.
+#[cfg(windows)]
+fn is_desktop(window: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+
+    let mut name = [0; 16];
+    // SAFETY: the call writes at most the length of `name`, and accepts a window that is gone.
+    let length = unsafe { GetClassNameW(window, &mut name) };
+    let name = String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]);
+    name == "Progman" || name == "WorkerW"
+}
+
+/// What Windows calls the part of the desktop on this monitor.
+#[cfg(windows)]
+fn source_device_name(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<String> {
+    use std::mem::size_of;
+
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
+
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` outlives the call and says by its size that it has room for the name.
+    let answered = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) };
+    let name = info.szDevice.split(|character| *character == 0).next()?;
+    answered.as_bool().then(|| String::from_utf16_lossy(name))
 }
 
 #[cfg(not(windows))]
