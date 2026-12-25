@@ -245,7 +245,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         });
 
         let mut events = Vec::new();
-        while self.top_layer_is_ready_to_restore(snapshot.in_front) {
+        while self.top_layer_is_ready_to_restore(&snapshot, !activation_ids.is_empty()) {
             // Only worth it while the screen can stay as it is.
             if events.is_empty()
                 && activation_ids.is_empty()
@@ -458,7 +458,12 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         undoing_all(self.layers.iter().map(|layer| &layer.prior_snapshot))
     }
 
-    fn top_layer_is_ready_to_restore(&self, in_front: InFront) -> bool {
+    /// `another_is_next` says that a game is about to be switched for.
+    fn top_layer_is_ready_to_restore(
+        &self,
+        snapshot: &ProcessSnapshot,
+        another_is_next: bool,
+    ) -> bool {
         let Some(layer) = self.layers.last() else {
             return false;
         };
@@ -467,8 +472,14 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         let Some(profile) = profiles.find(|profile| profile.id == layer.profile_id) else {
             return false;
         };
-        if follows_front(profile, in_front) {
-            return pids.is_empty() || is_in_front(pids, in_front) == Some(false);
+        if follows_front(profile, snapshot.in_front) {
+            // Someone who only uses another monitor can still see the game on this one. The next
+            // game gets the desktop back first all the same, so that it never takes this one's
+            // screen for the desktop.
+            let still_shown =
+                !another_is_next && snapshot.front_is_away_from(&profile.target_display_id);
+            return pids.is_empty()
+                || (is_in_front(pids, snapshot.in_front) == Some(false) && !still_shown);
         }
         pids.is_empty() && profile.automation_rules.restore_on_final_process_exit
     }

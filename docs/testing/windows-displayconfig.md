@@ -218,19 +218,28 @@ group or change either display. v0.1 does not synthesize a new source or restruc
 
 1. On the game's page choose **While it’s in front**, start the game and note its settings are on.
 2. Go to another window with Alt+Tab, wait two seconds, and go back. Do this five times.
-3. Pass quickly through another window, and open the Start menu and a second monitor's window.
+3. Pass quickly through another window, and open the Start menu.
+   Hold Alt+Tab open for five seconds, let go on the game again, and click the taskbar.
 4. Close the game while it is behind another window, and once while it is in front.
 5. Repeat with the game in exclusive full screen, borderless and in a window, and once with full-screen
    scaling in the graphics driver turned on.
 6. Turn on **Wait a few seconds when I change windows**. Go to another window and back within two
    seconds, five times. Then stay in each for five seconds. Close the game right after leaving it.
+7. With a second monitor: from the game, click a window there, then that monitor's taskbar, then its
+   empty desktop, and move the pointer back over the game without clicking. Stay five seconds each
+   time. Then click a window on the game's monitor. Close the game once while you are in a window on
+   the second monitor.
 
-Pass for steps 1 to 5: the desktop is back exactly each time the game is not in front, and the game's settings are on
-each time it is. The screen never switches back and forth by itself, the game does not crash or stay
+Pass for steps 1 to 5: the desktop is back exactly each time another window is in front on the game's monitor, and
+the game's settings are on each time the game is in front. Alt+Tab, the Start menu and the taskbar switch
+nothing by themselves. The screen never switches back and forth by itself, the game does not crash or stay
 minimised, and `recovery.json` is there only while the game's settings are on.
 
 Pass for step 6: the short visits do not switch the screen, the long ones switch it once each way after
 about three seconds, and closing the game brings the desktop back without that wait.
+
+Pass for step 7: nothing on the second monitor switches the game's screen, the window on the game's own
+monitor brings the desktop back, and so does closing the game.
 
 ## Result record
 
