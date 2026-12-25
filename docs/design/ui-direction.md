@@ -40,7 +40,8 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 
 - Archivo in 400, 600 and 700, bundled with its licence. Text is 13 px, page titles 24 px, the sentence beside the picture 18 px. Launch options use the desktop's monospace font.
 - The window opens at 984 × 660 and goes down to 760 × 520. The title bar is 40 px high and the list of games 174 px wide.
-- Below that size the page scrolls. The buttons at the bottom always stay in sight.
+- In a small window the page scrolls, and so does what a dialog holds. The buttons at the bottom always stay in sight.
+- The smallest size stays below 960 × 540, because at 200% a 1080p screen has no more room than that.
 - Only the test card moves, for 280 ms, and only when something was chosen. It does not when animations are turned off in Windows.
 
 ## Structure

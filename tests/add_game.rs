@@ -9,7 +9,7 @@ use std::{
 };
 
 use futures::FutureExt as _;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
 use stretchedx_lib::{
     app::FoundGames,
     domain::{BackendCapabilities, Display, GameProfile, ScalingMode},
@@ -680,6 +680,27 @@ async fn nothing_moves_while_someone_searches_or_goes_on(cx: &mut TestAppContext
     view.cx.simulate_input("cs2");
     view.keys("enter");
     assert_eq!(view.place("new-shape-Native"), shape);
+}
+
+#[gpui::test]
+async fn both_steps_fit_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (_, screen) = first_start(cx).await;
+    let mut view = add_game(&screen, cx).await;
+    view.cx.simulate_resize(gpui::size(px(760.), px(520.)));
+
+    let fits = |view: &mut View, buttons: [&'static str; 2]| {
+        let dialog = view.place("dialog").unwrap();
+        assert!(dialog.top() > px(40.), "{dialog:?}");
+        assert!(dialog.bottom() < px(520.), "{dialog:?}");
+        for button in buttons {
+            let button = view.place(button).unwrap();
+            assert!(button.bottom() < dialog.bottom(), "{button:?} {dialog:?}");
+            assert!(button.right() < dialog.right(), "{button:?} {dialog:?}");
+        }
+    };
+    fits(&mut view, ["cancel", "browse-for-game"]);
+    view.press("found-Diablo IV.exe");
+    fits(&mut view, ["back-to-list", "add-checked-game"]);
 }
 
 #[gpui::test]
