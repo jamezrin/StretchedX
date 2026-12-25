@@ -1,8 +1,9 @@
 //! The view: the title bar, and which page and which dialog is open below it.
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, KeyBinding, Render, Role, ScrollHandle,
-    Window, actions, div, point, prelude::*, px, relative, rgb,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, KeyBinding, Pixels, Point,
+    Render, Role, ScrollHandle, Stateful, Window, actions, anchored, div, point, prelude::*, px,
+    relative, rgb,
 };
 use uuid::Uuid;
 
@@ -15,7 +16,7 @@ use super::{
     dialogs::{About, Question, problem, veil},
     model::{Command, Model},
     text_field,
-    theme::{self, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
+    theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
 use crate::words::{RestoreAction, restore_action};
@@ -44,6 +45,14 @@ pub enum Page {
     Settings,
 }
 
+/// A list of things to do that is open above the page.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Menu {
+    App,
+    /// What can be done with a game in the list, where it was right-clicked.
+    Game(Uuid, Point<Pixels>),
+}
+
 /// What has to be answered or closed before anything else.
 enum Dialog {
     Add(Entity<AddGame>),
@@ -70,7 +79,7 @@ impl Dialog {
 pub struct Shell {
     pub(super) model: Entity<Model>,
     page: Page,
-    pub(super) menu_open: bool,
+    pub(super) menu: Option<Menu>,
     /// The game's sizes are chosen one by one, although they make up a shape.
     pub(super) custom: bool,
     /// The game that was chosen last time anything changed.
@@ -126,7 +135,7 @@ impl Shell {
         let mut shell = Self {
             model,
             page,
-            menu_open: false,
+            menu: None,
             custom: false,
             chosen: None,
             games_scroll: ScrollHandle::new(),
@@ -176,35 +185,60 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         self.opener = window.focused(cx);
-        self.menu_open = true;
+        self.menu = Some(menu);
         window.focus(&self.list, cx);
         cx.notify();
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.menu_open) {
+        if self.menu.take().is_some() {
             self.give_focus_back(window, cx);
             cx.notify();
         }
     }
 
-    fn menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn menu(&self, menu: Menu, cx: &mut Context<Self>) -> AnyElement {
+        match menu {
+            Menu::App => self.app_menu(cx).into_any_element(),
+            Menu::Game(id, at) => self.game_menu(id, at, cx).into_any_element(),
+        }
+    }
+
+    fn game_menu(
+        &self,
+        id: Uuid,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let model = self.model.read(cx);
+        let mut games = model.profiles().iter();
+        let game = games.find(|game| game.id == id);
+        let usable = game.is_some() && !model.locked(id);
+        let name = game.map_or("Game", |game| &game.game.name).to_owned();
+        let remove = menu_item("menu-remove-game", "Remove game")
+            .text_color(rgb(BAD))
+            .press(
+                usable,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.close_menu(window, cx);
+                    shell.ask(About::Removal(id), window, cx);
+                }),
+            );
+        anchored()
+            .position(at)
+            .snap_to_window_with_margin(px(8.))
+            .child(menu_list("game-menu", name, &self.list, px(160.)).child(remove))
+    }
+
+    fn app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let status = self.model.read(cx).status();
         let restore = status.and_then(restore_action);
         let can_switch = status.is_some_and(|status| status.capabilities.physical_switching);
         let item = |id: &'static str, text: &'static str, keys: &'static str| {
-            button(id, text)
-                .role(Role::MenuItem)
+            menu_item(id, text)
                 .aria_keyshortcuts(keys)
-                .justify_between()
-                .w_full()
-                .px(px(9.))
-                .py(px(7.))
-                .rounded(px(4.))
-                .hover(|style| style.bg(rgb(LINE)))
-                .child(text)
                 .child(div().text_color(rgb(SOFT)).child(keys))
         };
         let rule = || div().h(px(1.)).my(px(5.)).bg(rgb(LINE));
@@ -373,6 +407,18 @@ impl Shell {
     }
 }
 
+fn menu_item(id: &'static str, text: &'static str) -> Stateful<Div> {
+    button(id, text)
+        .role(Role::MenuItem)
+        .justify_between()
+        .w_full()
+        .px(px(9.))
+        .py(px(7.))
+        .rounded(px(4.))
+        .hover(|style| style.bg(rgb(LINE)))
+        .child(text)
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.page {
@@ -408,7 +454,7 @@ impl Render for Shell {
                 shell.open(Page::Settings, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Dismiss, window, cx| {
-                if shell.menu_open {
+                if shell.menu.is_some() {
                     shell.close_menu(window, cx);
                 } else {
                     shell.dismiss_dialog(window, cx);
@@ -437,12 +483,12 @@ impl Render for Shell {
                     .right(px(20.))
                     .bottom(px(72.))
             }))
-            .when(self.menu_open, |app| {
+            .when_some(self.menu, |app, menu| {
                 let shell = cx.entity();
                 app.child(backdrop(move |window, cx| {
                     shell.update(cx, |shell, cx| shell.close_menu(window, cx));
                 }))
-                .child(self.menu(cx))
+                .child(self.menu(menu, cx))
             });
         title_bar::framed(app, window)
     }

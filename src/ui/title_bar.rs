@@ -9,7 +9,7 @@ use gpui::{
 use super::{
     controls::{Lines, Press, button, chevron, drawing, primary},
     model::Command,
-    shell::Shell,
+    shell::{Menu, Shell},
     theme::{self, INK, LINE, RAIL, RAISE, SOFT, STRONG},
 };
 use crate::words::{RestoreAction, Tone, restore_action, status_line};
@@ -84,7 +84,7 @@ impl Shell {
                 )
         });
         let name = button("app-menu", "Stretched X")
-            .aria_expanded(self.menu_open)
+            .aria_expanded(self.menu == Some(Menu::App))
             .gap(px(7.))
             .px(px(8.))
             .py(px(5.))
@@ -92,12 +92,12 @@ impl Shell {
             .text_size(px(14.))
             .font_weight(FontWeight::BOLD)
             .hover(|style| style.bg(rgb(RAISE)))
-            .when(self.menu_open, |name| name.bg(rgb(RAISE)))
+            .when(self.menu == Some(Menu::App), |name| name.bg(rgb(RAISE)))
             .child("Stretched X")
             .child(chevron(SOFT))
             .press(
                 true,
-                cx.listener(|shell, _, window, cx| shell.open_menu(window, cx)),
+                cx.listener(|shell, _, window, cx| shell.open_menu(Menu::App, window, cx)),
             );
 
         div()

@@ -164,6 +164,51 @@ async fn removing_a_game_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_right_click_in_the_list_removes_that_game(cx: &mut TestAppContext) {
+    let games = vec![game("Rust"), game("Apex Legends")];
+    let screen = open(FakeBackend::default(), games.clone(), cx).await;
+    let mut view = window(&screen, cx);
+
+    view.right_click("game-1");
+    assert_eq!(view.all("MenuItem"), ["Remove game"]);
+    // It is about the game under the pointer, and the open one stays open.
+    assert_eq!(view.the("Heading"), "Rust");
+    view.right_click("status");
+    assert!(view.all("MenuItem").is_empty());
+    assert_eq!(view.focus(), "Apex Legends");
+
+    view.right_click("game-1");
+    view.keys("down enter");
+    assert!(view.all("MenuItem").is_empty());
+    assert_eq!(view.the("AlertDialog"), "Remove Apex Legends?");
+    view.keys("escape");
+    assert_eq!(view.focus(), "Apex Legends");
+    assert_eq!(screen.on_disk(), games);
+
+    view.right_click("game-1");
+    view.press("menu-remove-game");
+    view.press("confirm-removal");
+
+    let mut view = screen.see(cx, |view| !view.has("dialog")).await;
+    assert_eq!(view.the("Heading"), "Rust");
+    assert_eq!(screen.on_disk(), games[..1]);
+}
+
+#[gpui::test]
+async fn a_running_game_cannot_be_removed_from_the_list(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    screen.watch();
+    screen.programs.start("game.exe");
+    let mut view = screen.see(cx, |view| view.has("restore")).await;
+
+    view.right_click("game-0");
+    view.press("menu-remove-game");
+
+    assert_eq!(view.all("MenuItem"), ["Remove game"]);
+    assert!(!view.has("dialog"));
+}
+
+#[gpui::test]
 async fn a_failed_removal_stays_open_and_says_why(cx: &mut TestAppContext) {
     let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
     let mut view = window(&screen, cx);
