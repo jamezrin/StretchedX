@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::{
-    app::{AppStatus, RecoveryState},
+    app::{AppStatus, BackendKind, RecoveryState},
     domain::{Display, DisplaySettings, GameProfile, Resolution, ScalingMode},
     error::{AppError, ErrorCategory},
     process::system_name,
@@ -84,6 +84,24 @@ fn stopped_watching(status: &AppStatus) -> bool {
     status.automation_paused && status.recovery == RecoveryState::None
 }
 
+/// Why no game can be set up on this computer, and what to do about it.
+pub fn missing(status: &AppStatus) -> Option<(&'static str, &'static str)> {
+    if status.capabilities.physical_switching || status.capabilities.launch_wrapping {
+        return None;
+    }
+    Some(if status.backend.kind == BackendKind::Gamescope {
+        (
+            "Gamescope is too old",
+            "Yours can’t change a game’s shape. Update it with your package manager, then open Stretched X again.",
+        )
+    } else {
+        (
+            "Gamescope isn’t installed",
+            "Stretched X uses it to change a game’s shape on Linux. Install it with your package manager, then open Stretched X again.",
+        )
+    })
+}
+
 /// The text in the title bar. `running` holds the profiles that automation switched for, as opposed
 /// to those applied by hand. `None` where nothing is watched.
 pub fn status_line(
@@ -136,7 +154,7 @@ pub fn game_detail(
 ) -> StatusLine {
     if running.contains(&profile.id) {
         StatusLine::new(Tone::Live, "Running")
-    } else if !status.launch_only() && !switches_on_start(profile) {
+    } else if status.capabilities.physical_switching && !switches_on_start(profile) {
         StatusLine::new(Tone::Quiet, "Off")
     } else {
         StatusLine::new(Tone::Quiet, size(profile.display_settings.game_resolution))

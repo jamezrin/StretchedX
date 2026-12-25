@@ -264,10 +264,14 @@ fn the_list_says_what_a_game_will_do() {
         quiet("1440 × 1080")
     );
     assert_eq!(game_detail(&off, &windows(), &NOBODY), quiet("Off"));
-    assert_eq!(
-        game_detail(&off, &gamescope(), &NOBODY),
-        quiet("1440 × 1080")
-    );
+    // Where games are never watched for, there is nothing to turn off.
+    let without_gamescope = AppStatus {
+        capabilities: BackendCapabilities::none(),
+        ..windows()
+    };
+    for linux in [gamescope(), without_gamescope] {
+        assert_eq!(game_detail(&off, &linux, &NOBODY), quiet("1440 × 1080"));
+    }
     assert_eq!(
         game_detail(&rust, &active(&rust), &BTreeSet::from([rust.id])),
         live("Running")

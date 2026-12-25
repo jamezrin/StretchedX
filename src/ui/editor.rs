@@ -11,13 +11,14 @@ use uuid::Uuid;
 use super::{
     card,
     controls::{
-        Press, heading, link, outlined, primary, scroll_area, segment, select, strip, switch,
+        Press, Select, heading, link, outlined, primary, scroll_area, segment, select, strip,
+        switch,
     },
     dialogs::About,
     model::Model,
     programs::programs_field,
     shell::Shell,
-    theme::{self, EDGE, INK, LINE, SOFT, STRONG},
+    theme::{self, BAD, EDGE, INK, LINE, RAIL, SOFT, STRONG},
 };
 use crate::{
     app::AppStatus,
@@ -25,14 +26,18 @@ use crate::{
         BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, GameProfile, Resolution,
         ScalingMode,
     },
+    error::AppError,
+    integrations::steam::launch_url,
     rules::{
-        choices::{rate_choices, screen_for, screen_of, size_choices, target_display},
+        choices::{
+            monitor_sizes, rate_choices, screen_for, screen_of, size_choices, target_display,
+        },
         shapes::{
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
             shaped_scaling, with_sizes, with_supported_refresh,
         },
     },
-    words::{page_notice, picture, restore_action, size},
+    words::{explain, missing, page_notice, picture, restore_action, size},
 };
 
 const LABELS: gpui::Pixels = px(82.);
@@ -58,6 +63,12 @@ struct Page {
     shape: Shape,
     /// Whether anything can be changed now.
     usable: bool,
+}
+
+impl Page {
+    fn unknown_monitor(&self) -> bool {
+        self.launch_only && self.displays.is_empty()
+    }
 }
 
 /// Which of the two sizes someone chooses.
@@ -134,13 +145,11 @@ impl Shell {
             let Some(display) = model.displays().iter().find(|display| display.id == id) else {
                 return;
             };
-            let launch_only = status.launch_only();
-            let shape = self.shape(game, &screen_for(game, model.displays(), launch_only));
-            let settings = move_to_screen(
-                shape,
-                &game.display_settings,
-                &screen_of(display, launch_only),
-                &status.capabilities,
+            let settings = self.moved(
+                model,
+                game,
+                status,
+                &screen_of(display, status.launch_only()),
             );
             let id = display.id.clone();
             model.edit(
@@ -153,15 +162,47 @@ impl Shell {
         });
     }
 
+    /// Says how large a monitor is that was not detected.
+    fn choose_monitor_size(&self, native: Resolution, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            let (Some(game), Some(status)) = (model.selected(), model.status()) else {
+                return;
+            };
+            let screen = Screen {
+                native,
+                ..screen_for(game, model.displays(), status.launch_only())
+            };
+            let settings = self.moved(model, game, status, &screen);
+            model.edit(|game| game.display_settings = settings, cx);
+        });
+    }
+
+    /// The game's settings on another screen, in the same shape.
+    fn moved(
+        &self,
+        model: &Model,
+        game: &GameProfile,
+        status: &AppStatus,
+        to: &Screen,
+    ) -> DisplaySettings {
+        let from = screen_for(game, model.displays(), status.launch_only());
+        let shape = self.shape(game, &from);
+        move_to_screen(shape, &game.display_settings, to, &status.capabilities)
+    }
+
     pub(super) fn game_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let model = self.model.read(cx);
         let Some(status) = model.status().filter(|_| model.ready()) else {
             return div().into_any_element();
         };
+        if let Some((heading, text)) = missing(status) {
+            return in_the_middle(heading, text).into_any_element();
+        }
         let Some(game) = model.selected() else {
             let invitation = no_games(status.launch_only(), cx);
             return invitation.into_any_element();
         };
+        let launch = model.launch_options();
         let page = self.page_of(model, game, status);
         let notice = page_notice(game, status, model.displays(), model.running());
         let can_try = !model.busy()
@@ -179,18 +220,32 @@ impl Shell {
         }));
         parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
         parts.push(self.fields(&page, window, cx).into_any_element());
-        if !page.launch_only {
-            parts.push(self.automatic(&page, cx).into_any_element());
-        }
+        parts.push(match &launch {
+            Some(options) => launch_options(&page.game.game.name, options, cx).into_any_element(),
+            None => self.automatic(&page, cx).into_any_element(),
+        });
         let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
             body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
         });
+        let copied =
+            matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied);
+        let said = if saving {
+            "Saving…"
+        } else if copied {
+            "Copied to the clipboard"
+        } else {
+            "All changes saved"
+        };
+        let actions = match launch {
+            Some(options) => for_steam(page.game.game.steam_app_id, options.ok(), cx),
+            None => for_the_screen(can_try, cx),
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(body.flex_1())
-            .children((!page.launch_only).then(|| self.foot(saving, can_try, cx)))
+            .child(foot(said, actions))
             .into_any_element()
     }
 
@@ -253,23 +308,31 @@ impl Shell {
             });
             select(id, label, options, chosen, px(168.), page.usable, choose).prefix(prefix)
         };
-        let lists = [
-            list(
-                "game-size",
-                "Game size",
-                "Game",
-                Side::Game,
-                settings.game_resolution,
-            ),
+        let game = list(
+            "game-size",
+            "Game size",
+            "Game",
+            Side::Game,
+            settings.game_resolution,
+        );
+        // The one of a monitor that was not detected is asked for below.
+        let output = (!page.unknown_monitor()).then(|| {
             list(
                 "screen-size",
                 "Screen size",
                 "Screen",
                 Side::Screen,
                 settings.output_resolution,
-            ),
-        ];
-        group("sizes", "Sizes").child(div().flex().flex_wrap().gap(px(8.)).children(lists))
+            )
+        });
+        group("sizes", "Sizes").child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(game)
+                .children(output),
+        )
     }
 
     fn scaling(
@@ -302,8 +365,28 @@ impl Shell {
         group("scalings", "Scaling").child(div().flex().flex_wrap().gap(px(4.)).children(modes))
     }
 
-    fn monitor(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let settings = &page.game.display_settings;
+    /// Which monitor a game is for, or how large it is when it was not detected.
+    fn which_monitor(&self, page: &Page, cx: &mut Context<Self>) -> Select {
+        const WIDTH: gpui::Pixels = px(190.);
+        if page.unknown_monitor() {
+            let now = page.game.display_settings.output_resolution;
+            let choices = monitor_sizes(now);
+            let chosen = choices.iter().position(|choice| *choice == now);
+            let options = choices.iter().map(|choice| size(*choice).into()).collect();
+            let choose = cx.listener(move |shell, index: &usize, _, cx| {
+                shell.choose_monitor_size(choices[*index], cx);
+            });
+            let list = select(
+                "screen-size",
+                "Screen size",
+                options,
+                chosen,
+                WIDTH,
+                page.usable,
+                choose,
+            );
+            return list.prefix("Screen");
+        }
         let target = target_display(&page.game, &page.displays, page.launch_only);
         let chosen = page
             .displays
@@ -318,17 +401,20 @@ impl Shell {
             .iter()
             .map(|display| display.id.clone())
             .collect();
-        let monitors = select(
+        select(
             "monitor",
             "Monitor",
             names.collect(),
             chosen,
-            px(190.),
+            WIDTH,
             page.usable && !page.displays.is_empty(),
             cx.listener(move |shell, index: &usize, _, cx| shell.choose_display(&ids[*index], cx)),
         )
-        .ask("Choose a monitor");
+        .ask("Choose a monitor")
+    }
 
+    fn monitor(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let settings = &page.game.display_settings;
         let rates = rate_choices(
             &page.screen.modes,
             settings.output_resolution,
@@ -361,7 +447,7 @@ impl Shell {
                 .flex()
                 .flex_wrap()
                 .gap(px(8.))
-                .child(monitors)
+                .child(self.which_monitor(page, cx))
                 .children(page.can.refresh_rate.then_some(rates)),
         )
     }
@@ -445,55 +531,103 @@ impl Shell {
     fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut GameProfile)) {
         self.model.update(cx, |model, cx| model.edit(change, cx));
     }
+}
 
-    fn foot(
-        &self,
-        saving: bool,
-        can_try: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let said = if saving {
-            "Saving…"
-        } else {
-            "All changes saved"
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .px(px(20.))
-            .py(px(11.))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(SOFT))
-                    .child(text!(said)),
+/// What was done, and what can be done next. The buttons stay where they are, whatever it says.
+fn foot(said: &'static str, actions: Div) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .px(px(20.))
+        .py(px(11.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(SOFT))
+                .child(text!(said)),
+        )
+        .child(actions.flex().flex_none().gap(px(8.)))
+}
+
+fn for_the_screen(can_try: bool, cx: &Context<Shell>) -> Div {
+    div()
+        .child(foot_outlined("apply", "Apply now").press(
+            can_try,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::apply)),
+        ))
+        .child(foot_primary("test", "Test for 15 seconds").press(
+            can_try,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+        ))
+}
+
+fn for_steam(app_id: Option<u32>, options: Option<String>, cx: &Context<Shell>) -> Div {
+    let link = app_id.and_then(launch_url);
+    div()
+        .children(link.map(|link| {
+            foot_outlined("open-in-steam", "Open in Steam").press(
+                true,
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| cx.open_url(&link),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(8.))
-                    .child(outlined("apply", "Apply now").px(px(13.)).py(px(8.)).press(
-                        can_try,
-                        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::apply)),
-                    ))
-                    .child(
-                        primary("test", "Test for 15 seconds")
-                            .px(px(14.))
-                            .py(px(9.))
-                            .press(
-                                can_try,
-                                cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
-                            ),
-                    ),
-            )
-    }
+        }))
+        .child(
+            foot_primary("copy-launch-options", "Copy launch options").press(
+                options.is_some(),
+                cx.listener(move |shell, _, _, cx| {
+                    if let Some(options) = &options {
+                        shell.copy(options.clone(), cx);
+                    }
+                }),
+            ),
+        )
+}
+
+fn foot_outlined(id: &'static str, label: &'static str) -> Stateful<Div> {
+    outlined(id, label).px(px(13.)).py(px(8.))
+}
+
+fn foot_primary(id: &'static str, label: &'static str) -> Stateful<Div> {
+    primary(id, label).px(px(14.)).py(px(9.))
+}
+
+/// What to paste into Steam, where the screen itself is never switched.
+fn launch_options(
+    name: &str,
+    options: &Result<String, AppError>,
+    cx: &gpui::App,
+) -> impl IntoElement + use<> {
+    let command = div()
+        .debug_selector(|| "launch-options".into())
+        .px(px(11.))
+        .py(px(9.))
+        .rounded(px(5.))
+        .bg(rgb(RAIL));
+    let command = match options {
+        Ok(options) => command
+            .font_family(theme::code_font(cx))
+            .text_size(px(12.))
+            .child(text!(options.clone())),
+        Err(error) => command.text_color(rgb(BAD)).child(text!(explain(error))),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .pt(px(13.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .children(
+            options
+                .is_ok()
+                .then(|| text!(format!("Paste this into {name}’s launch options in Steam"))),
+        )
+        .child(command)
 }
 
 fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx: &mut gpui::App) {
@@ -699,40 +833,39 @@ fn shown_picture(
         .into_any_element()
 }
 
+/// What a page says that has nothing else to show.
+fn in_the_middle(title: &'static str, about: &'static str) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_center()
+        .child(heading(title).text_size(px(22.)))
+        .child(
+            div()
+                .max_w(px(330.))
+                .text_color(rgb(SOFT))
+                .child(text!(about)),
+        )
+}
+
 fn no_games(launch_only: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let invitation = if launch_only {
         "Add a Steam game to choose its shape and get the launch options for it."
     } else {
         "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
     };
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(330.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .text_center()
-                .child(heading("No games yet").text_size(px(22.)))
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .mb(px(18.))
-                        .text_color(rgb(SOFT))
-                        .child(text!(invitation)),
-                )
-                .child(
-                    primary("add-first-game", "Add game")
-                        .px(px(14.))
-                        .py(px(9.))
-                        .press(
-                            true,
-                            cx.listener(|shell, _, window, cx| shell.open_add_game(window, cx)),
-                        ),
-                ),
-        )
+    in_the_middle("No games yet", invitation).child(
+        primary("add-first-game", "Add game")
+            .mt(px(12.))
+            .px(px(14.))
+            .py(px(9.))
+            .press(
+                true,
+                cx.listener(|shell, _, window, cx| shell.open_add_game(window, cx)),
+            ),
+    )
 }

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use crate::{
-    domain::{BackendCapabilities, Display, DisplaySnapshot, GameProfile},
+    domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
     error::AppError,
 };
 
@@ -22,4 +22,13 @@ pub trait DisplayBackend: Send + Sync {
     async fn apply(&self, profile: &GameProfile) -> Result<(), AppError>;
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError>;
+
+    /// What starts a game with these settings, where the screen itself is never switched.
+    fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
+        let _ = settings;
+        Err(AppError::unsupported(
+            "unsupported_launch_options",
+            "Launch options are only available on Linux.",
+        ))
+    }
 }

@@ -19,7 +19,7 @@ use stretchedx_lib::{
     ui::model::System,
 };
 use support::{
-    FakeBackend, display, profile,
+    FakeBackend, display, gamescope, profile,
     screen::{Node, Screen, View, open_with},
     size, system,
 };
@@ -578,15 +578,7 @@ async fn only_offers_steam_games_where_programs_cannot_be_watched(cx: &mut TestA
         choose_program: None,
         ..computer.system()
     };
-    let backend = FakeBackend {
-        capabilities: Some(BackendCapabilities {
-            physical_switching: false,
-            launch_wrapping: true,
-            ..BackendCapabilities::all()
-        }),
-        ..FakeBackend::with_displays(vec![monitor()])
-    };
-    let screen = open_with(system, backend, Vec::new(), cx).await;
+    let screen = open_with(system, gamescope(vec![monitor()]), Vec::new(), cx).await;
     let mut view = add_game(&screen, cx).await;
     assert_eq!(view.focus(), "Search Steam games");
     assert!(!view.has("browse-for-game"));

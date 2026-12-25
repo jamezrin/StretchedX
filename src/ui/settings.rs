@@ -1,8 +1,6 @@
 //! The settings, and help when something goes wrong.
 
-use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Stateful, Window, div, prelude::*, px, rgb, text,
-};
+use gpui::{AnyElement, Context, Div, Stateful, Window, div, prelude::*, px, rgb, text};
 
 use super::{
     controls::{Press, heading, link, outlined, scroll_area, switch},
@@ -100,7 +98,7 @@ impl Shell {
                             cx.open_with_system(shell.model.read(cx).logs_path());
                         }),
                     ))
-                    .children(self.copied.then(|| {
+                    .children(self.copied.as_ref().map(|_| {
                         div()
                             .text_color(rgb(SOFT))
                             .child(text!("Copied. You can paste it into a report."))
@@ -114,9 +112,7 @@ impl Shell {
             return;
         };
         let report = diagnostics(status, model.displays(), model.problems());
-        cx.write_to_clipboard(ClipboardItem::new_string(report));
-        self.copied = true;
-        cx.notify();
+        self.copy(report, cx);
     }
 }
 

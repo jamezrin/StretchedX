@@ -19,7 +19,7 @@ use gpui::{AppContext as _, Entity, TestAppContext};
 use serde_json::json;
 use stretchedx_lib::{
     app::{AppPaths, AppService, BackendDescriptor},
-    backend::DisplayBackend,
+    backend::{DisplayBackend, gamescope::GamescopeBackend},
     domain::{
         AutomationRules, BackendCapabilities, Display, DisplayMode, DisplaySettings,
         DisplaySnapshot, ExecutableMatcher, Game, GameProfile, Resolution, SCHEMA_VERSION,
@@ -40,6 +40,10 @@ pub struct FakeBackend {
     pub fail_apply: Arc<AtomicBool>,
     pub fail_restore: Arc<AtomicBool>,
     pub capabilities: Option<BackendCapabilities>,
+    /// What Linux has instead of a display that can be switched.
+    pub gamescope: Option<GamescopeBackend>,
+    /// What the app was told this is, or none to be a test.
+    pub descriptor: Option<BackendDescriptor>,
     /// The monitors that are connected, or none to get a plain one.
     pub displays: Arc<Mutex<Option<Vec<Display>>>>,
     pub looks: Arc<AtomicUsize>,
@@ -76,6 +80,9 @@ impl FakeBackend {
 #[async_trait]
 impl DisplayBackend for FakeBackend {
     async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        if let Some(gamescope) = &self.gamescope {
+            return DisplayBackend::capabilities(gamescope).await;
+        }
         Ok(self
             .capabilities
             .clone()
@@ -86,6 +93,12 @@ impl DisplayBackend for FakeBackend {
         let connected = self.displays.lock().unwrap().clone();
         self.looks.fetch_add(1, Ordering::AcqRel);
         if let Some(displays) = connected {
+            if displays.is_empty() && self.gamescope.is_some() {
+                return Err(AppError::unsupported(
+                    "unsupported_display_enumeration",
+                    "Your monitors could not be detected.",
+                ));
+            }
             return Ok(displays);
         }
         Ok(vec![Display {
@@ -135,6 +148,32 @@ impl DisplayBackend for FakeBackend {
             ));
         }
         Ok(())
+    }
+
+    fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
+        match &self.gamescope {
+            Some(gamescope) => DisplayBackend::launch_options(gamescope, settings),
+            None => panic!("only Gamescope has launch options"),
+        }
+    }
+}
+
+/// What `gamescope --help` says about the options that matter here.
+pub const GAMESCOPE_HELP: &str = "
+  -W, --output-width             output width
+  -H, --output-height            output height
+  -w, --nested-width             game width
+  -h, --nested-height            game height
+  -r, --nested-refresh           game refresh rate (frames per second)
+  -S, --scaler                   upscaler type (auto, integer, fit, fill, stretch)
+  -f, --fullscreen               make the window fullscreen
+";
+
+/// Linux with these monitors. Without any, they could not be detected.
+pub fn gamescope(displays: Vec<Display>) -> FakeBackend {
+    FakeBackend {
+        gamescope: Some(GamescopeBackend::from_help(GAMESCOPE_HELP)),
+        ..FakeBackend::with_displays(displays)
     }
 }
 
@@ -306,11 +345,12 @@ fn start(
         .build()
         .unwrap();
     let (sender, commands) = mpsc::unbounded();
+    let descriptor = backend.descriptor.clone();
     let service = runtime
         .block_on(AppService::new(
             paths,
             Arc::new(backend),
-            BackendDescriptor::test("Fake display backend"),
+            descriptor.unwrap_or_else(|| BackendDescriptor::test("Fake display backend")),
             Arc::new(CommandSink(sender.clone())),
         ))
         .unwrap();

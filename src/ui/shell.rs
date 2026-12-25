@@ -1,8 +1,8 @@
 //! The view: the title bar, and which page and which dialog is open below it.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, KeyBinding, Render, Role, ScrollHandle, Window, actions,
-    div, point, prelude::*, px, relative, rgb,
+    App, ClipboardItem, Context, Entity, FocusHandle, KeyBinding, Render, Role, ScrollHandle,
+    Window, actions, div, point, prelude::*, px, relative, rgb,
 };
 use uuid::Uuid;
 
@@ -74,8 +74,8 @@ pub struct Shell {
     pub(super) games_scroll: ScrollHandle,
     pub(super) page_scroll: ScrollHandle,
     pub(super) settings_scroll: ScrollHandle,
-    /// The report is on the clipboard.
-    pub(super) copied: bool,
+    /// What was put on the clipboard since this page opened.
+    pub(super) copied: Option<String>,
     focus: FocusHandle,
     /// The open list.
     list: FocusHandle,
@@ -125,7 +125,7 @@ impl Shell {
             games_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
-            copied: false,
+            copied: None,
             focus,
             list: cx.focus_handle(),
             opener: None,
@@ -163,7 +163,7 @@ impl Shell {
             self.close_dialog(window, cx);
         }
         self.page = page;
-        self.copied = false;
+        self.copied = None;
         cx.notify();
     }
 
@@ -301,6 +301,12 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    pub(super) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.copied = Some(text);
+        cx.notify();
     }
 
     fn wait_for_answer(&mut self, waiting: bool, cx: &mut Context<Self>) {

@@ -99,6 +99,15 @@ pub fn size_choices(current: Resolution, screen: &Screen) -> Vec<Resolution> {
     sizes
 }
 
+/// What a monitor may be when it could not be detected, always with the current choice.
+pub fn monitor_sizes(current: Resolution) -> Vec<Resolution> {
+    let common = COMMON_SIZES.map(|(width, height)| Resolution { width, height });
+    let mut sizes: Vec<Resolution> = common.into_iter().chain([current]).collect();
+    sizes.sort_by_key(|size| (size.width, size.height));
+    sizes.dedup();
+    sizes
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RateChoice {
     pub label: String,

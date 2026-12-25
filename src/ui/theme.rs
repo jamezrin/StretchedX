@@ -1,6 +1,6 @@
 //! The mockup's colours and typeface.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 use gpui::{App, FontWeight, Pixels, Rgba, px, rgb};
 
@@ -24,6 +24,16 @@ pub const BAD: u32 = 0xff9a86;
 pub const CLOSE: u32 = 0xc42b1c;
 
 pub const FONT: &str = "Archivo";
+/// Fonts for text that is typed as it is, of which desktops have at least one.
+const CODE_FONTS: [&str; 7] = [
+    "Adwaita Mono",
+    "Noto Sans Mono",
+    "DejaVu Sans Mono",
+    "Ubuntu Sans Mono",
+    "Ubuntu Mono",
+    "Liberation Mono",
+    "Consolas",
+];
 pub const STRONG: FontWeight = FontWeight::SEMIBOLD;
 pub const TEXT_SIZE: Pixels = px(13.);
 
@@ -32,6 +42,16 @@ pub fn tone(tone: Tone) -> Rgba {
         Tone::Quiet => SOFT,
         Tone::Live => OK,
         Tone::Bad => BAD,
+    })
+}
+
+/// GPUI does not know which font a desktop uses for this.
+pub fn code_font(cx: &App) -> &'static str {
+    static CHOSEN: OnceLock<&str> = OnceLock::new();
+    CHOSEN.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        let has = |font: &&str| installed.iter().any(|name| name == font);
+        CODE_FONTS.into_iter().find(has).unwrap_or(FONT)
     })
 }
 

@@ -10,7 +10,7 @@ use super::{
     theme::{self, EDGE, INK, RAIL, RAISE, SOFT, STRONG},
     title_bar::{RAIL_WIDTH, corner},
 };
-use crate::words::game_detail;
+use crate::words::{game_detail, missing};
 
 const HOVER: u32 = 0x2a2d2e;
 /// Dark enough for a white letter.
@@ -67,6 +67,10 @@ impl Shell {
             (game.id, game.game.name.clone(), detail)
         });
         let details: Vec<_> = details.collect();
+        let can_add = model.ready()
+            && model
+                .status()
+                .is_some_and(|status| missing(status).is_none());
         let rows = details.into_iter().enumerate();
         let rows = rows.map(|(index, (id, name, detail))| {
             let (about, colour) = detail.map_or_else(
@@ -128,7 +132,7 @@ impl Shell {
                     .hover(|style| style.text_color(rgb(INK)))
                     .child("Add game")
                     .press(
-                        self.model.read(cx).ready(),
+                        can_add,
                         cx.listener(|shell, _, window, cx| shell.open_add_game(window, cx)),
                     ),
             )

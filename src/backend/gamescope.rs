@@ -116,10 +116,52 @@ impl GamescopeBackend {
     pub fn capabilities(&self) -> &BackendCapabilities {
         &self.capabilities
     }
+}
+
+#[async_trait]
+impl DisplayBackend for GamescopeBackend {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        Ok(self.capabilities.clone())
+    }
+
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        #[cfg(target_os = "linux")]
+        {
+            let displays = super::linux_displays::connected_displays();
+            if !displays.is_empty() {
+                return Ok(displays);
+            }
+        }
+        Err(AppError::unsupported(
+            "unsupported_display_enumeration",
+            "Your monitors could not be detected.",
+        ))
+    }
+
+    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
+        Err(AppError::unsupported(
+            "unsupported_physical_snapshot",
+            "Gamescope launch wrapping does not snapshot the physical desktop display state.",
+        ))
+    }
+
+    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
+        Err(AppError::unsupported(
+            "unsupported_physical_apply",
+            "Gamescope launch wrapping cannot apply a physical desktop display profile.",
+        ))
+    }
+
+    async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        Err(AppError::unsupported(
+            "unsupported_physical_restore",
+            "Gamescope launch wrapping cannot restore a physical desktop display profile.",
+        ))
+    }
 
     /// Creates the text users can paste into Steam's per-game launch-options field.
     /// No Steam file is changed by this operation.
-    pub fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
+    fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
         validate_resolution(settings)?;
         require(
             self.capabilities.game_resolution,
@@ -181,48 +223,6 @@ impl GamescopeBackend {
         arguments.extend(["--".to_owned(), "%command%".to_owned()]);
 
         Ok(arguments.join(" "))
-    }
-}
-
-#[async_trait]
-impl DisplayBackend for GamescopeBackend {
-    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
-        Ok(self.capabilities.clone())
-    }
-
-    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
-        #[cfg(target_os = "linux")]
-        {
-            let displays = super::linux_displays::connected_displays();
-            if !displays.is_empty() {
-                return Ok(displays);
-            }
-        }
-        Err(AppError::unsupported(
-            "unsupported_display_enumeration",
-            "Your monitors could not be detected.",
-        ))
-    }
-
-    async fn snapshot(&self) -> Result<DisplaySnapshot, AppError> {
-        Err(AppError::unsupported(
-            "unsupported_physical_snapshot",
-            "Gamescope launch wrapping does not snapshot the physical desktop display state.",
-        ))
-    }
-
-    async fn apply(&self, _profile: &GameProfile) -> Result<(), AppError> {
-        Err(AppError::unsupported(
-            "unsupported_physical_apply",
-            "Gamescope launch wrapping cannot apply a physical desktop display profile.",
-        ))
-    }
-
-    async fn restore(&self, _snapshot: &DisplaySnapshot) -> Result<(), AppError> {
-        Err(AppError::unsupported(
-            "unsupported_physical_restore",
-            "Gamescope launch wrapping cannot restore a physical desktop display profile.",
-        ))
     }
 }
 

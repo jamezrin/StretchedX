@@ -249,6 +249,10 @@ impl DisplayBackend for SharedBackend {
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
         self.0.restore(snapshot).await
     }
+
+    fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
+        self.0.launch_options(settings)
+    }
 }
 
 struct RuntimeStatus {
@@ -1197,22 +1201,9 @@ impl AppService {
         self.runs_in_background() && self.inner.close_to_tray.load(Ordering::Acquire)
     }
 
-    pub async fn gamescope_launch_options(
-        &self,
-        settings: &DisplaySettings,
-    ) -> Result<String, AppError> {
-        #[cfg(target_os = "linux")]
-        {
-            crate::backend::gamescope::GamescopeBackend::probe()?.launch_options(settings)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = settings;
-            Err(AppError::unsupported(
-                "gamescope_unavailable",
-                "Gamescope launch options are only available on Linux.",
-            ))
-        }
+    /// What to paste into Steam, where the screen itself is never switched.
+    pub fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
+        self.inner.backend.launch_options(settings)
     }
 
     pub async fn shutdown(&self) -> Result<(), AppError> {

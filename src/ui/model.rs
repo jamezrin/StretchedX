@@ -264,6 +264,14 @@ impl Model {
         self.service.runs_in_background()
     }
 
+    /// What to paste into Steam for the chosen game, or why there is nothing to paste. `None` where
+    /// the app switches the screen itself.
+    pub fn launch_options(&self) -> Option<Result<String, AppError>> {
+        self.status.as_ref().filter(|status| status.launch_only())?;
+        let settings = &self.selected()?.display_settings;
+        Some(self.service.launch_options(settings))
+    }
+
     pub fn logs_path(&self) -> &Path {
         self.service.logs_path()
     }

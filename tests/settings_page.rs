@@ -5,11 +5,9 @@ mod support;
 use std::sync::Mutex;
 
 use gpui::TestAppContext;
-use stretchedx_lib::{
-    domain::BackendCapabilities, error::AppError, ui::model::System, words::diagnostics,
-};
+use stretchedx_lib::{error::AppError, ui::model::System, words::diagnostics};
 use support::{
-    FakeBackend, profile,
+    FakeBackend, gamescope, profile,
     screen::{Screen, View, open, open_with},
 };
 use uuid::Uuid;
@@ -148,15 +146,7 @@ async fn the_version_and_the_licences_can_be_read(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn linux_shows_only_what_works_there(cx: &mut TestAppContext) {
-    let backend = FakeBackend {
-        capabilities: Some(BackendCapabilities {
-            physical_switching: false,
-            snapshot_restoration: false,
-            ..BackendCapabilities::all()
-        }),
-        ..FakeBackend::default()
-    };
-    let screen = open(backend, Vec::new(), cx).await;
+    let screen = open(gamescope(Vec::new()), Vec::new(), cx).await;
     let mut view = settings(&screen, cx);
 
     assert_eq!(view.all("Switch"), [""; 0]);
