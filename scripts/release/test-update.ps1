@@ -78,7 +78,7 @@ Set-Content src/update/public-key.txt $key
 $source = Get-Content -Raw src/update/mod.rs
 $changed = $source -replace 'const FEED: &str = "[^"]+"', 'const FEED: &str = "http://127.0.0.1:8123/latest.json"'
 Check 'the address could be changed' ($changed -ne $source)
-Set-Content -NoNewline src/update/mod.rs $changed
+[IO.File]::WriteAllText("$PWD/src/update/mod.rs", $changed)
 
 node scripts/release/cli.mjs prepare --version $new
 cargo build --locked --release
