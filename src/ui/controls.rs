@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle, Font,
-    FontWeight, KeyDownEvent, MouseButton, PathBuilder, Pixels, Role, ScrollHandle, SharedString,
-    Stateful, TextRun, Window, actions, anchored, canvas, deferred, div, fill, font, hsla, point,
-    prelude::*, px, relative, rgb, size,
+    FontWeight, KeyDownEvent, PathBuilder, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    TextRun, Window, actions, anchored, canvas, deferred, div, fill, font, hsla, point, prelude::*,
+    px, relative, rgb, size,
 };
 
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -352,7 +352,7 @@ pub fn backdrop(close: impl Fn(&mut Window, &mut App) + 'static) -> Div {
         .absolute()
         .size_full()
         .occlude()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
+        .on_any_mouse_down(move |_, window, cx| close(window, cx))
 }
 
 /// Shows how far something is scrolled. Belongs on top of what scrolls, in the same parent.

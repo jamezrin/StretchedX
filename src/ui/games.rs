@@ -1,12 +1,13 @@
 //! The list of games.
 
 use gpui::{
-    Context, Div, IntoElement as _, Rgba, Role, SharedString, Window, div, prelude::*, px, rgb,
+    ClickEvent, Context, Div, IntoElement as _, Rgba, Role, SharedString, Window, div, prelude::*,
+    px, rgb,
 };
 
 use super::{
     controls::{Press, button, link, row, scroll_area, tile},
-    shell::{Page, Shell},
+    shell::{Menu, Page, Shell},
     theme::{self, EDGE, INK, RAIL, RAISE, SOFT, STRONG},
     title_bar::{RAIL_WIDTH, corner},
 };
@@ -100,6 +101,11 @@ impl Shell {
                         shell.open(Page::Game, window, cx);
                     }),
                 )
+                .on_aux_click(cx.listener(move |shell, click: &ClickEvent, window, cx| {
+                    if click.is_right_click() {
+                        shell.open_menu(Menu::Game(id, click.position()), window, cx);
+                    }
+                }))
                 .into_any_element()
         });
         let rows = rows.collect();

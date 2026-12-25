@@ -46,7 +46,7 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 ## Structure
 
 - **Title bar:** the app's menu on the left. Then what is happening now, such as `Watching for 2 games` or `Rust is running`. **Restore desktop** has a fixed place beside the window buttons and is only there when it does something.
-- **List of games:** the games, **Add game** and **Settings**.
+- **List of games:** the games, **Add game** and **Settings**. A right click on a game [offers to remove it](game-menu.png), as its page does.
 - **A game's page:** the picture and its sentence, shape, scaling, monitor and refresh rate, automatic switching, programs. At the bottom, whether everything is saved, and the actions.
 - **Dialogs** open below the title bar, so **Restore desktop** stays within reach: adding a game, a running test, removing a game, how to turn on scaling, licences. Escape closes them. During a test it ends the test.
 - **Settings:** starting with Windows, running without a window, diagnostics, logs, version and licences.

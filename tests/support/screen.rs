@@ -3,7 +3,7 @@
 use std::{cell::RefCell, collections::BTreeMap, ops::Deref, rc::Rc};
 
 use gpui::{
-    AnyWindowHandle, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels,
+    AnyWindowHandle, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
     VisualTestContext,
 };
 use stretchedx_lib::ui::windows::{AddTray, StatusIcon, Windows};
@@ -233,6 +233,14 @@ impl View {
         let place = self.place(id);
         let place = place.unwrap_or_else(|| panic!("{id} is not in the window"));
         self.cx.simulate_click(place.center(), Modifiers::none());
+    }
+
+    pub fn right_click(&mut self, id: &'static str) {
+        let place = self.place(id);
+        let at = place.unwrap_or_else(|| panic!("{id} is not in the window"));
+        let (at, none) = (at.center(), Modifiers::none());
+        self.cx.simulate_mouse_down(at, MouseButton::Right, none);
+        self.cx.simulate_mouse_up(at, MouseButton::Right, none);
     }
 
     /// Presses and releases keys, as in "tab enter".
