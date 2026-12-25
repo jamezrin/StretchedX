@@ -1,0 +1,45 @@
+name: Update test
+
+# Updates a real program on Windows, unpacked and installed. An updater that does not work cannot be
+# repaired by an update, so this runs whenever something it depends on changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/update-test.yml
+      - scripts/release/**
+      - src/main.rs
+      - src/system/**
+      - src/update/**
+      - src/ui/settings.rs
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Update on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Update an unpacked and an installed copy
+        shell: pwsh
+        run: scripts/release/test-update.ps1
+
+      - name: Keep what was on the screen
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-test
+          path: ${{ runner.temp }}/update/*.png
+          if-no-files-found: ignore
