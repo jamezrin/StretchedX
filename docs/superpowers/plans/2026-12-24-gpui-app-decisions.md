@@ -109,3 +109,4 @@ None of these stops anyone from using the app.
 - Final: a crash leaves nothing in the log.
 - Final: licence notices name the main components only; the full texts are needed before a public release.
 - Final: a normal second start while the first copy runs as administrator probably gives a misleading message.
+- 2026-12-25: the user chose the GNU General Public License v3.0. Recorded as `GPL-3.0-only`, because they named that version and not "or later". Every package in `Cargo.lock` allows it.

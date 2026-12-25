@@ -112,6 +112,12 @@ Each backend reports what it can do, and the window only offers that.
 - Games from other launchers than Steam are not listed until they are running.
 - There is no installer, no signed build and no updater yet.
 
+## Licence
+
+Copyright (C) 2026 Jaime Martínez Rincón
+
+Stretched X is free software: you can redistribute it and change it under the terms of the [GNU General Public License, version 3](LICENSE). It comes without any warranty. The parts made by others keep their own licences, listed in [third-party licences](THIRD-PARTY-LICENCES.md).
+
 ## Project records
 
 - [Public release: gaps and plan](docs/superpowers/specs/2026-12-24-public-release-design.md)

@@ -1,6 +1,8 @@
 # Third-party licences
 
-Stretched X contains these works by others:
+Stretched X itself is Copyright (C) 2026 Jaime Martínez Rincón. It is free software under the GNU General Public License, version 3, and comes without any warranty. The full text is at https://www.gnu.org/licenses/gpl-3.0.html.
+
+It contains these works by others:
 
 GPUI and its platform packages, Copyright 2022 - 2025 Zed Industries, Inc., under the Apache License, Version 2.0.
 
