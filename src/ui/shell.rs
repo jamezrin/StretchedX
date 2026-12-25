@@ -19,7 +19,7 @@ use super::{
     theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
-use crate::words::{RestoreAction, restore_action};
+use crate::words::{RestoreAction, pause_label, restore_action};
 
 actions!(stretchedx, [Quit, OpenSettings]);
 
@@ -217,6 +217,18 @@ impl Shell {
         let game = games.find(|game| game.id == id);
         let usable = game.is_some() && !model.locked(id);
         let name = game.map_or("Game", |game| &game.game.name).to_owned();
+        let paused = game.is_some_and(|game| game.paused());
+        let pause = model.watches().then(|| {
+            menu_item("menu-pause-game", pause_label(paused)).press(
+                usable,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.close_menu(window, cx);
+                    shell
+                        .model
+                        .update(cx, |model, cx| model.set_paused(id, !paused, cx));
+                }),
+            )
+        });
         let remove = menu_item("menu-remove-game", "Remove game")
             .text_color(rgb(BAD))
             .press(
@@ -229,7 +241,11 @@ impl Shell {
         anchored()
             .position(at)
             .snap_to_window_with_margin(px(8.))
-            .child(menu_list("game-menu", name, &self.list, px(160.)).child(remove))
+            .child(
+                menu_list("game-menu", name, &self.list, px(160.))
+                    .children(pause)
+                    .child(remove),
+            )
     }
 
     fn app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

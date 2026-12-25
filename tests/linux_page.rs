@@ -212,12 +212,22 @@ async fn there_is_no_status_no_automation_and_no_apply(cx: &mut TestAppContext) 
     assert_eq!(view.the("Heading"), "Rust");
     assert!(!view.has("status-text"));
     assert_eq!(view.all("Switch"), [""; 0]);
-    for id in ["apply", "test", "add-program", "stretch-help", "notice"] {
+    for id in [
+        "pause-game",
+        "apply",
+        "test",
+        "add-program",
+        "stretch-help",
+        "notice",
+    ] {
         assert!(!view.has(id), "{id}");
     }
     assert!(!view.says("graphics driver"));
     view.press("app-menu");
     assert_eq!(view.all("MenuItem"), ["Settings", "Quit"]);
+    view.keys("escape");
+    view.right_click("game-0");
+    assert_eq!(view.all("MenuItem"), ["Remove game"]);
 }
 
 #[gpui::test]

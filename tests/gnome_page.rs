@@ -286,3 +286,19 @@ async fn a_missing_gamescope_points_to_the_other_way(cx: &mut TestAppContext) {
     view.press("settings");
     assert!(view.has("switch-desktop"));
 }
+
+#[gpui::test]
+async fn a_game_can_be_paused_where_the_monitor_is_switched(cx: &mut TestAppContext) {
+    let screen = open_with(linux(), gnome(), vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+
+    view.right_click("game-0");
+    view.press("menu-pause-game");
+
+    assert_eq!(view.the("Status"), "No games to watch");
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(screen.on_disk()[0].paused());
+    let mut view = screen.window(cx);
+    view.press("pause-game");
+    assert_eq!(view.the("Status"), "Watching for 1 game");
+}

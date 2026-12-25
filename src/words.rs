@@ -151,7 +151,12 @@ pub fn status_line(
 }
 
 fn switches_on_start(profile: &GameProfile) -> bool {
-    profile.enabled && profile.automation_rules.apply_on_process_start
+    profile.enabled && !profile.paused()
+}
+
+/// What pausing a game, or undoing that, is called.
+pub fn pause_label(paused: bool) -> &'static str {
+    if paused { "Resume game" } else { "Pause game" }
 }
 
 /// The second line of a game in the list.
@@ -162,7 +167,9 @@ pub fn game_detail(
 ) -> StatusLine {
     if running.contains(&profile.id) {
         StatusLine::new(Tone::Live, "Running")
-    } else if status.capabilities.physical_switching && !switches_on_start(profile) {
+    } else if status.capabilities.physical_switching && profile.paused() {
+        StatusLine::new(Tone::Quiet, "Paused")
+    } else if status.capabilities.physical_switching && !profile.enabled {
         StatusLine::new(Tone::Quiet, "Off")
     } else {
         StatusLine::new(Tone::Quiet, size(profile.display_settings.game_resolution))

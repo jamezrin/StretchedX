@@ -65,7 +65,8 @@ impl Shell {
             let detail = model
                 .status()
                 .map(|status| game_detail(game, status, model.running()));
-            (game.id, game.game.name.clone(), detail)
+            let paused = model.watches() && game.paused();
+            (game.id, game.game.name.clone(), detail, paused)
         });
         let details: Vec<_> = details.collect();
         let can_add = model.ready()
@@ -73,7 +74,7 @@ impl Shell {
                 .status()
                 .is_some_and(|status| missing(status).is_none());
         let rows = details.into_iter().enumerate();
-        let rows = rows.map(|(index, (id, name, detail))| {
+        let rows = rows.map(|(index, (id, name, detail, paused))| {
             let (about, colour) = detail.map_or_else(
                 || (String::new(), rgb(SOFT)),
                 |detail| (detail.text, theme::tone(detail.tone)),
@@ -85,6 +86,7 @@ impl Shell {
                 .gap(px(9.))
                 .px(px(8.))
                 .py(px(7.))
+                .when(paused, |row| row.text_color(rgb(SOFT)))
                 .map(|row| {
                     if open == Some(id) {
                         row.bg(rgb(RAISE))

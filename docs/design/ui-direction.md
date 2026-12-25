@@ -11,7 +11,7 @@ The app answers one question: *what will this game look like on my screen?* The 
 1. **Extremely light.** At most 15 MB of private memory hidden and 30 MB open on the Windows test PC. Nothing is drawn or asked for while nobody looks.
 2. **Its own title bar**, which moves, snaps, maximises on double click, and shows the Windows 11 layout picker.
 3. **A control never moves because text beside it changed.** Text that comes and goes keeps its place, and long names are cut off.
-4. **No Pause, no Resume, no Save.** While the app runs, it works. Every change saves itself.
+4. **No Save, and no Pause for the whole app.** While the app runs, it works. Only a single game can be paused. Every change saves itself.
 5. **What a computer cannot do is not shown**, rather than shown and disabled.
 6. **Plain words.** Sentence case. No error codes, backend names or device paths; those go to the log and to **Copy diagnostics**. Every problem gets one sentence and, where there is one, the action that helps.
 7. **Everything works with the keyboard and a screen reader.** Each control has a name, a role and an action, and shows when it has the focus.
@@ -47,7 +47,7 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 ## Structure
 
 - **Title bar:** the app's menu on the left. Then what is happening now, such as `Watching for 2 games` or `Rust is running`. **Restore desktop** has a fixed place beside the window buttons and is only there when it does something.
-- **List of games:** the games, **Add game** and **Settings**. A right click on a game [offers to remove it](game-menu.png), as its page does.
+- **List of games:** the games, **Add game** and **Settings**. A right click on a game [offers to pause or remove it](game-menu.png), as its page does. A paused game says `Paused` and has a quieter name. Pausing is the same setting as the switch for automatic switching on the page.
 - **A game's page:** the picture and its sentence, shape, scaling, monitor and refresh rate, automatic switching, programs. At the bottom, whether everything is saved, and the actions.
 - **Dialogs** open below the title bar, so **Restore desktop** stays within reach: adding a game, a running test, removing a game, how to turn on scaling, licences. Escape closes them. During a test it ends the test.
 - **Settings:** starting with Windows, starting minimised, running without a window, diagnostics, logs, version and licences. [This is how it looks on Windows](settings-page.png), drawn on Linux with a pretend monitor.
@@ -58,7 +58,7 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 
 ## On Linux
 
-There is no status, no automatic switching, no program and no test. Instead the page shows the text to paste into Steam. It changes together with every choice. If no monitor was detected, the page asks for its size. If Gamescope is missing or too old, the page says what to do about it.
+There is no status, no automatic switching, nothing to pause, no program and no test. Instead the page shows the text to paste into Steam. It changes together with every choice. If no monitor was detected, the page asks for its size. If Gamescope is missing or too old, the page says what to do about it.
 
 On GNOME, someone can choose in **Settings** to have the monitor switched instead. Then the page is the one Windows has, without a restart, and with three differences, because the monitor itself gets the game's size. The refresh rates are those it has at that size, and there is no second size to choose. And instead of a driver setting, the page points to the monitor's own menu for black bars. And a game can keep the scale of the desktop, and turn the other monitors off if there are any.
 

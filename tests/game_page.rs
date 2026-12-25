@@ -310,6 +310,29 @@ async fn the_switches_are_saved(cx: &mut TestAppContext) {
     assert!(!rules.apply_on_process_start && !rules.restore_on_final_process_exit);
 }
 
+#[gpui::test]
+async fn a_game_is_paused_and_resumed_on_its_page(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let before = screen.on_disk();
+    let mut view = screen.window(cx);
+    let remove = view.place("remove-game");
+
+    view.press("pause-game");
+
+    assert_eq!(view.the("Status"), "No games to watch");
+    assert_eq!(view.focus(), "Resume game");
+    assert_eq!(view.place("remove-game"), remove);
+    // Only that changes, so everything else is as it was afterwards.
+    let mut paused = before[0].clone();
+    paused.automation_rules.apply_on_process_start = false;
+    assert_eq!(saved(&screen, cx).await, paused);
+
+    let mut view = screen.window(cx);
+    view.press("pause-game");
+    assert_eq!(view.the("Status"), "Watching for 1 game");
+    assert_eq!(saved(&screen, cx).await, before[0]);
+}
+
 fn program(name: &str) -> Program {
     Program {
         name: name.into(),
@@ -503,6 +526,7 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
     let mut view = screen.see(cx, |view| view.says(why)).await;
 
     for control in [
+        "Pause game",
         "Remove game",
         "4:3",
         "Fit",
@@ -670,7 +694,7 @@ async fn the_list_tells_what_each_game_does(cx: &mut TestAppContext) {
         list(&mut view),
         [
             row("Rust", "1920 × 1440", true),
-            row("Apex Legends", "Off", false)
+            row("Apex Legends", "Paused", false)
         ]
     );
 
@@ -683,7 +707,7 @@ async fn the_list_tells_what_each_game_does(cx: &mut TestAppContext) {
         list(&mut view),
         [
             row("Rust", "Running", false),
-            row("Apex Legends", "Off", true)
+            row("Apex Legends", "Paused", true)
         ]
     );
 

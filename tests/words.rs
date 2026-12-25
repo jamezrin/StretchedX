@@ -264,13 +264,20 @@ fn the_list_says_what_a_game_will_do() {
     let rust = game("Rust");
     let mut off = rust.clone();
     off.automation_rules.apply_on_process_start = false;
+    let mut without_program = rust.clone();
+    without_program.enabled = false;
 
     assert_eq!(
         game_detail(&rust, &windows(), &NOBODY),
         quiet("1440 × 1080")
     );
-    assert_eq!(game_detail(&off, &windows(), &NOBODY), quiet("Off"));
-    // Where games are never watched for, there is nothing to turn off.
+    assert_eq!(game_detail(&off, &windows(), &NOBODY), quiet("Paused"));
+    // Nobody paused this one, but it cannot switch either.
+    assert_eq!(
+        game_detail(&without_program, &windows(), &NOBODY),
+        quiet("Off")
+    );
+    // Where games are never watched for, there is nothing to pause.
     let without_gamescope = AppStatus {
         capabilities: BackendCapabilities::none(),
         ..windows()
