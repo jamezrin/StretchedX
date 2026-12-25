@@ -1,4 +1,4 @@
-# GameResX Product Handoff
+# Stretched X Product Handoff
 
 This document persists the initial project handoff supplied on 2026-08-26. It is the long-term product brief; narrower version specifications may refine implementation details without changing its gaming-first direction.
 
@@ -19,7 +19,7 @@ Exit:    restore the complete pre-game desktop state
 
 ## User mental model
 
-GameResX separates three concepts:
+Stretched X separates three concepts:
 
 - **Game resolution:** what the game renders, such as `1920x1440`.
 - **Output resolution:** what is presented to the physical display, such as `2560x1440`.

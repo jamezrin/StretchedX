@@ -1,0 +1,485 @@
+//! What the interface remembers and does, without a window.
+
+mod support;
+
+use std::{
+    sync::{Mutex, atomic::Ordering},
+    time::{Duration, Instant},
+};
+
+use gpui::TestAppContext;
+use stretchedx_lib::{
+    app::AppEvent,
+    domain::{ExecutableMatcher, GameProfile},
+    error::AppError,
+    rules::{new_game::NewGame, shapes::Shape},
+    ui::model::{Model, System},
+};
+use support::{FakeBackend, app, app_in, display, profile, size};
+use uuid::Uuid;
+
+fn game(name: &str) -> GameProfile {
+    let mut profile = profile(Uuid::new_v4(), &format!("{name}.exe"));
+    profile.game.name = name.into();
+    profile
+}
+
+fn name(model: &Model) -> &str {
+    &model.selected().unwrap().game.name
+}
+
+fn set_rate(rate: u32) -> impl FnOnce(&mut GameProfile) {
+    move |profile| profile.display_settings.refresh_rate_millihertz = Some(rate)
+}
+
+fn with_autostart(set_autostart: fn(bool) -> Result<(), AppError>) -> System {
+    System {
+        set_autostart,
+        ..System::default()
+    }
+}
+
+#[gpui::test]
+async fn an_edit_shows_at_once_and_is_saved(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    app.model.update(cx, |model, cx| {
+        model.edit(|profile| profile.game.name = "Rust (4:3)".into(), cx);
+        assert_eq!(name(model), "Rust (4:3)");
+        assert!(model.saving());
+    });
+    app.until(cx, |model| !model.saving()).await;
+
+    assert_eq!(app.on_disk()[0].game.name, "Rust (4:3)");
+}
+
+#[gpui::test]
+async fn quick_edits_end_with_the_last_one_on_disk(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    for rate in 1..=20 {
+        app.model
+            .update(cx, |model, cx| model.edit(set_rate(rate), cx));
+        // Some edits arrive while an earlier one is being written.
+        cx.executor().tick();
+    }
+    app.until(cx, |model| !model.saving()).await;
+
+    let saved = &app.on_disk()[0].display_settings;
+    assert_eq!(saved.refresh_rate_millihertz, Some(20));
+}
+
+#[gpui::test]
+async fn quitting_right_after_an_edit_keeps_it(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    let quit = app.model.update(cx, |model, cx| {
+        model.edit(set_rate(75_000), cx);
+        model.quit(cx)
+    });
+    quit.await.unwrap();
+
+    let saved = &app.on_disk()[0].display_settings;
+    assert_eq!(saved.refresh_rate_millihertz, Some(75_000));
+    assert!(app.service.shutdown_complete());
+}
+
+#[gpui::test]
+async fn an_edit_that_loses_to_a_starting_game_is_undone_and_explained(cx: &mut TestAppContext) {
+    let rust = game("Rust");
+    let id = rust.id;
+    let app = app(FakeBackend::default(), vec![rust.clone()], cx);
+    app.ready(cx).await;
+
+    // The game starts, and the interface has not heard of it yet when the edit is made.
+    app.runtime.block_on(app.service.apply_profile(id)).unwrap();
+    app.model.update(cx, |model, cx| {
+        assert!(!model.locked(id));
+        model.edit(set_rate(75_000), cx);
+    });
+    app.until(cx, |model| !model.saving() && model.locked(id))
+        .await;
+
+    app.model.read_with(cx, |model, _| {
+        assert_eq!(model.selected(), Some(&rust));
+        assert_eq!(
+            model.problem(),
+            Some("Close the game or restore your desktop to change these settings.")
+        );
+    });
+    assert_eq!(app.on_disk(), [rust]);
+}
+
+#[gpui::test]
+async fn a_locked_game_cannot_be_edited(cx: &mut TestAppContext) {
+    let rust = game("Rust");
+    let id = rust.id;
+    let app = app(FakeBackend::default(), vec![rust.clone()], cx);
+    app.ready(cx).await;
+    app.model.update(cx, Model::apply);
+    app.until(cx, |model| model.locked(id)).await;
+
+    app.model.update(cx, |model, cx| {
+        model.edit(set_rate(75_000), cx);
+        assert_eq!(model.selected(), Some(&rust));
+        assert!(!model.saving());
+    });
+}
+
+#[gpui::test]
+async fn applying_uses_the_edit_made_just_before(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    app.model.update(cx, |model, cx| {
+        model.edit(set_rate(75_000), cx);
+        model.apply(cx);
+        // A double click is not a second request.
+        model.apply(cx);
+    });
+    app.until(cx, |model| {
+        !model.status().unwrap().active_profile_ids.is_empty()
+    })
+    .await;
+
+    let applied = backend.applied.lock().unwrap();
+    let rates: Vec<_> = applied.iter().map(|s| s.refresh_rate_millihertz).collect();
+    assert_eq!(rates, [Some(75_000)]);
+    assert_eq!(
+        app.model
+            .read_with(cx, |model, _| model.problem().map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_game_whose_edit_was_refused_is_not_applied(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    app.model.update(cx, |model, cx| {
+        model.edit(|profile| profile.game.name.clear(), cx);
+        model.apply(cx);
+    });
+    app.until(cx, |model| !model.busy()).await;
+
+    assert!(backend.applied.lock().unwrap().is_empty());
+    app.model.read_with(cx, |model, _| {
+        assert_eq!(name(model), "Rust");
+        assert!(model.problem().is_some());
+    });
+}
+
+#[gpui::test]
+async fn removing_the_last_program_turns_switching_off(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+    let program = ExecutableMatcher {
+        executable_name: "RustClient.exe".into(),
+    };
+
+    app.model.update(cx, |model, cx| {
+        model.edit(|profile| profile.game.executable_matchers.clear(), cx);
+    });
+    app.until(cx, |model| !model.saving()).await;
+    assert!(!app.on_disk()[0].enabled);
+
+    app.model.update(cx, |model, cx| {
+        model.edit(|profile| profile.game.executable_matchers.push(program), cx);
+    });
+    app.until(cx, |model| !model.saving()).await;
+    assert!(app.on_disk()[0].enabled);
+}
+
+#[gpui::test]
+async fn a_game_that_automation_switched_counts_as_running_and_one_applied_by_hand_does_not(
+    cx: &mut TestAppContext,
+) {
+    let rust = game("Rust");
+    let id = rust.id;
+    let app = app(FakeBackend::default(), vec![rust], cx);
+    app.ready(cx).await;
+    app.watch();
+
+    app.model.update(cx, Model::apply);
+    app.until(cx, |model| model.locked(id)).await;
+    app.model
+        .read_with(cx, |model, _| assert!(model.running().is_empty()));
+    app.model.update(cx, Model::restore);
+    app.until(cx, |model| !model.locked(id)).await;
+
+    app.programs.start("Rust.exe");
+    app.until(cx, |model| model.locked(id)).await;
+    app.model
+        .read_with(cx, |model, _| assert!(model.running().contains(&id)));
+
+    app.programs.stop("Rust.exe");
+    app.until(cx, |model| !model.locked(id)).await;
+    app.model
+        .read_with(cx, |model, _| assert!(model.running().is_empty()));
+}
+
+#[gpui::test]
+async fn removing_a_game_selects_the_next_one(cx: &mut TestAppContext) {
+    let games = [game("Apex"), game("Doom"), game("Rust")];
+    let app = app(FakeBackend::default(), games.to_vec(), cx);
+    app.ready(cx).await;
+    assert_eq!(app.model.read_with(cx, |m, _| name(m).to_owned()), "Apex");
+
+    app.model
+        .update(cx, |model, cx| model.select(games[1].id, cx));
+    for (gone, next) in [(&games[1], "Rust"), (&games[2], "Apex")] {
+        app.model
+            .update(cx, |model, cx| model.remove(gone.id, cx))
+            .await
+            .unwrap();
+        assert_eq!(app.model.read_with(cx, |m, _| name(m).to_owned()), next);
+    }
+    app.model
+        .update(cx, |model, cx| model.remove(games[0].id, cx))
+        .await
+        .unwrap();
+
+    assert!(app.model.read_with(cx, |m, _| m.selected().is_none()));
+    assert!(app.on_disk().is_empty());
+}
+
+#[gpui::test]
+async fn an_added_game_is_saved_and_selected(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+    let doom = NewGame {
+        name: "Doom".into(),
+        steam_app_id: None,
+        programs: vec!["doom.exe".into()],
+        shape: Shape::Native,
+        switch_on_start: true,
+        restore_on_exit: true,
+    };
+
+    app.model
+        .update(cx, |model, cx| model.add(doom, cx))
+        .await
+        .unwrap();
+
+    assert_eq!(app.model.read_with(cx, |m, _| name(m).to_owned()), "Doom");
+    let on_disk: Vec<_> = app.on_disk().into_iter().map(|p| p.game.name).collect();
+    assert_eq!(on_disk, ["Rust", "Doom"]);
+}
+
+#[gpui::test]
+async fn a_failed_quit_keeps_the_app_open_and_says_why(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let rust = game("Rust");
+    let id = rust.id;
+    let app = app(backend.clone(), vec![rust], cx);
+    app.ready(cx).await;
+    app.model.update(cx, Model::apply);
+    app.until(cx, |model| model.locked(id)).await;
+
+    backend.fail_restore();
+    let quit = app.model.update(cx, |model, cx| model.quit(cx)).await;
+
+    assert!(quit.is_err());
+    app.model.read_with(cx, |model, _| {
+        assert_eq!(
+            model.problem(),
+            Some("Stretched X couldn’t put your desktop back, so it’s still open. Restore your desktop, then quit again.")
+        );
+    });
+
+    backend.allow_restore();
+    app.model
+        .update(cx, |model, cx| model.quit(cx))
+        .await
+        .unwrap();
+}
+
+#[gpui::test]
+async fn a_refused_quit_stays_explained_until_the_desktop_is_back(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| model.apply(cx));
+    app.until(cx, |model| !model.busy()).await;
+    backend.fail_restore();
+    let still_open = |model: &Model| {
+        model
+            .problem()
+            .is_some_and(|text| text.contains("it’s still open"))
+    };
+    let quit = app.model.update(cx, |model, cx| model.quit(cx));
+    assert!(quit.await.is_err());
+
+    // The reason can arrive after the answer.
+    app.model.update(cx, |model, cx| {
+        let reason = AppError::recovery("restore_failed", "status 5");
+        model.handle(AppEvent::Critical(reason), cx);
+        assert!(still_open(model));
+    });
+
+    backend.allow_restore();
+    app.model.update(cx, |model, cx| model.restore(cx));
+    app.until(cx, |model| !still_open(model)).await;
+}
+
+#[gpui::test]
+async fn an_older_monitor_list_never_replaces_a_newer_one(cx: &mut TestAppContext) {
+    let sizes = [(1920, 1080)];
+    let backend = FakeBackend::with_displays(vec![display("display-1", "Older", &sizes)]);
+    let app = app(backend.clone(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    app.until(cx, |model| !model.looking_for_displays()).await;
+
+    let looks = backend.looks.load(Ordering::Acquire);
+    app.model.update(cx, Model::refresh_displays);
+    // That look gets its answer, but the interface has not handled it when the monitor changes.
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while backend.looks.load(Ordering::Acquire) == looks {
+        assert!(Instant::now() < give_up, "nobody looked");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    backend.connect(vec![display("display-1", "Newer", &sizes)]);
+    app.model.update(cx, Model::refresh_displays);
+    app.until(cx, |model| !model.looking_for_displays()).await;
+
+    let shown = app
+        .model
+        .read_with(cx, |model, _| model.displays()[0].name.clone());
+    assert_eq!(shown, "Newer");
+}
+
+#[gpui::test]
+async fn a_changed_screen_is_looked_at_again(cx: &mut TestAppContext) {
+    let sizes = [(1920, 1080), (1440, 1080)];
+    let normal = display("display-1", "LG", &sizes);
+    let mut stretched = normal.clone();
+    stretched.current_mode.resolution = size(1440, 1080);
+    let backend = FakeBackend::with_displays(vec![normal]);
+    let app = app(backend.clone(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    backend.connect(vec![stretched]);
+    app.model.update(cx, Model::apply);
+
+    app.until(cx, |model| {
+        model.displays()[0].current_mode.resolution == size(1440, 1080)
+    })
+    .await;
+}
+
+static AUTOSTART: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+#[gpui::test]
+async fn a_setting_that_cannot_be_saved_goes_back(cx: &mut TestAppContext) {
+    let record = |enabled| {
+        AUTOSTART.lock().unwrap().push(enabled);
+        Ok(())
+    };
+    let folder = tempfile::TempDir::new().unwrap();
+    let app = app_in(
+        folder,
+        FakeBackend::default(),
+        Vec::new(),
+        with_autostart(record),
+        cx,
+    );
+    app.ready(cx).await;
+    // Nothing can be written over a folder.
+    let file = app.folder.path().join("settings.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+
+    app.model.update(cx, |model, cx| {
+        model.change_settings(|settings| settings.start_with_os = true, cx);
+        assert!(model.settings().start_with_os);
+    });
+    app.until(cx, |model| !model.saving()).await;
+
+    assert_eq!(*AUTOSTART.lock().unwrap(), [true, false]);
+    app.model.read_with(cx, |model, _| {
+        assert!(!model.settings().start_with_os);
+        assert!(model.problem().unwrap().contains("couldn’t save"));
+    });
+}
+
+#[gpui::test]
+async fn autostart_that_windows_refuses_is_not_saved(cx: &mut TestAppContext) {
+    let refuse = |_| Err(AppError::backend("autostart_update_failed", "No.", Some(5)));
+    let folder = tempfile::TempDir::new().unwrap();
+    let app = app_in(
+        folder,
+        FakeBackend::default(),
+        Vec::new(),
+        with_autostart(refuse),
+        cx,
+    );
+    app.ready(cx).await;
+
+    app.model.update(cx, |model, cx| {
+        model.change_settings(|settings| settings.start_with_os = true, cx);
+    });
+    app.until(cx, |model| !model.saving()).await;
+
+    assert!(
+        !app.runtime
+            .block_on(app.service.get_settings())
+            .start_with_os
+    );
+    assert!(!app.model.read_with(cx, |m, _| m.settings().start_with_os));
+}
+
+#[gpui::test]
+async fn a_test_counts_down_until_it_is_kept_or_ended(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+
+    app.model.update(cx, Model::test);
+    app.until(cx, |model| model.countdown() == Some(15)).await;
+    app.model.update(cx, Model::keep_test);
+    app.until(cx, |model| model.countdown().is_none()).await;
+    app.model.read_with(cx, |model, _| {
+        assert_eq!(model.status().unwrap().active_profile_ids.len(), 1);
+    });
+
+    app.model.update(cx, Model::restore);
+    app.until(cx, |model| {
+        model.status().unwrap().active_profile_ids.is_empty()
+    })
+    .await;
+    app.model.update(cx, Model::test);
+    app.until(cx, |model| model.countdown().is_some()).await;
+    app.model.update(cx, Model::end_test);
+    app.until(cx, |model| {
+        model.countdown().is_none() && model.status().unwrap().active_profile_ids.is_empty()
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_failed_restore_is_told_once(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let rust = game("Rust");
+    let id = rust.id;
+    let app = app(backend.clone(), vec![rust], cx);
+    app.ready(cx).await;
+    app.model.update(cx, Model::apply);
+    app.until(cx, |model| model.locked(id)).await;
+
+    backend.fail_restore.store(true, Ordering::Release);
+    app.model.update(cx, Model::restore);
+    app.until(cx, |model| model.status().unwrap().restore_failed)
+        .await;
+
+    // The game's page and the title bar already say it, until it is repaired.
+    app.model.read_with(cx, |model, _| {
+        assert_eq!(model.problem(), None);
+        assert_eq!(model.problems()[0].code(), "fake_restore_failed");
+    });
+}

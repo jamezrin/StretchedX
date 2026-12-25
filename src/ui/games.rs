@@ -1,0 +1,182 @@
+//! The list of games.
+
+use gpui::{
+    Context, Div, IntoElement as _, Rgba, Role, SharedString, Window, div, prelude::*, px, rgb,
+};
+
+use super::{
+    controls::{Press, button, link, row, scroll_area, tile},
+    shell::{Page, Shell},
+    theme::{self, EDGE, INK, RAIL, RAISE, SOFT, STRONG},
+    title_bar::{RAIL_WIDTH, corner},
+};
+use crate::words::{game_detail, missing};
+
+const HOVER: u32 = 0x2a2d2e;
+/// Dark enough for a white letter.
+const TILES: [u32; 10] = [
+    0xb5452c, 0x8f5f10, 0x8a2f35, 0x2f5d73, 0x6b5f49, 0x3b6b4a, 0x5b2d2d, 0x5a6b6a, 0x7a2323,
+    0x5561c9,
+];
+
+/// The first letter of a game's name on a tile, which stands for a picture. The colour comes from
+/// the name too, so a game looks the same wherever it is listed.
+pub fn picture_of(name: &str) -> Div {
+    tile(name, tile_colour(name))
+}
+
+fn tile_colour(name: &str) -> Rgba {
+    let sum: usize = name.bytes().map(usize::from).sum();
+    rgb(TILES[sum % TILES.len()])
+}
+
+/// A name with something about it below.
+pub fn two_lines(
+    name: impl Into<SharedString>,
+    about: impl Into<SharedString>,
+    colour: Rgba,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().font_weight(STRONG).child(name.into()))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(colour)
+                .child(about.into()),
+        )
+}
+
+impl Shell {
+    pub(super) fn game_list(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let model = self.model.read(cx);
+        let open = model
+            .selected()
+            .filter(|_| self.page() == Page::Game)
+            .map(|game| game.id);
+        let details = model.profiles().iter().map(|game| {
+            let detail = model
+                .status()
+                .map(|status| game_detail(game, status, model.running()));
+            (game.id, game.game.name.clone(), detail)
+        });
+        let details: Vec<_> = details.collect();
+        let can_add = model.ready()
+            && model
+                .status()
+                .is_some_and(|status| missing(status).is_none());
+        let rows = details.into_iter().enumerate();
+        let rows = rows.map(|(index, (id, name, detail))| {
+            let (about, colour) = detail.map_or_else(
+                || (String::new(), rgb(SOFT)),
+                |detail| (detail.text, theme::tone(detail.tone)),
+            );
+            row(("game", index), name.clone())
+                .role(Role::Tab)
+                .aria_selected(open == Some(id))
+                .aria_description(about.clone())
+                .gap(px(9.))
+                .px(px(8.))
+                .py(px(7.))
+                .map(|row| {
+                    if open == Some(id) {
+                        row.bg(rgb(RAISE))
+                    } else {
+                        row.hover(|style| style.bg(rgb(HOVER)))
+                    }
+                })
+                .child(picture_of(&name))
+                .child(two_lines(name, about, colour))
+                .press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.model.update(cx, |model, cx| model.select(id, cx));
+                        shell.open(Page::Game, window, cx);
+                    }),
+                )
+                .into_any_element()
+        });
+        let rows = rows.collect();
+        let games = scroll_area("games", &self.games_scroll, rows, window, cx, |games| {
+            games.role(Role::TabList).aria_label("Your games")
+        });
+        div()
+            .w(RAIL_WIDTH)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(px(8.))
+            .pt(px(6.))
+            .pb(px(12.))
+            .bg(rgb(RAIL))
+            .rounded_bl(corner(window))
+            .child(games)
+            .child(
+                button("add-game", "Add game")
+                    .flex_none()
+                    .justify_center()
+                    .mt(px(6.))
+                    .p(px(8.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(rgb(EDGE))
+                    .text_color(rgb(SOFT))
+                    .hover(|style| style.text_color(rgb(INK)))
+                    .child("Add game")
+                    .press(
+                        can_add,
+                        cx.listener(|shell, _, window, cx| shell.open_add_game(window, cx)),
+                    ),
+            )
+            .child(div().flex_1().min_h(px(12.)))
+            .child(
+                div()
+                    .flex()
+                    .px(px(8.))
+                    .child(link("settings", "Settings", INK).press(
+                        true,
+                        cx.listener(|shell, _, window, cx| {
+                            shell.open(Page::Settings, window, cx);
+                        }),
+                    )),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::rgb;
+
+    use super::{TILES, tile_colour};
+
+    #[test]
+    fn a_games_colour_comes_from_its_name() {
+        // 82 + 117 + 115 + 116 = 430
+        assert_eq!(tile_colour("Rust"), rgb(0xb5452c));
+        assert_eq!(tile_colour("Rusu"), rgb(0x8f5f10));
+    }
+
+    #[test]
+    fn a_white_letter_is_readable_on_every_tile() {
+        for tile in TILES {
+            let channel = |shift: u32| {
+                let value = f64::from(tile >> shift & 0xff) / 255.;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let light = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+            assert!(1.05 / (light + 0.05) >= 4.5, "{tile:06x}");
+        }
+    }
+}
