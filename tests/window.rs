@@ -257,7 +257,13 @@ async fn closing_quits_when_the_setting_says_so(cx: &mut TestAppContext) {
     });
     screen.until(cx, |model| !model.saving()).await;
 
-    screen.window(cx).press("close");
+    let mut window = screen.window(cx);
+    if cfg!(windows) {
+        // Windows presses the button itself, and says so.
+        window.cx.simulate_close();
+    } else {
+        window.press("close");
+    }
 
     screen
         .wait(cx, |_| screen.service.shutdown_complete())
