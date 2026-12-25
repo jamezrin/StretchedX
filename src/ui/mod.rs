@@ -10,6 +10,7 @@ pub mod model;
 mod programs;
 mod settings;
 pub mod shell;
+mod size_field;
 pub mod text_field;
 mod theme;
 mod title_bar;

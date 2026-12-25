@@ -231,10 +231,12 @@ impl Switch {
         );
 
         if !enumerated_modes.iter().any(|mode| mode.size == game_size) {
-            return Err(unsupported_mode(
-                "game resolution",
-                game_size,
-                settings.refresh_rate_millihertz,
+            return Err(AppError::validation(
+                "unlisted_game_size",
+                format!(
+                    "The game resolution {}x{} was not returned by Windows mode enumeration.",
+                    game_size.width, game_size.height
+                ),
             ));
         }
 

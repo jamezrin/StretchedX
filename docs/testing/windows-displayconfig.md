@@ -140,12 +140,11 @@ position is exactly the baseline value.
 
 ### 3. Unsupported mode validation
 
-1. Quit Stretched X and write a size that the monitor does not have into the game's profile in
-   `profiles.json`. Start Stretched X again.
+1. On the game's page choose **Custom** and type a game size that the monitor does not list.
 2. Confirm the game's page names the size that does not work, then select **Apply now**.
 3. Watch both displays, and look for the error in **Copy diagnostics**.
 
-Pass: Stretched X returns `unsupported_display_mode`, never calls the applying configuration, produces
+Pass: Stretched X returns `unlisted_game_size`, never calls the applying configuration, produces
 no visible mode switch, and leaves every baseline value unchanged.
 
 ### 4. Game crash restoration

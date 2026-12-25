@@ -185,6 +185,38 @@ async fn sizes_of_ones_own_ask_for_an_undetected_monitor_once(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn any_size_can_be_typed(cx: &mut TestAppContext) {
+    let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Custom");
+
+    view.press("Type a game size");
+    view.cx.simulate_input("1111x999");
+    view.keys("enter");
+
+    assert!(view.says("gamescope -w 1111 -h 999 -W 1920 -H 1080 -r 144"));
+    // Gamescope draws it at any size, so there is nothing to warn about.
+    assert!(!view.says("doesn’t list"));
+    let settings = saved(&screen, cx).await.display_settings;
+    assert_eq!(settings.game_resolution, size(1111, 999));
+}
+
+#[gpui::test]
+async fn the_size_of_an_undetected_monitor_can_be_typed(cx: &mut TestAppContext) {
+    let screen = open(on_an_unknown_monitor(), vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+
+    view.press("Type a screen size");
+    view.cx.simulate_input("2880x1800");
+    view.keys("enter");
+
+    // The shape stays, so the game's own size follows.
+    assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+    assert_eq!(view.value("Screen size"), "2880 × 1800");
+    assert!(view.says("gamescope -w 2400 -h 1800 -W 2880 -H 1800 -r 144"));
+}
+
+#[gpui::test]
 async fn a_game_follows_another_monitor_and_remembers_it(cx: &mut TestAppContext) {
     let monitors = vec![
         display("display-1", "LG UltraGear", &[(1920, 1080)]),

@@ -10,7 +10,10 @@ use stretchedx_lib::{
     },
     programs::{same_program, typed_program_name},
     rules::{
-        choices::{RateChoice, default_display, rate_choices, screen_for, screen_of, size_choices},
+        choices::{
+            RateChoice, SizeProblem, default_display, rate_choices, screen_for, screen_of,
+            size_choices, typed_size,
+        },
         new_game::{NewGame, added_profile, new_game_problem, new_game_profile, new_game_shapes},
         shapes::{
             AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
@@ -522,6 +525,49 @@ fn a_launch_wrapper_keeps_any_custom_game_size() {
 
     let moved = move_to_screen(Shape::Custom, &settings, &screen, &windows());
     assert_eq!(moved.game_resolution, size("1111x999"));
+}
+
+#[test]
+fn a_size_is_read_as_people_write_it() {
+    for text in [
+        "1600x1080",
+        "1600X1080",
+        " 1600 × 1080 ",
+        "1600*1080",
+        "1600 1080",
+    ] {
+        assert_eq!(typed_size(text), Ok(size("1600x1080")), "{text}");
+    }
+    for text in [
+        "",
+        "1600",
+        "1600x",
+        "x1080",
+        "wide",
+        "1600x1080x60",
+        "-1600x1080",
+        "1,600x1080",
+        "1600.5x1080",
+    ] {
+        assert_eq!(typed_size(text), Err(SizeProblem::Unclear), "{text}");
+    }
+}
+
+#[test]
+fn a_typed_size_has_to_be_one_a_screen_could_have() {
+    for text in ["320x200", "15360x8640", "1080x1920"] {
+        assert_eq!(typed_size(text), Ok(size(text)));
+    }
+    for text in [
+        "0x0",
+        "319x200",
+        "320x199",
+        "15361x8640",
+        "19200x10800",
+        "99999999999x1080",
+    ] {
+        assert_eq!(typed_size(text), Err(SizeProblem::OutOfRange), "{text}");
+    }
 }
 
 // What the lists offer

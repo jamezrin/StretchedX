@@ -106,6 +106,49 @@ pub fn size_choices(current: Resolution, screen: &Screen) -> Vec<Resolution> {
     sizes
 }
 
+/// What can be typed as a size. Anything outside is a slip of the finger.
+pub const SMALLEST_SIZE: Resolution = Resolution {
+    width: 320,
+    height: 200,
+};
+pub const LARGEST_SIZE: Resolution = Resolution {
+    width: 15_360,
+    height: 8_640,
+};
+
+/// Why something typed is not used as a size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeProblem {
+    /// It is not a width and a height.
+    Unclear,
+    OutOfRange,
+}
+
+/// Reads a size as people write it: `1600x1080`, `1600 × 1080`, `1600*1080` or `1600 1080`.
+pub fn typed_size(text: &str) -> Result<Resolution, SizeProblem> {
+    let mut parts = text
+        .split(|letter: char| letter.is_whitespace() || "xX×*".contains(letter))
+        .filter(|part| !part.is_empty());
+    let (Some(width), Some(height), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(SizeProblem::Unclear);
+    };
+    let number = |part: &str| {
+        if !part.bytes().all(|letter| letter.is_ascii_digit()) {
+            return Err(SizeProblem::Unclear);
+        }
+        // Only too many digits are left to go wrong.
+        part.parse::<u32>().map_err(|_| SizeProblem::OutOfRange)
+    };
+    let (width, height) = (number(width)?, number(height)?);
+    let fits = (SMALLEST_SIZE.width..=LARGEST_SIZE.width).contains(&width)
+        && (SMALLEST_SIZE.height..=LARGEST_SIZE.height).contains(&height);
+    if fits {
+        Ok(Resolution { width, height })
+    } else {
+        Err(SizeProblem::OutOfRange)
+    }
+}
+
 /// What a monitor may be when it could not be detected, always with the current choice.
 pub fn monitor_sizes(current: Resolution) -> Vec<Resolution> {
     let common = COMMON_SIZES.map(|(width, height)| Resolution { width, height });

@@ -10,7 +10,7 @@ use crate::{
     domain::{Display, DisplaySettings, GameProfile, GpuVendor, Resolution, ScalingMode},
     error::{AppError, ErrorCategory},
     process::system_name,
-    rules::choices::{screen_for, target_display},
+    rules::choices::{LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, screen_for, target_display},
     storage::RecoveryJournal,
 };
 
@@ -222,9 +222,17 @@ pub fn page_notice(
     };
     let screen = screen_for(profile, displays, &status.capabilities);
     let settings = &profile.display_settings;
+    let unlisted = |wanted| !screen.modes.is_empty() && !screen.has_size(wanted);
+    if status.capabilities.takes_unlisted_game_sizes() && unlisted(settings.game_resolution) {
+        return bad(format!(
+            "{} doesn’t list {}. Add that size in your graphics driver’s settings, such as NVIDIA Control Panel or AMD Software, or choose another one.",
+            display.name,
+            size(settings.game_resolution)
+        ));
+    }
     [settings.game_resolution, settings.output_resolution]
         .into_iter()
-        .find(|wanted| !screen.modes.is_empty() && !screen.has_size(*wanted))
+        .find(|wanted| unlisted(*wanted))
         .and_then(|wanted| {
             bad(format!(
                 "{} can’t show {}. Choose another size.",
@@ -334,6 +342,18 @@ pub fn size(size: Resolution) -> String {
     format!("{} × {}", size.width, size.height)
 }
 
+/// What to say about a typed size that is not used.
+pub fn size_problem(problem: SizeProblem) -> String {
+    match problem {
+        SizeProblem::Unclear => "Type a width and a height, such as 1600 × 1080.".into(),
+        SizeProblem::OutOfRange => format!(
+            "Type a size from {} to {}.",
+            size(SMALLEST_SIZE),
+            size(LARGEST_SIZE)
+        ),
+    }
+}
+
 pub fn vendor_name(vendor: GpuVendor) -> &'static str {
     match vendor {
         GpuVendor::Nvidia => "NVIDIA",
@@ -348,6 +368,9 @@ pub fn explain(error: &AppError) -> String {
         "display_change_active" => "Restore your desktop first, then try again.",
         "windows_refused_display_mode" | "unsupported_display_mode" => {
             "Your monitor doesn’t accept this size and refresh rate. Choose another one."
+        }
+        "unlisted_game_size" => {
+            "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one."
         }
         "display_target_not_found" => NOT_CONNECTED,
         "windows_display_config_failed" => "Windows couldn’t change the screen.",

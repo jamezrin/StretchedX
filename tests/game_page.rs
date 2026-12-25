@@ -181,6 +181,80 @@ async fn sizes_can_be_chosen_one_by_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_game_size_can_be_typed(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Custom");
+
+    view.press("Type a game size");
+    view.cx.simulate_input("1600x1080");
+    view.keys("enter");
+
+    let saved_game = saved(&screen, cx).await;
+    assert_eq!(sizes(&saved_game), [size(1600, 1080), size(2560, 1440)]);
+    assert_eq!(view.value("Game size"), "1600 × 1080");
+    assert_eq!(view.value("Type a game size"), "");
+    // It is kept, and the page says what is missing for it to work.
+    assert!(view.says("LG UltraGear doesn’t list 1600 × 1080."));
+
+    // A size that makes up a shape does not take the field away from under the cursor.
+    view.cx.simulate_input("1920 1440");
+    view.keys("enter");
+    assert_eq!(view.value("Game size"), "1920 × 1440");
+    assert_eq!(view.focus(), "Type a game size");
+    assert!(!view.says("doesn’t list"));
+}
+
+#[gpui::test]
+async fn a_typed_size_counts_without_enter(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+    view.press("shape-Custom");
+    view.press("Type a game size");
+    view.cx.simulate_input("1600x1080");
+
+    view.press("shape-Custom");
+
+    let game = saved(&screen, cx).await;
+    assert_eq!(game.display_settings.game_resolution, size(1600, 1080));
+}
+
+#[gpui::test]
+async fn a_size_that_makes_no_sense_is_explained_and_not_saved(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let before = screen.on_disk();
+    let mut view = screen.window(cx);
+    view.press("shape-Custom");
+    let below = view.place("scaling-Fit");
+    view.press("Type a game size");
+
+    view.cx.simulate_input("1600");
+    view.keys("enter");
+    assert_eq!(
+        view.the("Alert"),
+        "Type a width and a height, such as 1600 × 1080."
+    );
+    assert_eq!(view.value("Type a game size"), "1600");
+    assert_eq!(view.place("scaling-Fit"), below);
+
+    // Typing on takes the complaint away.
+    view.cx.simulate_input("0x9");
+    assert!(view.all("Alert").is_empty());
+    view.keys("enter");
+    assert_eq!(
+        view.the("Alert"),
+        "Type a size from 320 × 200 to 15360 × 8640."
+    );
+
+    view.keys("escape");
+    assert_eq!(view.value("Type a game size"), "");
+    assert!(view.all("Alert").is_empty());
+    saved(&screen, cx).await;
+    assert_eq!(screen.on_disk(), before);
+}
+
+#[gpui::test]
 async fn custom_sizes_of_one_game_stay_out_of_the_next(cx: &mut TestAppContext) {
     let games = vec![game("Rust"), game("Apex Legends")];
     let screen = open(backend(vec![main_monitor()]), games, cx).await;
