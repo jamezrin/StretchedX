@@ -518,6 +518,37 @@ fn two_different_sizes_always_get_a_scaling() {
 }
 
 #[test]
+fn a_scaling_that_is_not_there_gives_way_when_the_monitor_is_chosen() {
+    let gnomes = Screen {
+        signal_follows_game: true,
+        ..quad_hd()
+    };
+    for scaling_mode in [ScalingMode::Fit, ScalingMode::Fill, ScalingMode::Integer] {
+        let settings = DisplaySettings {
+            game_resolution: size("1920x1440"),
+            scaling_mode,
+            ..native_settings("2560x1440", None)
+        };
+        for shape in [Shape::Aspect(R4x3), Shape::Custom] {
+            let moved = move_to_screen(shape, &settings, &gnomes, &gnome());
+            assert_eq!(moved.scaling_mode, ScalingMode::Stretch);
+
+            // Where it is there, it stays what someone chose.
+            let moved = move_to_screen(shape, &settings, &wrapped("2560x1440"), &gamescope());
+            assert_eq!(moved.scaling_mode, scaling_mode);
+        }
+
+        let unscaled = DisplaySettings {
+            scaling_mode,
+            ..native_settings("1920x1440", None)
+        };
+        let moved = move_to_screen(Shape::Custom, &unscaled, &gnomes, &gnome());
+        assert_eq!(moved.game_resolution, moved.output_resolution);
+        assert_eq!(moved.scaling_mode, ScalingMode::Native);
+    }
+}
+
+#[test]
 fn a_launch_wrapper_keeps_any_custom_game_size() {
     let settings = DisplaySettings {
         game_resolution: size("1111x999"),

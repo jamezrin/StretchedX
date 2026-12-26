@@ -379,6 +379,18 @@ fn a_page_says_what_keeps_the_game_from_switching() {
     screen.display_settings.output_resolution = size("1234x1000");
     assert_eq!(notice(&screen, &[display("main")]), cannot_show);
 
+    let mut cropped = rust.clone();
+    cropped.display_settings.scaling_mode = ScalingMode::Fill;
+    assert_eq!(notice(&cropped, &[display("main")]), None);
+    let mut status = windows();
+    status.capabilities.scaling_fill = false;
+    assert_eq!(
+        page_notice(&cropped, &status, &[display("main")], &NOBODY),
+        Some(bad(
+            "This game’s scaling isn’t available here. Choose another one."
+        ))
+    );
+
     let mut without_program = rust.clone();
     without_program.game.executable_matchers.clear();
     assert_eq!(
@@ -524,6 +536,14 @@ fn problems_are_told_without_internal_terms() {
         (
             backend("display_target_not_found"),
             "This game’s monitor isn’t connected.",
+        ),
+        (
+            AppError::validation("invalid_target_display", "no target"),
+            "Choose the monitor this game is for.",
+        ),
+        (
+            AppError::unsupported("unsupported_scaling", "no such mode"),
+            "This game’s scaling isn’t available here. Choose another one.",
         ),
         (
             backend("windows_display_config_failed"),

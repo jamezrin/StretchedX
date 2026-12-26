@@ -18,7 +18,7 @@ use stretchedx_lib::{
     backend::DisplayBackend,
     domain::{
         BackendCapabilities, Display, DisplaySnapshot, ExecutableMatcher, GameProfile,
-        SCHEMA_VERSION,
+        SCHEMA_VERSION, ScalingMode,
     },
     error::AppError,
     process::{ProcessInfo, ProcessSnapshot, ProcessSource},
@@ -1575,6 +1575,58 @@ async fn choosing_to_switch_the_monitor_counts_at_once() {
     let polls = source.polls.load(Ordering::Acquire);
     let_watcher_poll(4).await;
     assert_eq!(source.polls.load(Ordering::Acquire), polls);
+}
+
+#[tokio::test]
+async fn a_game_prepared_for_gamescope_can_be_set_up_again_one_choice_at_a_time() {
+    let temp = TempDir::new().unwrap();
+    let monitor = FakeBackend {
+        capabilities: Some(BackendCapabilities {
+            scaling_fit: false,
+            ..BackendCapabilities::all()
+        }),
+        ..FakeBackend::default()
+    };
+    let service = with_a_choice(&temp, &monitor, switching(false), Arc::default()).await;
+    let mut game = profile(Uuid::new_v4(), "RustClient");
+    let programs = std::mem::take(&mut game.game.executable_matchers);
+    game.target_display_id.clear();
+    game.display_settings.scaling_mode = ScalingMode::Fit;
+    game.enabled = false;
+    service.save_profile(game.clone()).await.unwrap();
+    service.save_settings(switching(true)).await.unwrap();
+
+    // Every choice saves itself, whichever comes first.
+    game.game.executable_matchers = programs;
+    game.enabled = true;
+    service.save_profile(game.clone()).await.unwrap();
+    // The screen is left alone until nothing is missing.
+    let refused = service.test_profile(game.id).await.unwrap_err();
+    assert_eq!(refused.code(), "invalid_target_display");
+    game.target_display_id = "display-1".into();
+    service.save_profile(game.clone()).await.unwrap();
+    let refused = service.test_profile(game.id).await.unwrap_err();
+    assert_eq!(refused.code(), "unsupported_scaling");
+    assert_eq!(monitor.calls(), [""; 0]);
+    game.display_settings.scaling_mode = ScalingMode::Stretch;
+    service.save_profile(game.clone()).await.unwrap();
+
+    service.test_profile(game.id).await.unwrap();
+    assert_eq!(monitor.count(&format!("apply:{}", game.id)), 1);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_game_that_makes_no_sense_anywhere_is_not_saved() {
+    let temp = TempDir::new().unwrap();
+    let service = service(&temp, FakeBackend::default(), Arc::default()).await;
+    let mut game = profile(Uuid::new_v4(), "game.exe");
+    game.display_settings.game_resolution.width = 0;
+
+    let refused = service.save_profile(game).await.unwrap_err();
+
+    assert_eq!(refused.code(), "invalid_resolution");
+    assert_eq!(service.list_profiles().await.unwrap(), []);
 }
 
 #[tokio::test]

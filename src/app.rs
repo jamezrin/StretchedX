@@ -554,7 +554,8 @@ impl AppService {
 
     pub async fn save_profile(&self, profile: GameProfile) -> Result<(), AppError> {
         self.ensure_running()?;
-        profile.validate(self.inner.backend.can())?;
+        // Whether it can be shown here is only asked when that is about to happen.
+        profile.validate_for_saving()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
         self.ensure_profile_not_in_use(profile.id).await?;

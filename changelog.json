@@ -9,6 +9,10 @@
       {
         "kind": "new",
         "text": "On Windows, choose a shortcut in Settings to restore your desktop while a game is in front, even with the Stretched X window closed."
+      },
+      {
+        "kind": "fixed",
+        "text": "On GNOME, games you prepared for Gamescope can be changed again after you turn on switching your monitor. Before, choosing their monitor or program could be refused."
       }
     ]
   },

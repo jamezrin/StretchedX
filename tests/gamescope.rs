@@ -109,7 +109,7 @@ fn unsupported_scaling_is_rejected_instead_of_degraded() {
             .launch_options(&stretch_settings())
             .unwrap_err()
             .code(),
-        "unsupported_scaling"
+        "unsupported_gamescope_scaling"
     );
 }
 

@@ -5,26 +5,19 @@ use uuid::Uuid;
 use crate::{
     app::AppStatus,
     domain::{
-        AutomationRules, BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, Game,
-        GameProfile, Resolution, SCHEMA_VERSION, ScalingMode,
+        AutomationRules, Display, DisplaySettings, ExecutableMatcher, Game, GameProfile,
+        Resolution, SCHEMA_VERSION, ScalingMode,
     },
     error::AppError,
     programs::same_program,
     rules::{
         choices::{default_display, target_display},
         shapes::{
-            AspectShape, Screen, Shape, apply_shape, available_shapes, with_supported_refresh,
+            AspectShape, Screen, Shape, apply_shape, available_shapes, preferred_scaling,
+            with_supported_refresh,
         },
     },
 };
-
-const SCALING_PREFERENCE: [ScalingMode; 5] = [
-    ScalingMode::Native,
-    ScalingMode::Stretch,
-    ScalingMode::Fit,
-    ScalingMode::Fill,
-    ScalingMode::Integer,
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewGame {
@@ -34,12 +27,6 @@ pub struct NewGame {
     pub shape: Shape,
     pub switch_on_start: bool,
     pub restore_on_exit: bool,
-}
-
-fn preferred_scaling(can: &BackendCapabilities) -> Option<ScalingMode> {
-    SCALING_PREFERENCE
-        .into_iter()
-        .find(|mode| can.supports_scaling(*mode))
 }
 
 /// Why no game can be added right now, or `None` when one can.
