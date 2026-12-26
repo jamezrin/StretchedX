@@ -379,7 +379,9 @@ impl Shell {
             let choose = cx.listener(move |shell, index: &usize, _, cx| {
                 shell.choose_size(side, choices[*index], cx);
             });
-            select(id, label, options, chosen, px(168.), page.usable, choose).prefix(prefix)
+            select(id, label, options, chosen, px(168.), page.usable, choose)
+                .keys(vec![page.game.preset_name.clone()])
+                .prefix(prefix)
         };
         let game = list(
             "game-size",
@@ -477,7 +479,9 @@ impl Shell {
                 page.usable,
                 choose,
             );
-            return list.prefix("Screen");
+            return list
+                .keys(vec![page.game.preset_name.clone()])
+                .prefix("Screen");
         }
         let target = target_display(&page.game, &page.displays, page.launch_only);
         let chosen = page
@@ -493,7 +497,8 @@ impl Shell {
             .iter()
             .map(|display| display.id.clone())
             .collect();
-        let keys = ids.clone();
+        let mut keys = ids.clone();
+        keys.push(page.game.preset_name.clone());
         select(
             "monitor",
             "Monitor",
@@ -535,7 +540,8 @@ impl Shell {
             px(136.),
             page.usable,
             choose,
-        );
+        )
+        .keys(vec![page.game.preset_name.clone()]);
         let rates = page.can.refresh_rate.then_some(rates);
         let which = self.which_monitor(page, cx);
         let monitor = group("monitors", "Monitor");

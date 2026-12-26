@@ -10,6 +10,16 @@ pub mod single_instance;
 #[cfg(windows)]
 pub mod tray;
 
+/// The choices for one game in the menu beside the clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayGame {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub active: String,
+    pub others: Vec<String>,
+    pub locked: bool,
+}
+
 /// Whether someone turned animations off for the whole system.
 #[cfg(windows)]
 #[must_use]
