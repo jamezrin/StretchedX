@@ -10,7 +10,7 @@ use stretchedx_lib::{
 };
 use support::{
     FakeBackend, display, gamescope, profile,
-    screen::{Screen, open_app, open_with},
+    screen::{Screen, View, open_app, open_with},
     size,
 };
 use tempfile::TempDir;
@@ -170,6 +170,17 @@ fn either() -> FakeBackend {
     }
 }
 
+/// Goes from Gamescope to switching the monitor, in the settings as anyone would. A game's page may
+/// not be open meanwhile: for a moment it would still ask for launch options.
+async fn switch_the_monitor(screen: &Screen, cx: &mut TestAppContext) -> View {
+    let mut view = screen.window(cx);
+    view.press("settings");
+    view.press("switch-desktop");
+    let mut view = screen.see(cx, |view| view.has("run-unseen")).await;
+    view.press("game-0");
+    view
+}
+
 #[gpui::test]
 async fn switching_the_monitor_can_be_chosen_without_a_restart(cx: &mut TestAppContext) {
     let screen = open_with(linux(), either(), vec![rust()], cx).await;
@@ -198,12 +209,7 @@ async fn switching_the_monitor_can_be_chosen_without_a_restart(cx: &mut TestAppC
 #[gpui::test]
 async fn a_changed_screen_has_to_come_back_before_the_way_changes(cx: &mut TestAppContext) {
     let screen = open_with(linux(), either(), vec![rust()], cx).await;
-    screen.model.update(cx, |model, cx| {
-        model.change_settings(|settings| settings.switch_desktop = true, cx);
-    });
-    screen
-        .until(cx, |model| !model.status().unwrap().launch_only())
-        .await;
+    switch_the_monitor(&screen, cx).await;
     screen.watch();
     screen.programs.start("RustClient");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
