@@ -152,6 +152,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         current_mode: current,
         available_modes: modes.to_vec(),
         primary: false,
+        position: None,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,

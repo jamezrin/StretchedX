@@ -927,7 +927,7 @@ async fn an_edit_that_cannot_be_saved_is_undone_and_explained(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext) {
+async fn unplugging_the_highlighted_monitor_cannot_select_another_one(cx: &mut TestAppContext) {
     let mut on_the_side = game("Rust");
     on_the_side.target_display_id = "display-2".into();
     let backend = backend(vec![main_monitor(), side_monitor()]);
@@ -940,12 +940,17 @@ async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext
     view.cx.deactivate_window();
     backend.connect(vec![main_monitor()]);
     view.cx.update(|window, _| window.activate_window());
-    let mut view = screen
-        .see(cx, |view| view.all("ListBoxOption").len() == 1)
-        .await;
+    let mut view = screen.see(cx, |view| view.says("isn’t connected")).await;
+    assert!(view.all("ListBoxOption").is_empty());
     view.keys("enter");
+    assert_eq!(saved(&screen, cx).await.target_display_id, "display-2");
 
-    assert_eq!(saved(&screen, cx).await.target_display_id, "display-1");
+    backend.connect(vec![side_monitor(), main_monitor()]);
+    let mut view = screen.window(cx);
+    view.cx.deactivate_window();
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| !view.says("isn’t connected")).await;
+    assert_eq!(view.value("Monitor"), "Dell U2422H");
 }
 
 #[gpui::test]
@@ -1136,4 +1141,45 @@ async fn each_preset_can_turn_hdr_on_off_or_leave_it_alone(cx: &mut TestAppConte
     let mut view = screen.window(cx);
     view.press("hdr-Unchanged");
     assert_eq!(saved(&screen, cx).await.display_settings.hdr, None);
+}
+
+#[gpui::test]
+async fn identical_monitors_stay_distinct_across_presets_and_reconnects(cx: &mut TestAppContext) {
+    let mut main = main_monitor();
+    main.position = Some((0, 0));
+    let mut side = main.clone();
+    side.primary = false;
+    side.position = Some((2560, 0));
+    side.id = "display-2".into();
+    let backend = backend(vec![main.clone(), side.clone()]);
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Side");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("monitor");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        ["Main · LG UltraGear", "Right · LG UltraGear"]
+    );
+    view.press("monitor-1");
+    let selected = saved(&screen, cx).await;
+    assert_eq!(selected.target_display_id, "display-2");
+    assert_eq!(selected.presets[0].target_display_id, "display-1");
+
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+    view.cx.deactivate_window();
+    backend.connect(vec![main.clone()]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| view.says("isn’t connected")).await;
+    assert!(!usable(&mut view, "Test for 15 seconds"));
+    view.cx.deactivate_window();
+    backend.connect(vec![side, main]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| !view.says("isn’t connected")).await;
+    assert_eq!(view.value("Monitor"), "Right · LG UltraGear");
+    assert_eq!(saved(&screen, cx).await, selected);
 }

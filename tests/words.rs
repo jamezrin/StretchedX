@@ -139,6 +139,7 @@ fn display(id: &str) -> Display {
         current_mode: mode("1920x1080", 144_000),
         available_modes: vec![mode("1440x1080", 144_000), mode("1920x1080", 144_000)],
         primary: true,
+        position: None,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
@@ -414,7 +415,9 @@ fn a_launch_profile_needs_neither_a_program_nor_a_listed_size() {
 
     assert_eq!(
         page_notice(&rust, &gamescope(), &[display("main")], &NOBODY),
-        None
+        Some(quiet(
+            "The saved monitor wasn’t detected. Launch options still use the saved sizes."
+        ))
     );
 }
 
@@ -722,4 +725,43 @@ fn copying_diagnostics_never_includes_raw_error_details_from_switching() {
     assert!(text.contains("another_error"));
     assert!(!text.contains("Example Game"));
     assert!(!text.contains("DISPLAY#secret"));
+}
+
+#[test]
+fn matching_monitor_names_use_desktop_positions_and_never_device_paths() {
+    use stretchedx_lib::words::monitor_label;
+    let mut main = display("secret-main");
+    main.position = Some((1920, 1080));
+    let other = |id, position| Display {
+        primary: false,
+        position,
+        ..display(id)
+    };
+    let left = other("private-left", Some((0, 1200)));
+    let above = other("private-above", Some((1920, 0)));
+    let below = other("private-below", Some((1920, 2160)));
+    let screens = [main, left, above, below];
+    assert_eq!(
+        screens.each_ref().map(|d| monitor_label(d, &screens)),
+        [
+            "Main · LG UltraGear",
+            "Left · LG UltraGear",
+            "Above · LG UltraGear",
+            "Below · LG UltraGear"
+        ]
+    );
+    let mut unknown = [other("private-b", None), other("private-a", None)];
+    assert_eq!(
+        monitor_label(&unknown[0], &unknown),
+        "Monitor 2 · LG UltraGear"
+    );
+    unknown.reverse();
+    assert_eq!(
+        monitor_label(&unknown[1], &unknown),
+        "Monitor 2 · LG UltraGear"
+    );
+    assert_eq!(
+        monitor_label(&unknown[0], &unknown),
+        "Monitor 1 · LG UltraGear"
+    );
 }
