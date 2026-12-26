@@ -877,8 +877,7 @@ fn display_from_target(
             None,
         )
     })?;
-    let primary = source_mode(snapshot, path)
-        .is_some_and(|mode| mode.position.x == 0 && mode.position.y == 0);
+    let position = source_mode(snapshot, path).map(|mode| (mode.position.x, mode.position.y));
 
     Ok(Display {
         id: target.stable_id.clone(),
@@ -889,7 +888,8 @@ fn display_from_target(
         ),
         current_mode,
         available_modes,
-        primary,
+        primary: position == Some((0, 0)),
+        position,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,

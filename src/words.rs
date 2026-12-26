@@ -214,7 +214,14 @@ pub fn page_notice(
     running: &BTreeSet<Uuid>,
 ) -> Option<StatusLine> {
     if status.launch_only() && !desktop_not_restored(status) {
-        return None;
+        return (!profile.target_display_id.is_empty()
+            && target_display(profile, displays, true).is_none())
+        .then(|| {
+            StatusLine::new(
+                Tone::Quiet,
+                "The saved monitor wasn’t detected. Launch options still use the saved sizes.",
+            )
+        });
     }
     let bad = |text: String| Some(StatusLine::new(Tone::Bad, text));
     let live = |text: String| Some(StatusLine::new(Tone::Live, text));
@@ -259,7 +266,7 @@ pub fn page_notice(
     if status.capabilities.takes_unlisted_game_sizes() && unlisted(settings.game_resolution) {
         return bad(format!(
             "{} doesn’t list {}. Add that size in your graphics driver’s settings, such as NVIDIA Control Panel or AMD Software, or choose another one.",
-            display.name,
+            monitor_label(display, displays),
             size(settings.game_resolution)
         ));
     }
@@ -269,7 +276,7 @@ pub fn page_notice(
         .and_then(|wanted| {
             bad(format!(
                 "{} can’t show {}. Choose another size.",
-                display.name,
+                monitor_label(display, displays),
                 size(wanted)
             ))
         })
@@ -378,6 +385,46 @@ fn pixels_fact(game: Resolution, output: Resolution) -> Option<String> {
     }
 }
 
+/// Keep familiar names short. Put the distinguishing part first so it survives truncation.
+pub fn monitor_label(display: &Display, displays: &[Display]) -> String {
+    let twins = || displays.iter().filter(|other| other.name == display.name);
+    if twins().count() < 2 {
+        return display.name.clone();
+    }
+    let main = displays.iter().find(|other| other.primary);
+    let place = |screen: &Display| {
+        if screen.primary {
+            return "Main";
+        }
+        let (Some((x, y)), Some((left, top))) = (screen.position, main.and_then(|m| m.position))
+        else {
+            return "Monitor";
+        };
+        if x.abs_diff(left) > y.abs_diff(top) {
+            if x < left { "Left" } else { "Right" }
+        } else if y < top {
+            "Above"
+        } else if y > top {
+            "Below"
+        } else {
+            "Monitor"
+        }
+    };
+    let label = place(display);
+    let mut same: Vec<_> = twins().filter(|other| place(other) == label).collect();
+    if same.len() == 1 {
+        return format!("{label} · {}", display.name);
+    }
+    // Enumeration order can change when a display sleeps. Never show the device path.
+    same.sort_by_key(|other| (other.position, &other.id));
+    let number = same
+        .iter()
+        .position(|other| other.id == display.id)
+        .unwrap_or_default()
+        + 1;
+    format!("{label} {number} · {}", display.name)
+}
+
 pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bool) -> String {
     let settings = &profile.display_settings;
     let mut detail = size(settings.game_resolution);
@@ -386,7 +433,7 @@ pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bo
     }
     if let Some(display) = target_display(profile, displays, launch_only) {
         detail.push_str(" · ");
-        detail.push_str(&display.name);
+        detail.push_str(&monitor_label(display, displays));
     }
     detail
 }

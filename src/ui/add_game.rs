@@ -647,10 +647,16 @@ impl AddGame {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let display = default_display(self.model.read(cx).displays());
+        let displays = self.model.read(cx).displays();
+        let display = default_display(displays);
         let name = display.map_or_else(
             || "Shape".into(),
-            |display| format!("Shape on {}", display.name),
+            |display| {
+                format!(
+                    "Shape on {}",
+                    crate::words::monitor_label(display, displays)
+                )
+            },
         );
         let usable = !draft.adding;
         let shapes = self.shapes(cx).into_iter().map(|shape| {

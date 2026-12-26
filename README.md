@@ -65,6 +65,12 @@ Open **Presets** on the game’s page. Your current settings start as **Default*
 
 Choose **Active preset** to switch setups before starting the game. With Gamescope, copy the new launch options into Steam again. Stretched X never edits Steam’s files.
 
+## Choose between matching monitors
+
+When monitors share a name, the [monitor list](docs/design/monitor-selection.png) shows which is **Main** and where the others sit relative to it in your desktop layout. If position alone can’t tell them apart, the list adds numbers. These numbers belong to Stretched X and can change when you connect another monitor.
+
+If the saved monitor is missing, reconnect it and return to the window, or choose another monitor for that preset. A change to the list closes it so pressing Enter won’t pick a different screen by accident. Gamescope launch options keep the saved sizes even if the monitor can’t be detected.
+
 ## Reuse another game’s display settings
 
 When adding a game, use **Copy display settings from** to choose a game you already set up. You can also choose a shape yourself. The list appears when at least one saved setup works with your current display options.

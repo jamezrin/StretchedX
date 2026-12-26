@@ -491,12 +491,13 @@ impl Shell {
         let names = page
             .displays
             .iter()
-            .map(|display| display.name.clone().into());
+            .map(|display| crate::words::monitor_label(display, &page.displays).into());
         let ids: Vec<String> = page
             .displays
             .iter()
             .map(|display| display.id.clone())
             .collect();
+        let keys = ids.clone();
         select(
             "monitor",
             "Monitor",
@@ -506,6 +507,7 @@ impl Shell {
             page.usable && !page.displays.is_empty(),
             cx.listener(move |shell, index: &usize, _, cx| shell.choose_display(&ids[*index], cx)),
         )
+        .keys(keys)
         .ask("Choose a monitor")
     }
 

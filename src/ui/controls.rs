@@ -387,6 +387,7 @@ type Choose = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 /// A button that shows what is chosen, and opens a list to choose from.
 #[derive(IntoElement)]
 pub struct Select {
+    keys: Vec<String>,
     id: &'static str,
     label: SharedString,
     options: Vec<SharedString>,
@@ -410,6 +411,7 @@ pub fn select(
     choose: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> Select {
     Select {
+        keys: Vec::new(),
         id,
         label: label.into(),
         options,
@@ -423,6 +425,12 @@ pub fn select(
 }
 
 impl Select {
+    /// Close an open list when a row would start selecting a different device.
+    pub fn keys(mut self, keys: Vec<String>) -> Self {
+        self.keys = keys;
+        self
+    }
+
     pub fn ask(mut self, text: &'static str) -> Self {
         self.ask = text;
         self
@@ -436,6 +444,7 @@ impl Select {
 
 /// What a select remembers from one picture to the next.
 struct SelectState {
+    keys: Vec<String>,
     open: bool,
     /// The option that Enter would choose.
     at: usize,
@@ -467,6 +476,7 @@ impl SelectState {
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            keys,
             id,
             label,
             options,
@@ -479,12 +489,21 @@ impl RenderOnce for Select {
         } = self;
         let first = chosen.unwrap_or(0);
         let state = window.use_keyed_state(id, cx, |_, cx| SelectState {
+            keys: Vec::new(),
             open: false,
             at: first,
             list: cx.focus_handle(),
             button: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         });
+        if state.read(cx).keys != keys {
+            state.update(cx, |state, cx| {
+                state.keys = keys;
+                if state.open {
+                    state.close(window, cx);
+                }
+            });
+        }
         let open = usable && state.read(cx).open;
         let shown = chosen.and_then(|index| options.get(index).cloned());
         let shown = shown.unwrap_or_else(|| ask.into());

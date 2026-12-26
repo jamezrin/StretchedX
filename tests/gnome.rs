@@ -524,6 +524,19 @@ async fn a_desktop_saved_by_something_else_is_left_alone() {
 }
 
 #[tokio::test]
+async fn monitors_with_the_same_name_report_their_places_on_the_desktop() {
+    let gnome = Gnome::new(desktop(&[
+        (monitor("DP-1", "twin"), 2560, 0),
+        (monitor("DP-2", "twin"), 0, 120),
+    ]));
+    let displays = gnome.backend().list_displays().await.unwrap();
+
+    assert_eq!(displays[0].name, displays[1].name);
+    assert_eq!(displays[0].position, Some((2560, 0)));
+    assert_eq!(displays[1].position, Some((0, 120)));
+}
+
+#[tokio::test]
 async fn monitors_keep_their_name_on_another_connector_unless_they_are_twins() {
     let named = async |monitors: &[(Monitor, i32, i32)]| {
         let displays = Gnome::new(desktop(monitors))
