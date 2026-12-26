@@ -311,6 +311,7 @@ impl Desktop {
                     scaling_driver: None,
                     scaling_on: false,
                     vibrance_driver: None,
+                    hdr: None,
                 });
             }
         }

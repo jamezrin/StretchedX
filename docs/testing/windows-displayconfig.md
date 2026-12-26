@@ -267,3 +267,12 @@ Repeat after signing in with Stretched X starting in the tray. Check that changi
 the shortcut releases the previous keys and choosing Off releases the new ones.
 Try a combination another app has registered and check that the previous shortcut
 still works. Quit Stretched X and check that it releases the keys.
+
+## HDR per preset
+
+**Not run.** Record the Windows build, graphics driver, monitor, original HDR setting and the actual signal mode for each check.
+
+- With desktop HDR off, test a preset with HDR on, then repeat with the opposite settings. Check the Windows HDR setting, size and refresh rate during the test and after it ends. Repeat with the game using the desktop resolution.
+- Check **Unchanged** and an older profile. Neither should change HDR. A monitor without HDR or a system without the dedicated HDR control should have no HDR row.
+- With two monitors, verify that only the chosen one changes. Try overlapping games on different monitors and confirm both original settings return.
+- Interrupt a switch after HDR changes. Restart Stretched X and verify that recovery puts the original settings back. If a monitor is disconnected, reconnect it and retry recovery before checking that the recovery file is gone.

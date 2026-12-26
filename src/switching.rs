@@ -79,8 +79,7 @@ async fn prepare(
     Ok(before)
 }
 
-/// The desktop before the first change, with the driver settings that later ones changed. Each
-/// switch only remembers the driver settings that it changes itself.
+/// The desktop before the first change, including driver and HDR settings touched by later games.
 pub fn undoing_all<'a>(
     mut snapshots: impl Iterator<Item = &'a DisplaySnapshot>,
 ) -> Option<DisplaySnapshot> {
@@ -88,6 +87,7 @@ pub fn undoing_all<'a>(
     for later in snapshots {
         baseline.also_undo_driver_scaling_of(later);
         baseline.also_undo_driver_vibrance_of(later);
+        baseline.also_undo_hdr_of(later);
     }
     Some(baseline)
 }

@@ -38,6 +38,7 @@ fn profile() -> GameProfile {
             fullscreen: true,
             use_driver_scaling: false,
             color_vibrance: None,
+            hdr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -60,6 +61,7 @@ fn snapshot() -> DisplaySnapshot {
         summary: "Test snapshot".into(),
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
+        hdr: Vec::new(),
     }
 }
 
@@ -374,4 +376,59 @@ fn ambiguous_names_and_invalid_inactive_settings_are_rejected_before_switching()
         "invalid_refresh_rate"
     );
     assert!(serde_json::from_value::<GameProfile>(json!(game)).is_err());
+}
+
+#[test]
+fn old_profiles_and_recovery_files_leave_hdr_unchanged() {
+    let game = json!(profile());
+    assert!(game["displaySettings"].get("hdr").is_none());
+    let saved: GameProfile = serde_json::from_value(game).unwrap();
+    assert_eq!(saved.display_settings.hdr, None);
+
+    let desktop = json!(snapshot());
+    assert!(desktop.get("hdr").is_none());
+    let saved: DisplaySnapshot = serde_json::from_value(desktop).unwrap();
+    assert!(saved.hdr.is_empty());
+}
+
+#[test]
+fn a_new_preset_copies_hdr_and_keeps_its_own_choice_on_disk() {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+
+    let directory = tempdir().unwrap();
+    let store = ProfileStore::new(directory.path().join("profiles.json"));
+    let mut game = profile();
+    game.display_settings.hdr = Some(true);
+    change(&mut game, PresetChange::Create("Standard".into())).unwrap();
+    assert_eq!(game.display_settings.hdr, Some(true));
+    game.display_settings.hdr = Some(false);
+    store.save(&AppConfigV1::new(vec![game])).unwrap();
+
+    let mut saved = store.load().unwrap();
+    let game = &mut saved.profiles[0];
+    assert_eq!(game.display_settings.hdr, Some(false));
+    change(game, PresetChange::Select("Default".into())).unwrap();
+    assert_eq!(game.display_settings.hdr, Some(true));
+}
+
+#[test]
+fn recovery_keeps_the_first_hdr_state_of_each_monitor_across_games() {
+    use stretchedx_lib::{domain::HdrState, switching::undoing_all};
+
+    let directory = tempdir().unwrap();
+    let journal = RecoveryJournal::new(directory.path().join("recovery.json"));
+    let state = |id: &str, enabled| HdrState {
+        display_id: id.into(),
+        enabled,
+    };
+    let mut first = snapshot();
+    first.hdr.push(state("main", false));
+    let mut later = snapshot();
+    later.hdr = vec![state("main", true), state("side", true)];
+    let desktop = undoing_all([&first, &later].into_iter()).unwrap();
+    journal.write(&desktop).unwrap();
+    assert_eq!(
+        journal.load().unwrap().unwrap().hdr,
+        [state("main", false), state("side", true)]
+    );
 }

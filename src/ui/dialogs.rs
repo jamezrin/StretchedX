@@ -181,7 +181,7 @@ impl Shell {
 
 /// What to do about a saved desktop that belongs to other monitors.
 fn other_monitors(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {
-    const ABOUT: &str = "The desktop it saved doesn’t fit the monitors that are connected now. Connect the same ones as before and try again, or keep your screen as it is.";
+    const ABOUT: &str = "Some saved settings are unavailable. Check that the same monitors are connected and still support those settings, then try again or keep your screen as it is.";
     let again = primary("restore-again", "Try again").px(px(14.)).py(px(9.));
     let again = question.first(again, true).press(
         true,

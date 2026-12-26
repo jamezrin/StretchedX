@@ -8,6 +8,7 @@ use crate::{
 pub mod choice;
 pub mod gamescope;
 pub mod gnome;
+pub mod hdr;
 #[cfg(target_os = "linux")]
 mod linux_displays;
 pub mod scaling;
@@ -28,6 +29,7 @@ pub fn does_not_fit(error: &AppError) -> bool {
     matches!(
         error.code(),
         "unsafe_windows_restore_topology"
+            | "hdr_unavailable"
             | "invalid_windows_snapshot"
             | "unsafe_gnome_restore_layout"
             | "invalid_gnome_snapshot"

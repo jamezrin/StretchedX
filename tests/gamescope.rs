@@ -49,6 +49,7 @@ fn stretch_settings() -> DisplaySettings {
         fullscreen: true,
         use_driver_scaling: false,
         color_vibrance: None,
+        hdr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }

@@ -32,6 +32,7 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
         fullscreen: true,
         use_driver_scaling: false,
         color_vibrance: None,
+        hdr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -141,6 +142,7 @@ fn display(id: &str) -> Display {
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        hdr: None,
     }
 }
 

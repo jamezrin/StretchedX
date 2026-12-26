@@ -93,6 +93,8 @@ The screen changes when any of those programs starts and changes back when the l
 
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
+**HDR can change with each preset.** If Windows offers a separate HDR control for the selected monitor, choose **On** or **Off** to change its HDR setting while you play. **Unchanged** leaves it alone and is the default for existing games. Stretched X saves the previous HDR setting before switching and restores it with your desktop. The [HDR control](docs/design/game-hdr.png) is hidden on unsupported monitors and older Windows versions.
+
 **Color vibrance can change with the game.** On NVIDIA and AMD cards, **Vibrance** offers one-click presets (`50%` is neutral, `100%` is maximum boost) plus **Custom** for any percentage from `0%` to `100%`, and previews the change on the test card's color bars. Leave it on **Unchanged** to keep your desktop's vibrance, or leave **Shape** on **Native** if you only want vibrance for a game. Your own vibrance setting comes back with your desktop.
 
 **A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window on the game's monitor, your desktop comes back after about a second, and the game's settings are on again when you return. A window on another monitor changes nothing: the game's screen stays as it is while you are there. Alt+Tab, the taskbar and the Start menu change nothing either, until you pick a window. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
@@ -157,6 +159,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   switching.rs     saving the desktop, switching, and undoing a switch that failed
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
+    hdr.rs         saves and restores the HDR setting for each monitor
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
   storage/         profiles, settings, the games' icons and the recovery file

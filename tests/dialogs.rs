@@ -401,7 +401,7 @@ async fn a_desktop_that_fits_other_monitors_can_be_tried_again(cx: &mut TestAppC
 
     let mut view = screen.see(cx, |view| view.has("dialog")).await;
     assert_eq!(view.the("AlertDialog"), DOES_NOT_FIT);
-    assert!(view.says_exactly("The desktop it saved doesn’t fit the monitors that are connected now. Connect the same ones as before and try again, or keep your screen as it is."));
+    assert!(view.says_exactly("Some saved settings are unavailable. Check that the same monitors are connected and still support those settings, then try again or keep your screen as it is."));
     assert_eq!(view.focus(), "Try again");
     view.press("restore-again");
     screen.wait(cx, |_| backend.count(RESTORED) == 2).await;

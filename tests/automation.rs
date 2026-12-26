@@ -143,6 +143,7 @@ fn snapshot(state: &str) -> DisplaySnapshot {
         summary: state.into(),
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
+        hdr: Vec::new(),
     }
 }
 
@@ -170,6 +171,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             fullscreen: true,
             use_driver_scaling: false,
             color_vibrance: None,
+            hdr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },

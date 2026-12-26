@@ -196,6 +196,9 @@ pub struct DisplaySettings {
     /// in the graphics driver while this game's settings are on. `None` leaves it untouched.
     #[serde(default)]
     pub color_vibrance: Option<u8>,
+    /// Whether to turn HDR on or off for this preset. None leaves the monitor alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<bool>,
     /// Keep the scale of the desktop while this game's settings are on. A game then sees fewer
     /// pixels than its size on a scaled desktop, but everything next to it stays as large.
     #[serde(default)]
@@ -342,6 +345,7 @@ mod tests {
                     fullscreen: true,
                     use_driver_scaling: false,
                     color_vibrance: None,
+                    hdr: None,
                     keep_desktop_scale: false,
                     turn_off_other_monitors: false,
                 },

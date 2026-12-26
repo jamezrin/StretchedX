@@ -639,7 +639,9 @@ async fn a_picker_that_does_not_open_says_so(cx: &mut TestAppContext) {
 async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppContext) {
     let mut other = game("Apex Legends");
     other.game.executable_matchers[0].executable_name = "r5apex.exe".into();
-    let screen = open(backend(vec![main_monitor()]), vec![game("Rust"), other], cx).await;
+    let mut monitor = main_monitor();
+    monitor.hdr = Some(false);
+    let screen = open(backend(vec![monitor]), vec![game("Rust"), other], cx).await;
     screen.watch();
     screen.programs.start("game.exe");
     let why = "Close Rust or restore your desktop to change these settings.";
@@ -652,6 +654,8 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
         "Fit",
         "Monitor",
         "Refresh rate",
+        "On",
+        "Off",
         "Switch when Rust starts",
         "Remove game.exe",
         "Add another program",
@@ -1091,4 +1095,45 @@ async fn a_duplicate_name_warning_stays_inside_the_preset_form(cx: &mut TestAppC
     assert!(view.says("already has a preset"));
     view.keys("escape");
     assert!(!view.says("already has a preset"));
+}
+
+#[gpui::test]
+async fn hdr_is_only_offered_for_a_supported_monitor(cx: &mut TestAppContext) {
+    let mut monitor = main_monitor();
+    monitor.hdr = Some(true);
+    let screen = open(
+        backend(vec![monitor, side_monitor()]),
+        vec![game("Rust")],
+        cx,
+    )
+    .await;
+    let mut view = screen.window(cx);
+    assert!(chosen(&mut view).contains(&"Unchanged".to_owned()));
+    view.press("monitor");
+    view.press("monitor-1");
+    assert!(!view.has("hdr-On"));
+    assert!(!view.says_exactly("HDR"));
+}
+
+#[gpui::test]
+async fn each_preset_can_turn_hdr_on_off_or_leave_it_alone(cx: &mut TestAppContext) {
+    let mut monitor = main_monitor();
+    monitor.hdr = Some(false);
+    let screen = open(backend(vec![monitor]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("hdr-On");
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Casual");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("hdr-Off");
+    assert!(chosen(&mut view).contains(&"Off".to_owned()));
+    let casual = saved(&screen, cx).await;
+    assert_eq!(casual.display_settings.hdr, Some(false));
+    assert_eq!(casual.presets[0].display_settings.hdr, Some(true));
+
+    let mut view = screen.window(cx);
+    view.press("hdr-Unchanged");
+    assert_eq!(saved(&screen, cx).await.display_settings.hdr, None);
 }
