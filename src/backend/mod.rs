@@ -36,8 +36,11 @@ pub trait DisplayBackend: Send + Sync {
     /// What `profile` is about to change, for putting it back later.
     async fn snapshot(&self, profile: &GameProfile) -> Result<DisplaySnapshot, AppError>;
 
-    /// Switches for `profile`. `before` was taken for it just now and is already on disk, so
-    /// nothing may be changed that it cannot put back.
+    /// Switches for `profile`. `before` was taken for it just now and is already on disk. When it
+    /// could not put the screen back from how that is now, nothing may be changed.
+    ///
+    /// A failure may leave the screen changed. Whoever called this puts `before` back then, so the
+    /// error says why the switch failed, even if a backend tried to undo that itself.
     async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError>;
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError>;

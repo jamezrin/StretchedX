@@ -13,6 +13,7 @@ use crate::{
     error::AppError,
     process::{ExecutableCaseSensitivity, InFront, ProcessSnapshot},
     storage::RecoveryJournal,
+    switching::{NotSwitched, switch, undoing_all},
 };
 
 /// How long another window has to stay in front before the screen follows, for a game that waits.
@@ -275,16 +276,15 @@ impl<B: DisplayBackend> AutomationEngine<B> {
                 continue;
             };
             let process_ids = matches.get(&profile_id).cloned().unwrap_or_default();
-            if let Some(event) = self.activate(profile, process_ids).await {
-                let is_critical = matches!(event, AutomationEvent::Critical { .. });
-                if matches!(event, AutomationEvent::ApplyFailed { .. }) {
-                    // Once is enough to say so, however often it comes to the front.
-                    self.left_alone.insert(profile_id);
-                }
-                events.push(event);
-                if is_critical {
-                    return events;
-                }
+            let event = self.activate(profile, process_ids).await;
+            let is_critical = matches!(event, AutomationEvent::Critical { .. });
+            if matches!(event, AutomationEvent::ApplyFailed { .. }) {
+                // Once is enough to say so, however often it comes to the front.
+                self.left_alone.insert(profile_id);
+            }
+            events.push(event);
+            if is_critical {
+                return events;
             }
         }
 
@@ -351,49 +351,29 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         &mut self,
         profile: GameProfile,
         process_ids: BTreeSet<u32>,
-    ) -> Option<AutomationEvent> {
-        let capabilities = match self.backend.capabilities().await {
-            Ok(capabilities) => capabilities,
-            Err(error) => {
-                return Some(AutomationEvent::ApplyFailed {
+    ) -> AutomationEvent {
+        let beneath: Vec<_> = self
+            .layers
+            .iter()
+            .map(|layer| &layer.prior_snapshot)
+            .collect();
+        let switched = switch(&self.backend, &self.journal, &profile, &beneath).await;
+        let prior_snapshot = match switched {
+            Ok(before) => before,
+            Err(NotSwitched::Unchanged(error)) => {
+                return AutomationEvent::ApplyFailed {
                     profile_id: profile.id,
                     error,
-                });
+                };
             }
-        };
-
-        if let Err(error) = profile.validate(&capabilities) {
-            return Some(AutomationEvent::ApplyFailed {
-                profile_id: profile.id,
-                error,
-            });
-        }
-
-        let prior_snapshot = match self.backend.snapshot(&profile).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                return Some(AutomationEvent::ApplyFailed {
-                    profile_id: profile.id,
+            Err(NotSwitched::FileBehind(error) | NotSwitched::StillChanged { error, .. }) => {
+                self.paused = true;
+                return AutomationEvent::Critical {
+                    profile_id: Some(profile.id),
                     error,
-                });
+                };
             }
         };
-
-        let snapshots = self.layers.iter().map(|layer| &layer.prior_snapshot);
-        let recovery_baseline = undoing_all(snapshots.chain([&prior_snapshot]));
-        if let Err(error) = recovery_baseline.map_or(Ok(()), |all| self.journal.write(&all)) {
-            return Some(AutomationEvent::ApplyFailed {
-                profile_id: profile.id,
-                error,
-            });
-        }
-
-        if let Err(apply_error) = self.backend.apply(&profile, &prior_snapshot).await {
-            return Some(
-                self.rollback_failed_apply(profile.id, &prior_snapshot, apply_error)
-                    .await,
-            );
-        }
 
         self.switched_for.insert(profile.id);
         self.layers.push(ActiveProfileLayer {
@@ -404,52 +384,9 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             status: ActiveProfileStatus::Active,
         });
 
-        Some(AutomationEvent::Applied {
+        AutomationEvent::Applied {
             profile_id: profile.id,
             process_ids,
-        })
-    }
-
-    async fn rollback_failed_apply(
-        &mut self,
-        profile_id: Uuid,
-        prior_snapshot: &DisplaySnapshot,
-        apply_error: AppError,
-    ) -> AutomationEvent {
-        if let Err(restore_error) = self.backend.restore(prior_snapshot).await {
-            self.paused = true;
-            return AutomationEvent::Critical {
-                profile_id: Some(profile_id),
-                error: AppError::backend(
-                    "apply_and_rollback_failed",
-                    format!(
-                        "Applying the profile failed ({apply_error}); restoring the captured display state also failed ({restore_error})."
-                    ),
-                    restore_error.platform_code.or(apply_error.platform_code),
-                ),
-            };
-        }
-
-        let recovery_result = match self.active_baseline() {
-            Some(baseline) => self.journal.write(&baseline),
-            None => self.journal.clear(),
-        };
-        if let Err(recovery_error) = recovery_result {
-            self.paused = true;
-            return AutomationEvent::Critical {
-                profile_id: Some(profile_id),
-                error: AppError::recovery(
-                    "rollback_recovery_update_failed",
-                    format!(
-                        "The display state was rolled back after an apply failure, but durable recovery state could not be updated: {recovery_error}"
-                    ),
-                ),
-            };
-        }
-
-        AutomationEvent::ApplyFailed {
-            profile_id,
-            error: apply_error,
         }
     }
 
@@ -549,17 +486,4 @@ fn is_in_front(pids: &BTreeSet<u32>, in_front: InFront) -> Option<bool> {
         InFront::Other => Some(false),
         InFront::Unclear | InFront::NotTold => None,
     }
-}
-
-/// The desktop before the first change, with the driver settings that later ones changed. Each layer
-/// only remembers the driver settings that it changes itself.
-fn undoing_all<'a>(
-    mut snapshots: impl Iterator<Item = &'a DisplaySnapshot>,
-) -> Option<DisplaySnapshot> {
-    let mut baseline = snapshots.next()?.clone();
-    for later in snapshots {
-        baseline.also_undo_driver_scaling_of(later);
-        baseline.also_undo_driver_vibrance_of(later);
-    }
-    Some(baseline)
 }

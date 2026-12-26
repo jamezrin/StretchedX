@@ -5,8 +5,8 @@ use stretchedx_lib::backend::windows::conversion::{
     PathRecord, Point, Rational, Rect, RestorePreparation, Size, SourceMode, TargetKey, TargetMode,
     TargetRecord, WindowsDisplaySnapshot, applied_topology_difference, apply_mode_to_target,
     describe_topology, millihertz, mode_refresh_matches, native_scaling_sizes_valid,
-    preferred_rollback_platform_code, prepare_restore, refused_switch, scaling_for_sizes,
-    select_mode, stable_target_id, unrelated_paths_preserved, with_exact_refresh,
+    prepare_restore, refused_switch, scaling_for_sizes, select_mode, stable_target_id, undoing,
+    unrelated_paths_preserved, with_exact_refresh,
 };
 
 fn applied_topology_matches(
@@ -273,15 +273,6 @@ fn native_scaling_requires_identical_source_and_output_sizes() {
         Size::new(2_560, 1_440),
         false,
     ));
-}
-
-#[test]
-fn rollback_platform_status_takes_precedence_over_the_apply_status() {
-    assert_eq!(
-        preferred_rollback_platform_code(Some(87), Some(31)),
-        Some(31)
-    );
-    assert_eq!(preferred_rollback_platform_code(Some(87), None), Some(87));
 }
 
 #[test]
@@ -578,6 +569,34 @@ fn restore_remaps_packed_virtual_desktop_and_target_mode_identities() {
     assert_eq!(remapped.modes[4].adapter_id, adapter(111));
     assert_eq!(remapped.modes[4].id, 70);
     assert_eq!(remapped.modes[4].kind, saved.modes[4].kind);
+}
+
+#[test]
+fn a_failed_switch_goes_back_to_the_saved_desktop_by_todays_names() {
+    let saved = topology();
+    let same = rekeyed_runtime_topology(&saved);
+    assert_eq!(undoing(&saved, &same), Ok(same.clone()));
+
+    let mut changed = same.clone();
+    let ModeRecordKind::Source(source) = &mut changed.modes[0].kind else {
+        unreachable!();
+    };
+    source.width = 1_920;
+    let undo = undoing(&saved, &changed).unwrap();
+    assert_eq!(undo.modes[0].kind, saved.modes[0].kind);
+    assert_eq!(undo.paths[0].target_adapter_id, adapter(111));
+}
+
+#[test]
+fn a_switch_that_nothing_would_undo_is_refused() {
+    let saved = topology();
+    let mut another_monitor = rekeyed_runtime_topology(&saved);
+    another_monitor.targets[1].monitor_device_path = r"\\?\DISPLAY#NEW0003#changed".into();
+
+    assert_eq!(
+        undoing(&saved, &another_monitor),
+        Err(ConversionError::ChangedMonitorSet)
+    );
 }
 
 #[test]

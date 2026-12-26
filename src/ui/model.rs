@@ -29,6 +29,7 @@ use crate::{
     programs::Program,
     rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
     settings::{AppSettings, RestoreShortcut},
+    switching::DESKTOP_NOT_BACK,
     update::{Release, Update},
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
 };
@@ -765,7 +766,7 @@ impl Model {
             this.update(cx, |model, cx| {
                 model.busy = false;
                 match changed {
-                    Some(Err(error)) if error.code() == "manual_apply_and_rollback_failed" => {
+                    Some(Err(error)) if error.code() == DESKTOP_NOT_BACK => {
                         model.report(error, Origin::Restoring, cx);
                     }
                     Some(changed) => model.settled(changed, Origin::Action, cx),

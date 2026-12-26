@@ -1,0 +1,93 @@
+//! Switching the screen for a game in a way that can always be undone.
+
+use crate::{
+    backend::DisplayBackend,
+    domain::{DisplaySnapshot, GameProfile},
+    error::AppError,
+    storage::RecoveryJournal,
+};
+
+/// A switch failed, and so did putting the desktop back.
+pub const DESKTOP_NOT_BACK: &str = "apply_and_rollback_failed";
+
+/// Why the screen was not switched, and what became of the desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotSwitched {
+    /// Everything is as it was.
+    Unchanged(AppError),
+    /// The desktop is back, but the recovery file could not follow.
+    FileBehind(AppError),
+    /// The desktop could not be put back. `saved` describes it, and the recovery file still has it.
+    StillChanged { saved: String, error: AppError },
+}
+
+/// Switches the screen for `profile` and returns what puts it back.
+///
+/// Until this ends, the recovery file has what undoes this switch and the ones `beneath` it, which
+/// are still on. After a switch that failed it has the ones beneath only.
+pub async fn switch(
+    backend: &dyn DisplayBackend,
+    journal: &RecoveryJournal,
+    profile: &GameProfile,
+    beneath: &[&DisplaySnapshot],
+) -> Result<DisplaySnapshot, NotSwitched> {
+    let before = prepare(backend, journal, profile, beneath)
+        .await
+        .map_err(NotSwitched::Unchanged)?;
+    let Err(apply_error) = backend.apply(profile, &before).await else {
+        return Ok(before);
+    };
+
+    if let Err(restore_error) = backend.restore(&before).await {
+        let error = AppError::backend(
+            DESKTOP_NOT_BACK,
+            format!(
+                "Applying the profile failed ({apply_error}); restoring the captured display state also failed ({restore_error})."
+            ),
+            restore_error.platform_code.or(apply_error.platform_code),
+        );
+        let saved = before.summary;
+        return Err(NotSwitched::StillChanged { saved, error });
+    }
+    let updated = match undoing_all(beneath.iter().copied()) {
+        Some(beneath) => journal.write(&beneath),
+        None => journal.clear(),
+    };
+    Err(match updated {
+        Ok(()) => NotSwitched::Unchanged(apply_error),
+        Err(error) => NotSwitched::FileBehind(AppError::recovery(
+            "rollback_recovery_update_failed",
+            format!(
+                "The display state was rolled back after an apply failure ({apply_error}), but durable recovery state could not be updated: {error}"
+            ),
+        )),
+    })
+}
+
+/// Everything that has to be safe before the screen may change.
+async fn prepare(
+    backend: &dyn DisplayBackend,
+    journal: &RecoveryJournal,
+    profile: &GameProfile,
+    beneath: &[&DisplaySnapshot],
+) -> Result<DisplaySnapshot, AppError> {
+    profile.validate(&backend.capabilities().await?)?;
+    let before = backend.snapshot(profile).await?;
+    if let Some(all) = undoing_all(beneath.iter().copied().chain([&before])) {
+        journal.write(&all)?;
+    }
+    Ok(before)
+}
+
+/// The desktop before the first change, with the driver settings that later ones changed. Each
+/// switch only remembers the driver settings that it changes itself.
+pub fn undoing_all<'a>(
+    mut snapshots: impl Iterator<Item = &'a DisplaySnapshot>,
+) -> Option<DisplaySnapshot> {
+    let mut baseline = snapshots.next()?.clone();
+    for later in snapshots {
+        baseline.also_undo_driver_scaling_of(later);
+        baseline.also_undo_driver_vibrance_of(later);
+    }
+    Some(baseline)
+}

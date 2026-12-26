@@ -49,8 +49,8 @@ use super::conversion::{
     PathRecord, Point, Rational, Rect, RefreshPrecision, RestorePreparation, Size, SourceMode,
     TargetKey, TargetMode, TargetRecord, WindowsDisplaySnapshot, applied_topology_difference,
     apply_mode_to_target, describe_topology, exact_topology_semantics_equal, millihertz,
-    native_scaling_sizes_valid, preferred_rollback_platform_code, prepare_restore, refused_switch,
-    scaling_for_sizes, select_mode, with_exact_refresh,
+    native_scaling_sizes_valid, prepare_restore, refused_switch, scaling_for_sizes, select_mode,
+    undoing, with_exact_refresh,
 };
 use crate::{
     backend::{DisplayBackend, choice::SAVED_BY_ANOTHER},
@@ -134,56 +134,25 @@ impl DisplayBackend for WindowsDisplayBackend {
         })
     }
 
-    async fn apply(
-        &self,
-        profile: &GameProfile,
-        _before: &DisplaySnapshot,
-    ) -> Result<(), AppError> {
-        let capabilities = Self::capabilities_value();
-        profile.validate(&capabilities)?;
+    async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError> {
+        profile.validate(&Self::capabilities_value())?;
 
-        let original = capture_snapshot()?;
+        let undo = undoing(&saved_desktop(before)?, &capture_snapshot()?).map_err(does_not_fit)?;
         let switch = Switch::plan(profile)?;
         switch.check()?;
         if switch.already_applied {
             return Ok(());
         }
-        if let Err(apply_error) = apply_native_configuration(&switch.native) {
-            return rollback_after_failure(&original, apply_error);
+        let switched = apply_native_configuration(&switch.native).and_then(|()| switch.verify());
+        if switched.is_err() {
+            undo_at_once(&undo);
         }
-        if let Err(verification_error) = switch.verify() {
-            return rollback_after_failure(&original, verification_error);
-        }
-
-        Ok(())
+        switched
     }
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
-        snapshot.validate()?;
-        if snapshot.backend_id != BACKEND_ID {
-            return Err(AppError::validation(
-                SAVED_BY_ANOTHER,
-                format!(
-                    "Expected a {BACKEND_ID} snapshot, but received {}.",
-                    snapshot.backend_id
-                ),
-            ));
-        }
-
-        let saved: WindowsDisplaySnapshot = serde_json::from_value(snapshot.payload.clone())
-            .map_err(|error| {
-                AppError::validation(
-                    "invalid_windows_snapshot",
-                    format!("The Windows DisplayConfig snapshot is invalid: {error}"),
-                )
-            })?;
-        let current = capture_snapshot()?;
-        let remapped = match prepare_restore(&saved, &current).map_err(|error| {
-            AppError::validation(
-                "unsafe_windows_restore_topology",
-                format!("The saved Windows topology cannot be safely restored: {error}"),
-            )
-        })? {
+        let saved = saved_desktop(snapshot)?;
+        let remapped = match prepare_restore(&saved, &capture_snapshot()?).map_err(does_not_fit)? {
             RestorePreparation::AlreadyRestored => return Ok(()),
             RestorePreparation::Apply(remapped) => remapped,
         };
@@ -191,6 +160,32 @@ impl DisplayBackend for WindowsDisplayBackend {
         validate_native_configuration(&native)?;
         apply_native_configuration(&native)
     }
+}
+
+fn saved_desktop(snapshot: &DisplaySnapshot) -> Result<WindowsDisplaySnapshot, AppError> {
+    snapshot.validate()?;
+    if snapshot.backend_id != BACKEND_ID {
+        return Err(AppError::validation(
+            SAVED_BY_ANOTHER,
+            format!(
+                "Expected a {BACKEND_ID} snapshot, but received {}.",
+                snapshot.backend_id
+            ),
+        ));
+    }
+    serde_json::from_value(snapshot.payload.clone()).map_err(|error| {
+        AppError::validation(
+            "invalid_windows_snapshot",
+            format!("The Windows DisplayConfig snapshot is invalid: {error}"),
+        )
+    })
+}
+
+fn does_not_fit(reason: ConversionError) -> AppError {
+    AppError::validation(
+        "unsafe_windows_restore_topology",
+        format!("The saved Windows topology cannot be safely restored: {reason}"),
+    )
 }
 
 /// A checked request to Windows, built from a profile. Building one changes nothing.
@@ -1111,33 +1106,15 @@ fn set_display_config(
     ensure_long_success(operation, status)
 }
 
-fn rollback_after_failure(
-    original: &WindowsDisplaySnapshot,
-    mut original_error: AppError,
-) -> Result<(), AppError> {
-    let rollback_result = native_from_snapshot(original, Awareness::of(original))
+/// Undoes a switch that failed, without looking at what became of the monitors.
+///
+/// The caller puts the desktop back too, but that is refused while the monitors are not the same as
+/// before. Only this brings back one that the switch itself turned off.
+fn undo_at_once(undo: &WindowsDisplaySnapshot) {
+    let undone = native_from_snapshot(undo, Awareness::of(undo))
         .and_then(|native| apply_native_configuration(&native));
-    match rollback_result {
-        Ok(()) => {
-            original_error
-                .message
-                .push_str(" The previous settings were put back.");
-            Err(original_error)
-        }
-        Err(rollback_error) => Err(AppError::backend(
-            "display_apply_and_rollback_failed",
-            format!(
-                "{} (apply Windows status {:?}). Immediate DisplayConfig rollback also failed: {} (rollback Windows status {:?}).",
-                original_error,
-                original_error.platform_code,
-                rollback_error,
-                rollback_error.platform_code,
-            ),
-            preferred_rollback_platform_code(
-                original_error.platform_code,
-                rollback_error.platform_code,
-            ),
-        )),
+    if let Err(error) = undone {
+        tracing::warn!(%error, "could not undo the switch at once");
     }
 }
 

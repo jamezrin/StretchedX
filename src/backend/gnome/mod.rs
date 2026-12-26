@@ -156,7 +156,6 @@ impl<C: DisplayConfig> DisplayBackend for GnomeBackend<C> {
         })
     }
 
-    /// Callers put `before` back when this fails, so nothing is undone here.
     async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError> {
         profile.validate(&Self::capabilities_value())?;
         let before = saved_layout(before)?;
