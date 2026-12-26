@@ -539,6 +539,10 @@ fn problems_are_told_without_internal_terms() {
             "This game’s monitor isn’t connected.",
         ),
         (
+            AppError::validation("unsafe_windows_restore_topology", "ambiguous"),
+            "The desktop that Stretched X saved doesn’t fit the monitors that are connected now.",
+        ),
+        (
             AppError::validation("invalid_target_display", "no target"),
             "Choose the monitor this game is for.",
         ),

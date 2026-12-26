@@ -417,15 +417,16 @@ pub fn explain(error: &AppError) -> String {
             "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one."
         }
         "display_target_not_found" => NOT_CONNECTED,
+        "unsafe_windows_restore_topology" | "unsafe_gnome_restore_layout" => {
+            "The desktop that Stretched X saved doesn’t fit the monitors that are connected now."
+        }
         "invalid_target_display" => "Choose the monitor this game is for.",
         "unsupported_scaling" => NO_SUCH_SCALING,
         "windows_display_config_failed" => "Windows couldn’t change the screen.",
         "gnome_display_config_failed"
         | "gnome_display_config_unclear"
         | "display_topology_verification_failed" => "The screen couldn’t be changed as asked.",
-        "display_apply_and_rollback_failed" | DESKTOP_NOT_BACK => {
-            "Stretched X couldn’t put your desktop back."
-        }
+        DESKTOP_NOT_BACK => "Stretched X couldn’t put your desktop back.",
         NOT_TURNED_ON => {
             "Stretched X couldn’t turn on full-screen scaling in your graphics driver, so the picture may have black bars."
         }

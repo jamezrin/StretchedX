@@ -395,13 +395,6 @@ pub fn native_scaling_sizes_valid(source_size: Size, output_size: Size, native: 
     !native || source_size == output_size
 }
 
-pub fn preferred_rollback_platform_code(
-    apply_code: Option<i64>,
-    rollback_code: Option<i64>,
-) -> Option<i64> {
-    rollback_code.or(apply_code)
-}
-
 /// Rebinds persisted runtime identifiers to the current devices using monitor device paths.
 pub fn prepare_restore(
     saved: &WindowsDisplaySnapshot,
@@ -502,6 +495,19 @@ pub fn prepare_restore(
     } else {
         Ok(RestorePreparation::Apply(remapped))
     }
+}
+
+/// What undoes a switch from `current`, where `saved` is the desktop to go back to. An error means
+/// that nothing would, so the screen must not be changed.
+pub fn undoing(
+    saved: &WindowsDisplaySnapshot,
+    current: &WindowsDisplaySnapshot,
+) -> Result<WindowsDisplaySnapshot, ConversionError> {
+    Ok(match prepare_restore(saved, current)? {
+        // The same desktop, by the names that Windows has for it now.
+        RestorePreparation::AlreadyRestored => current.clone(),
+        RestorePreparation::Apply(remapped) => remapped,
+    })
 }
 
 #[derive(Clone, Debug)]
