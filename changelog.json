@@ -4,6 +4,10 @@
     "changes": [
       {
         "kind": "new",
+        "text": "On supported Windows monitors, choose HDR on or off for each preset. Your previous HDR setting comes back with your desktop."
+      },
+      {
+        "kind": "new",
         "text": "Save several display presets for one game and choose which one to use before you play. Each preset remembers its monitor and display settings."
       }
     ]

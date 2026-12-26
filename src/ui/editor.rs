@@ -331,11 +331,13 @@ impl Shell {
             })
             .child(self.monitor(page, cx))
             .map(|fields| {
-                let vibrance_driver = (!page.launch_only)
+                let display = (!page.launch_only)
                     .then(|| target_display(&page.game, &page.displays, false))
-                    .flatten()
-                    .and_then(|display| display.vibrance_driver);
-                let Some(vendor) = vibrance_driver else {
+                    .flatten();
+                let fields = fields.when(display.is_some_and(|d| d.hdr.is_some()), |fields| {
+                    fields.child(hdr(page, window, cx))
+                });
+                let Some(vendor) = display.and_then(|d| d.vibrance_driver) else {
                     return fields;
                 };
                 let custom = page.vibrance_choice == VibranceChoice::Custom;
@@ -712,6 +714,24 @@ impl Shell {
     fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut GameProfile)) {
         self.model.update(cx, |model, cx| model.edit(change, cx));
     }
+}
+
+fn hdr(page: &Page, window: &Window, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    let choices = [
+        (None, "Unchanged"),
+        (Some(true), "On"),
+        (Some(false), "Off"),
+    ];
+    let choices = choices.into_iter().map(|(value, label)| {
+        let chosen = page.game.display_settings.hdr == value;
+        segment("hdr", label, chosen, page.usable, window).press(
+            page.usable,
+            cx.listener(move |shell, _, _, cx| {
+                shell.edit(cx, |game| game.display_settings.hdr = value);
+            }),
+        )
+    });
+    group("hdr", "HDR").child(div().flex().flex_wrap().gap(px(4.)).children(choices))
 }
 
 /// When a game has its settings: for as long as it runs, or only while someone is in it.

@@ -434,6 +434,12 @@ pub fn explain(error: &AppError) -> String {
 fn known_problem(error: &AppError) -> Option<&'static str> {
     Some(match error.code() {
         "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
+        "hdr_read_failed" => {
+            "Couldn’t read this monitor’s HDR setting. Check the monitor or leave HDR unchanged."
+        }
+        "hdr_set_failed" | "hdr_not_changed" => {
+            "Couldn’t change HDR on this monitor. Check its HDR settings in Windows."
+        }
         "preset_name_empty" => "Enter a name for the preset.",
         "preset_name_too_long" => "Use a preset name of 40 characters or fewer.",
         "preset_name_taken" => {

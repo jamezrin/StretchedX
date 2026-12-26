@@ -82,6 +82,9 @@ pub struct Display {
     /// Whose graphics driver Stretched X can change color vibrance in for this monitor.
     #[serde(default)]
     pub vibrance_driver: Option<GpuVendor>,
+    /// Current HDR setting, when the backend can read and restore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<bool>,
 }
 
 /// Who made the graphics card that a monitor is connected to.
@@ -112,6 +115,14 @@ pub struct DriverVibrance {
     pub setting: Value,
 }
 
+/// How HDR was set on a monitor before the game started.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HdrState {
+    pub display_id: String,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplaySnapshot {
@@ -127,6 +138,9 @@ pub struct DisplaySnapshot {
     /// changes it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub driver_vibrance: Vec<DriverVibrance>,
+    /// Several games can change HDR on different monitors before the desktop comes back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hdr: Vec<HdrState>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +155,8 @@ struct DisplaySnapshotData {
     driver_scaling: Vec<DriverScaling>,
     #[serde(default)]
     driver_vibrance: Vec<DriverVibrance>,
+    #[serde(default)]
+    hdr: Vec<HdrState>,
 }
 
 impl<'de> Deserialize<'de> for DisplaySnapshot {
@@ -159,6 +175,7 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
             summary: data.summary,
             driver_scaling: data.driver_scaling,
             driver_vibrance: data.driver_vibrance,
+            hdr: data.hdr,
         })
     }
 }
@@ -166,6 +183,19 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
 impl DisplaySnapshot {
     pub fn validate(&self) -> Result<(), AppError> {
         validate_schema_version(self.schema_version)
+    }
+
+    /// Remember the first HDR setting seen for each monitor across overlapping games.
+    pub fn also_undo_hdr_of(&mut self, later: &Self) {
+        for state in &later.hdr {
+            if !self
+                .hdr
+                .iter()
+                .any(|own| own.display_id == state.display_id)
+            {
+                self.hdr.push(state.clone());
+            }
+        }
     }
 
     /// Takes over what `later` remembers of drivers. What was there first counts.
@@ -315,6 +345,7 @@ mod tests {
             summary: "Test snapshot".into(),
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
+            hdr: Vec::new(),
         }
     }
 

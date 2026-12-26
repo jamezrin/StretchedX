@@ -472,9 +472,12 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         }
 
         self.layers.pop();
-        if self.layers.is_empty()
-            && let Err(error) = self.journal.clear()
-        {
+        // A later restore must leave settings alone that only the finished game changed.
+        let updated = match self.active_baseline() {
+            Some(remaining) => self.journal.write(&remaining),
+            None => self.journal.clear(),
+        };
+        if let Err(error) = updated {
             self.paused = true;
             return AutomationEvent::Critical {
                 profile_id: Some(profile_id),

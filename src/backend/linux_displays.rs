@@ -136,6 +136,7 @@ fn displays_from(mut connectors: Vec<Connector>) -> Vec<Display> {
                 scaling_driver: None,
                 scaling_on: false,
                 vibrance_driver: None,
+                hdr: None,
             })
         })
         .collect::<Vec<_>>();

@@ -22,10 +22,14 @@ mod amd;
 #[cfg(windows)]
 mod display_config;
 #[cfg(windows)]
+mod hdr;
+#[cfg(windows)]
 mod nvidia;
 
 #[cfg(windows)]
 pub use display_config::WindowsDisplayBackend;
+#[cfg(windows)]
+pub use hdr::WindowsHdr;
 
 /// The graphics drivers on this computer whose scaling and color vibrance can be changed.
 #[cfg(windows)]

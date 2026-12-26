@@ -291,6 +291,7 @@ async fn copying_a_screen_setup_leaves_programs_permissions_and_automation_to_th
     let expected = rust.display_settings.clone();
     rust.display_settings.use_driver_scaling = true;
     rust.display_settings.color_vibrance = Some(75);
+    rust.display_settings.hdr = Some(true);
     rust.display_settings.keep_desktop_scale = true;
     rust.display_settings.turn_off_other_monitors = true;
     let app = app(backend, vec![rust.clone()], cx);
