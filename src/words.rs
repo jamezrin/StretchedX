@@ -20,6 +20,7 @@ use crate::{
         LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, VibranceProblem, screen_for, target_display,
     },
     storage::RecoveryJournal,
+    switching::DESKTOP_NOT_BACK,
     update::{ChangeKind, Update},
 };
 
@@ -422,9 +423,9 @@ pub fn explain(error: &AppError) -> String {
         "gnome_display_config_failed"
         | "gnome_display_config_unclear"
         | "display_topology_verification_failed" => "The screen couldn’t be changed as asked.",
-        "manual_apply_and_rollback_failed"
-        | "display_apply_and_rollback_failed"
-        | "apply_and_rollback_failed" => "Stretched X couldn’t put your desktop back.",
+        "display_apply_and_rollback_failed" | DESKTOP_NOT_BACK => {
+            "Stretched X couldn’t put your desktop back."
+        }
         NOT_TURNED_ON => {
             "Stretched X couldn’t turn on full-screen scaling in your graphics driver, so the picture may have black bars."
         }

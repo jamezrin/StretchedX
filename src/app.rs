@@ -32,6 +32,7 @@ use crate::{
     programs::{self, Program},
     settings::{AppSettings, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal, load_or_reset},
+    switching::{NotSwitched, switch},
 };
 #[cfg(not(target_os = "windows"))]
 use {crate::backend::choice::SAVED_BY_ANOTHER, async_trait::async_trait};
@@ -615,59 +616,35 @@ impl AppService {
         // Resolve the profile only after display admission so a concurrent
         // save/delete cannot leave this operation using a stale clone.
         let profile = self.profile(profile_id).await?;
-        profile.validate(self.inner.backend.can())?;
 
         let was_paused = self.inner.status.read().await.automation_paused;
         self.set_paused(true).await;
-        let baseline = match self.inner.backend.snapshot(&profile).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
+        let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
+        let baseline = match switch(&self.inner.backend, &journal, &profile, &[]).await {
+            Ok(before) => before,
+            Err(NotSwitched::Unchanged(error)) => {
                 self.set_paused(was_paused).await;
                 self.emit_status().await;
                 return Err(error);
             }
-        };
-        let journal = RecoveryJournal::new(self.inner.paths.recovery_path());
-        if let Err(error) = journal.write(&baseline) {
-            self.set_paused(was_paused).await;
-            self.emit_status().await;
-            return Err(error);
-        }
-        if let Err(apply_error) = self.inner.backend.apply(&profile, &baseline).await {
-            let rollback = self.inner.backend.restore(&baseline).await;
-            if rollback.is_ok() {
-                if let Err(clear_error) = journal.clear() {
-                    self.set_recovery_failure(clear_error.clone()).await;
-                    self.inner
-                        .events
-                        .emit(AppEvent::Critical(clear_error.clone()));
-                    self.emit_status().await;
-                    return Err(clear_error);
-                }
-                self.set_paused(was_paused).await;
+            Err(NotSwitched::FileBehind(error)) => {
+                self.set_recovery_failure(error.clone()).await;
+                self.inner.events.emit(AppEvent::Critical(error.clone()));
                 self.emit_status().await;
-                return Err(apply_error);
+                return Err(error);
             }
-            let rollback_error = rollback.unwrap_err();
-            let critical = AppError::backend(
-                "manual_apply_and_rollback_failed",
-                format!(
-                    "Applying the profile failed ({apply_error}); restoring the captured display state also failed ({rollback_error})."
-                ),
-                rollback_error.platform_code.or(apply_error.platform_code),
-            );
-            {
-                let mut status = self.inner.status.write().await;
-                status.automation_paused = true;
-                status.restore_failed = true;
-                status.recovery = RecoveryState::Active {
-                    summary: baseline.summary,
-                };
+            Err(NotSwitched::StillChanged { saved, error }) => {
+                {
+                    let mut status = self.inner.status.write().await;
+                    status.automation_paused = true;
+                    status.restore_failed = true;
+                    status.recovery = RecoveryState::Active { summary: saved };
+                }
+                self.inner.events.emit(AppEvent::Critical(error.clone()));
+                self.emit_status().await;
+                return Err(error);
             }
-            self.inner.events.emit(AppEvent::Critical(critical.clone()));
-            self.emit_status().await;
-            return Err(critical);
-        }
+        };
 
         let token = Uuid::new_v4();
         let deadline = time::Instant::now() + TEST_DURATION;

@@ -142,6 +142,7 @@ One Rust program with a [GPUI](https://www.gpui.rs) window.
 src/main.rs        start-up, in order
 src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
+  switching.rs     saving the desktop, switching, and undoing a switch that failed
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD

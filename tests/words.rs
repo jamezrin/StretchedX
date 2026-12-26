@@ -10,6 +10,7 @@ use stretchedx_lib::{
     },
     error::AppError,
     rules::choices::VibranceProblem,
+    switching::DESKTOP_NOT_BACK,
     words::{
         Picture, RestoreAction, StatusLine, Tone, diagnostics, explain, game_detail, page_notice,
         picture, restore_action, status_line, test_question, vibrance_problem,
@@ -550,7 +551,7 @@ fn problems_are_told_without_internal_terms() {
             "Windows couldn’t change the screen.",
         ),
         (
-            backend("manual_apply_and_rollback_failed"),
+            backend(DESKTOP_NOT_BACK),
             "Stretched X couldn’t put your desktop back.",
         ),
         (
