@@ -27,7 +27,7 @@ use crate::{
     error::{AppError, ErrorCategory},
     integrations::steam::SteamGame,
     programs::Program,
-    rules::new_game::{NewGame, new_game_profile},
+    rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
     settings::AppSettings,
     update::{Release, Update},
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
@@ -249,6 +249,14 @@ impl Model {
 
     pub fn profiles(&self) -> &[GameProfile] {
         &self.profiles
+    }
+
+    pub fn copy_sources(&self) -> impl Iterator<Item = &GameProfile> {
+        self.profiles.iter().filter(|profile| {
+            self.status
+                .as_ref()
+                .is_some_and(|status| can_copy_settings(profile, status, &self.displays))
+        })
     }
 
     pub fn displays(&self) -> &[Display] {
@@ -566,13 +574,32 @@ impl Model {
     }
 
     pub fn add(&mut self, game: NewGame, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        self.add_with_settings(game, None, cx)
+    }
+
+    pub fn add_with_settings(
+        &mut self,
+        game: NewGame,
+        copy_from: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AppError>> {
         let Some(status) = &self.status else {
             return Task::ready(Ok(()));
         };
-        let profile = match new_game_profile(&game, status, &self.displays) {
+        let mut profile = match new_game_profile(&game, status, &self.displays) {
             Ok(profile) => profile,
             Err(error) => return Task::ready(Err(error)),
         };
+        if let Some(id) = copy_from {
+            // The monitor may have changed since the dialog offered this game.
+            let Some(source) = self.copy_sources().find(|source| source.id == id) else {
+                return Task::ready(Err(AppError::validation(
+                    "copy_source_unavailable",
+                    "These settings are no longer available. Choose another game or a shape.",
+                )));
+            };
+            copy_settings(&mut profile, source);
+        }
         let service = self.service.clone();
         let added = profile.clone();
         let work = ask(
