@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex,
@@ -26,12 +26,15 @@ use crate::{
     },
     domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
     error::AppError,
-    integrations::steam::{SteamDiscovery, SteamGame},
+    integrations::{
+        steam::{SteamDiscovery, SteamGame},
+        steam_icon::find_icon,
+    },
     observability,
     process::{ProcessSnapshot, ProcessSource, ProcessWatcher},
     programs::{self, Program},
     settings::{AppSettings, Pause, SettingsStore},
-    storage::{AppConfigV1, ProfileStore, RecoveryJournal, load_or_reset},
+    storage::{AppConfigV1, PictureStore, ProfileStore, RecoveryJournal, load_or_reset},
     switching::{NotSwitched, switch},
 };
 #[cfg(not(target_os = "windows"))]
@@ -46,6 +49,7 @@ pub struct AppPaths {
     profiles: PathBuf,
     recovery: PathBuf,
     settings: PathBuf,
+    pictures: PathBuf,
     logs: PathBuf,
 }
 
@@ -69,6 +73,7 @@ impl AppPaths {
             profiles: directory.join("profiles.json"),
             recovery: directory.join("recovery.json"),
             settings: directory.join("settings.json"),
+            pictures: directory.join("pictures"),
             logs: observability::log_directory(directory),
         }
     }
@@ -83,6 +88,10 @@ impl AppPaths {
 
     pub fn settings_path(&self) -> &Path {
         &self.settings
+    }
+
+    pub fn pictures_path(&self) -> &Path {
+        &self.pictures
     }
 
     pub fn logs_path(&self) -> &Path {
@@ -274,13 +283,22 @@ impl EventSink for NoopEventSink {
 pub struct FoundGames {
     pub running: Vec<Program>,
     pub steam: Vec<SteamGame>,
+    /// The icons that Steam has of its games, as JPEG files, by their numbers.
+    pub steam_icons: BTreeMap<u32, Vec<u8>>,
     pub errors: Vec<AppError>,
 }
 
 impl FoundGames {
     /// Looks for programs that are running now, and for games installed with Steam.
     pub fn look() -> Self {
-        Self::from_sources(SteamDiscovery::scan_standard(), programs::running)
+        let roots = SteamDiscovery::standard_roots();
+        let found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let app_ids = found.steam.iter().map(|game| game.app_id);
+        let steam_icons = app_ids.filter_map(|id| Some((id, find_icon(&roots, id)?)));
+        Self {
+            steam_icons: steam_icons.collect(),
+            ..found
+        }
     }
 
     /// Keeps whatever was found when one of the sources fails.
@@ -301,6 +319,7 @@ impl FoundGames {
             running,
             steam,
             errors,
+            ..Self::default()
         }
     }
 }
@@ -608,6 +627,10 @@ impl AppService {
         let mut config = store.load()?;
         config.profiles.retain(|profile| profile.id != profile_id);
         store.save(&config)?;
+        let programs = config.profiles.iter();
+        let programs = programs.flat_map(|profile| &profile.game.executable_matchers);
+        self.pictures()
+            .keep_only(programs.map(|program| program.executable_name.as_str()));
         drop(_gate);
         self.refresh_engine_profiles().await
     }
@@ -1368,6 +1391,11 @@ impl AppService {
         let _ = task.cancel.send(true);
         let _ = task.handle.await;
         Some(task.source)
+    }
+
+    /// The pictures of people's games.
+    pub fn pictures(&self) -> PictureStore {
+        PictureStore::new(self.inner.paths.pictures_path())
     }
 
     /// The folder with the log files.

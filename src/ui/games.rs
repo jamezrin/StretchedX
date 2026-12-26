@@ -1,12 +1,14 @@
 //! The list of games.
 
+use std::sync::Arc;
+
 use gpui::{
-    ClickEvent, Context, Div, IntoElement as _, Rgba, Role, SharedString, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Image, ImageFormat, IntoElement as _, RenderImage,
+    Rgba, Role, SharedString, Window, div, img, prelude::*, px, rgb,
 };
 
 use super::{
-    controls::{Press, button, link, row, scroll_area, tile},
+    controls::{Press, TILE, TILE_CORNER, button, link, row, scroll_area, tile},
     shell::{Menu, Page, Shell},
     theme::{self, EDGE, INK, RAIL, RAISE, SIGNAL, SOFT, STRONG},
     title_bar::{RAIL_WIDTH, corner},
@@ -20,10 +22,32 @@ const TILES: [u32; 10] = [
     0x5561c9,
 ];
 
-/// The first letter of a game's name on a tile, which stands for a picture. The colour comes from
-/// the name too, so a game looks the same wherever it is listed.
-pub fn picture_of(name: &str) -> Div {
-    tile(name, tile_colour(name))
+/// The game's picture. Without one, the first letter of its name stands for it on a tile. The colour
+/// of that comes from the name too, so a game looks the same wherever it is listed.
+pub fn picture_of(name: &str, picture: Option<&Arc<RenderImage>>) -> AnyElement {
+    match picture {
+        Some(picture) => img(picture.clone())
+            .debug_selector(|| format!("picture-{name}"))
+            .flex_none()
+            .size(TILE)
+            .rounded(TILE_CORNER)
+            .into_any_element(),
+        None => tile(name, tile_colour(name)).into_any_element(),
+    }
+}
+
+/// Reads a PNG or a JPEG file.
+pub fn decode(file: &[u8], cx: &App) -> Option<Arc<RenderImage>> {
+    let format = if file.starts_with(b"\x89PNG") {
+        ImageFormat::Png
+    } else {
+        ImageFormat::Jpeg
+    };
+    let image = Image::from_bytes(format, file.to_vec());
+    let image = image.to_image_data(cx.svg_renderer());
+    image
+        .inspect_err(|error| tracing::warn!(%error, "could not read a picture"))
+        .ok()
 }
 
 fn tile_colour(name: &str) -> Rgba {
@@ -66,7 +90,8 @@ impl Shell {
                 .status()
                 .map(|status| game_detail(game, status, model.running()));
             let paused = model.watches() && game.paused();
-            (game.id, game.game.name.clone(), detail, paused)
+            let picture = picture_of(&game.game.name, model.picture(game.id));
+            (game.id, game.game.name.clone(), picture, detail, paused)
         });
         let details: Vec<_> = details.collect();
         let can_add = model.ready()
@@ -75,7 +100,7 @@ impl Shell {
                 .is_some_and(|status| missing(status).is_none());
         let has_update = model.update_state().release().is_some();
         let rows = details.into_iter().enumerate();
-        let rows = rows.map(|(index, (id, name, detail, paused))| {
+        let rows = rows.map(|(index, (id, name, picture, detail, paused))| {
             let (about, colour) = detail.map_or_else(
                 || (String::new(), rgb(SOFT)),
                 |detail| (detail.text, theme::tone(detail.tone)),
@@ -95,7 +120,7 @@ impl Shell {
                         row.hover(|style| style.bg(rgb(HOVER)))
                     }
                 })
-                .child(picture_of(&name))
+                .child(picture)
                 .child(two_lines(name, about, colour))
                 .press(
                     true,

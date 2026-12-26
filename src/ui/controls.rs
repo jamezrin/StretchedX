@@ -189,6 +189,10 @@ pub fn switch(id: &'static str, label: impl Into<SharedString>, on: bool) -> Sta
         .child(div().min_w_0().child(label))
 }
 
+/// The picture of a game, or the tile that stands for it.
+pub const TILE: Pixels = px(28.);
+pub const TILE_CORNER: Pixels = px(4.);
+
 /// The first letter of a name on a tile, which stands for a picture.
 pub fn tile(name: &str, colour: gpui::Rgba) -> Div {
     let first = name.trim().graphemes(true).next().unwrap_or("?");
@@ -197,8 +201,8 @@ pub fn tile(name: &str, colour: gpui::Rgba) -> Div {
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(28.))
-        .rounded(px(4.))
+        .size(TILE)
+        .rounded(TILE_CORNER)
         .bg(colour)
         .text_color(rgb(0xffffff))
         .font_weight(FontWeight::BOLD)

@@ -1,22 +1,32 @@
 //! Finding the program a game runs as, whichever launcher it came from.
 
+mod picture;
 #[cfg(windows)]
 mod win32;
 
 use std::{collections::BTreeSet, sync::Arc};
 
 #[cfg(windows)]
-pub use win32::{choose, running};
+pub use win32::{choose, find_picture, running};
 
-#[cfg(not(windows))]
-use crate::error::AppError;
+pub use picture::{Picture, find_picture_in};
+
 use crate::integrations::steam::SteamGame;
+#[cfg(not(windows))]
+use crate::{domain::Game, error::AppError, integrations::steam::SteamDiscovery};
 
 #[cfg(not(windows))]
 pub fn running(steam_games: &[SteamGame]) -> Result<Vec<Program>, AppError> {
     let running = crate::process::running_programs()?.processes;
     let paths = running.into_iter().map(|process| process.executable);
     Ok(linux_games(paths, steam_games))
+}
+
+/// Looks for a picture of the game. Programs for Linux carry no icon, and nothing here reads those
+/// of Windows programs, so it is Steam's.
+#[cfg(not(windows))]
+pub fn find_picture(game: &Game, _running: &BTreeSet<u32>) -> Option<Picture> {
+    picture::steam_picture(game, &SteamDiscovery::standard_roots())
 }
 
 /// Narrows running programs to likely games. Wayland does not tell which programs have a window, so

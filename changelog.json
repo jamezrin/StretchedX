@@ -19,6 +19,10 @@
         "text": "Open Switching history in Settings to see when Stretched X detected a game, changed the screen or restored your desktop, and what went wrong if a switch failed."
       },
       {
+        "kind": "improved",
+        "text": "Your games show their own icon in the list instead of a letter. On Windows it is the icon of the game's program. A game that you added earlier and that is not from Steam gets it the next time you play it."
+      },
+      {
         "kind": "fixed",
         "text": "On GNOME, games you prepared for Gamescope can be changed again after you turn on switching your monitor. Before, choosing their monitor or program could be refused."
       },

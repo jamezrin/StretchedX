@@ -146,10 +146,13 @@ fn browse(
             let chosen = chosen.await;
             // The window may be gone by now, and then nobody waits for the answer.
             let _ = cx.update(|window, cx| match chosen {
-                Ok(Some(program)) => adding.update(cx, |adding, cx| {
-                    adding.add(program.executable_name, window, cx);
-                    window.focus(&adding.more, cx);
-                }),
+                Ok(Some(program)) => {
+                    model.update(cx, |model, _| model.remember_icon(&program));
+                    adding.update(cx, |adding, cx| {
+                        adding.add(program.executable_name, window, cx);
+                        window.focus(&adding.more, cx);
+                    });
+                }
                 Ok(None) => {}
                 Err(error) => model.update(cx, |model, cx| model.complain(error, cx)),
             });
