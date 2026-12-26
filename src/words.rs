@@ -229,6 +229,9 @@ pub fn page_notice(
     };
     let screen = screen_for(profile, displays, &status.capabilities);
     let settings = &profile.display_settings;
+    if !status.capabilities.supports_scaling(settings.scaling_mode) {
+        return bad(NO_SUCH_SCALING.into());
+    }
     let unlisted = |wanted| !screen.modes.is_empty() && !screen.has_size(wanted);
     if status.capabilities.takes_unlisted_game_sizes() && unlisted(settings.game_resolution) {
         return bad(format!(
@@ -250,6 +253,7 @@ pub fn page_notice(
 }
 
 const NOT_CONNECTED: &str = "This game’s monitor isn’t connected.";
+const NO_SUCH_SCALING: &str = "This game’s scaling isn’t available here. Choose another one.";
 
 /// How a game will look on its monitor.
 #[derive(Clone, Debug, PartialEq)]
@@ -412,6 +416,8 @@ pub fn explain(error: &AppError) -> String {
             "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one."
         }
         "display_target_not_found" => NOT_CONNECTED,
+        "invalid_target_display" => "Choose the monitor this game is for.",
+        "unsupported_scaling" => NO_SUCH_SCALING,
         "windows_display_config_failed" => "Windows couldn’t change the screen.",
         "gnome_display_config_failed"
         | "gnome_display_config_unclear"

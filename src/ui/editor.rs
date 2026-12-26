@@ -433,7 +433,10 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let settings = &page.game.display_settings;
         // At the monitor's own size nothing is scaled. What it would be is shown anyway.
-        let now = if settings.game_resolution == settings.output_resolution {
+        // A scaling that is not there is not replaced here, as the game would not get another.
+        let now = if settings.game_resolution == settings.output_resolution
+            && page.can.supports_scaling(settings.scaling_mode)
+        {
             shaped_scaling(settings.scaling_mode, &page.can)
         } else {
             settings.scaling_mode

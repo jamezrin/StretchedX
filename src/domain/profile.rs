@@ -79,9 +79,24 @@ impl GameProfile {
         !self.automation_rules.apply_on_process_start
     }
 
-    pub fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
+    /// Whether this makes sense on any computer, so that it can be saved.
+    ///
+    /// It may ask for what cannot be done here. A game is kept when someone changes how games are
+    /// shown, and then every choice saves itself while others are still missing.
+    pub fn validate_for_saving(&self) -> Result<(), AppError> {
         validate_schema_version(self.schema_version)?;
-        self.display_settings.validate(capabilities)?;
+        if self.game.name.trim().is_empty() {
+            return Err(AppError::validation(
+                "invalid_game_name",
+                "A game profile needs a game name.",
+            ));
+        }
+        self.display_settings.validate()
+    }
+
+    /// Whether a game can be shown like this with `capabilities`.
+    pub fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
+        self.validate_for_saving()?;
 
         // Schema v1 keeps the field for native backends, but launch wrappers such as
         // Gamescope configure a game process and intentionally have no physical target.
@@ -92,14 +107,7 @@ impl GameProfile {
             ));
         }
 
-        if self.game.name.trim().is_empty() {
-            return Err(AppError::validation(
-                "invalid_game_name",
-                "A game profile needs a game name.",
-            ));
-        }
-
-        Ok(())
+        self.display_settings.validate_for(capabilities)
     }
 }
 
@@ -138,7 +146,7 @@ impl DisplaySettings {
         self.scaling_mode == ScalingMode::Stretch && self.game_resolution != self.output_resolution
     }
 
-    fn validate(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
+    fn validate(&self) -> Result<(), AppError> {
         if !self.game_resolution.is_valid() || !self.output_resolution.is_valid() {
             return Err(AppError::validation(
                 "invalid_resolution",
@@ -153,6 +161,20 @@ impl DisplaySettings {
             ));
         }
 
+        if self
+            .color_vibrance
+            .is_some_and(|level| level > MAX_VIBRANCE)
+        {
+            return Err(AppError::validation(
+                "invalid_color_vibrance",
+                "Color vibrance must be between 0 and 100 percent.",
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn validate_for(&self, capabilities: &BackendCapabilities) -> Result<(), AppError> {
         if !capabilities.supports_scaling(self.scaling_mode) {
             return Err(AppError::unsupported(
                 "unsupported_scaling",
@@ -178,16 +200,6 @@ impl DisplaySettings {
             return Err(AppError::unsupported(
                 "unsupported_refresh_rate",
                 "The selected display backend cannot set refresh rate.",
-            ));
-        }
-
-        if self
-            .color_vibrance
-            .is_some_and(|level| level > MAX_VIBRANCE)
-        {
-            return Err(AppError::validation(
-                "invalid_color_vibrance",
-                "Color vibrance must be between 0 and 100 percent.",
             ));
         }
 

@@ -109,7 +109,7 @@ This needs no Gamescope and no launch options, and works for games from any laun
 3. On the game's page, select **Test for 15 seconds**. If you see black bars, change the aspect ratio in your monitor's own menu. GNOME has no setting for it.
 4. Stretched X has to be running while you play. Closing its window quits and puts your desktop back, unless you turn on **Keep running when I close the window** in **Settings**. There is no icon to show that it runs: open it again to see the window.
 
-Games you prepared for Gamescope are kept. They only need a program and a monitor chosen. If your desktop is scaled, it goes to 100% during a game, so that the game gets all its pixels. **Keep my desktop’s scale during the game** on the game's page turns that off. With more than one monitor, the page can also turn the others off during the game.
+Games you prepared for Gamescope are kept. They only need a program and a monitor chosen. **Fit**, **Fill** and **Integer** are not there on GNOME, so a game that had one of them gets **Stretch** when you choose its monitor. If your desktop is scaled, it goes to 100% during a game, so that the game gets all its pixels. **Keep my desktop’s scale during the game** on the game's page turns that off. With more than one monitor, the page can also turn the others off during the game.
 
 **Start when I sign in** in **Settings** lets Stretched X watch for your games from the start, without a window. Open it to see the window.
 

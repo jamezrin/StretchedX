@@ -183,7 +183,7 @@ impl DisplayBackend for GamescopeBackend {
         )?;
         require(
             self.capabilities.supports_scaling(settings.scaling_mode),
-            "unsupported_scaling",
+            "unsupported_gamescope_scaling",
             "This Gamescope installation does not support the selected scaling mode.",
         )?;
         if settings.fullscreen {

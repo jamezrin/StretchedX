@@ -2,6 +2,14 @@
 
 use crate::domain::{BackendCapabilities, DisplayMode, DisplaySettings, Resolution, ScalingMode};
 
+const SCALING_PREFERENCE: [ScalingMode; 5] = [
+    ScalingMode::Native,
+    ScalingMode::Stretch,
+    ScalingMode::Fit,
+    ScalingMode::Fill,
+    ScalingMode::Integer,
+];
+
 /// Real modes are rounded, such as 1366×768 for 16:9, so shapes match within one percent.
 const ASPECT_TOLERANCE: f64 = 0.01;
 
@@ -125,12 +133,27 @@ pub fn derive_shape(settings: &DisplaySettings, screen: &Screen) -> Shape {
         .map_or(Shape::Custom, Shape::Aspect)
 }
 
+/// The first choice for a game that has none, or `None` where nothing can be scaled.
+pub fn preferred_scaling(can: &BackendCapabilities) -> Option<ScalingMode> {
+    SCALING_PREFERENCE
+        .into_iter()
+        .find(|mode| can.supports_scaling(*mode))
+}
+
+/// Gamescope has scalings that no monitor has, so a game that was prepared for it may need another.
+fn supported_scaling(current: ScalingMode, can: &BackendCapabilities) -> ScalingMode {
+    if can.supports_scaling(current) {
+        return current;
+    }
+    preferred_scaling(can).unwrap_or(current)
+}
+
 /// Native scaling cannot change a picture's shape, so another mode has to take over from it.
 pub fn shaped_scaling(current: ScalingMode, can: &BackendCapabilities) -> ScalingMode {
-    match current {
+    match supported_scaling(current, can) {
         ScalingMode::Native if can.scaling_stretch => ScalingMode::Stretch,
         ScalingMode::Native if can.scaling_fit => ScalingMode::Fit,
-        _ => current,
+        supported => supported,
     }
 }
 
@@ -150,7 +173,7 @@ pub fn apply_shape(
     };
     let scaling_mode = match shape {
         Shape::Native if can.scaling_native => ScalingMode::Native,
-        Shape::Native => settings.scaling_mode,
+        Shape::Native => supported_scaling(settings.scaling_mode, can),
         _ => shaped_scaling(settings.scaling_mode, can),
     };
     let settings = DisplaySettings {
@@ -171,7 +194,7 @@ pub fn with_sizes(
     can: &BackendCapabilities,
 ) -> DisplaySettings {
     let scaling_mode = if game == output {
-        settings.scaling_mode
+        supported_scaling(settings.scaling_mode, can)
     } else {
         shaped_scaling(settings.scaling_mode, can)
     };

@@ -5,7 +5,7 @@ mod support;
 use gpui::TestAppContext;
 use stretchedx_lib::{
     app::{BackendDescriptor, BackendKind, FoundGames},
-    domain::{BackendCapabilities, Display, DisplayMode, GameProfile},
+    domain::{BackendCapabilities, Display, DisplayMode, GameProfile, ScalingMode},
     ui::model::{Command, System},
 };
 use support::{
@@ -230,6 +230,88 @@ async fn a_game_prepared_for_gamescope_is_watched_once_that_is_possible(cx: &mut
     screen.until(cx, |model| !model.saving()).await;
 
     assert!(screen.on_disk()[0].enabled);
+}
+
+#[gpui::test]
+async fn a_game_prepared_for_gamescope_only_needs_a_program_and_a_monitor(cx: &mut TestAppContext) {
+    for monitor_first in [true, false] {
+        let mut prepared = rust();
+        prepared.game.executable_matchers.clear();
+        prepared.enabled = false;
+        // Gamescope draws on whichever monitor there is, and has scalings that GNOME has not.
+        prepared.target_display_id.clear();
+        prepared.display_settings.scaling_mode = ScalingMode::Fit;
+        let switches = gnome();
+        let backend = FakeBackend {
+            alternative: Some(Box::new(switches.clone())),
+            ..either()
+        };
+        let screen = open_with(linux(), backend, vec![prepared], cx).await;
+        let mut view = switch_the_monitor(&screen, cx).await;
+
+        for monitor in [monitor_first, !monitor_first] {
+            if monitor {
+                view.press("monitor");
+                view.press("monitor-0");
+            } else {
+                view.press("Program name");
+                view.cx.simulate_input("RustClient");
+                view.press("add-typed-program");
+            }
+            screen.until(cx, |model| !model.saving()).await;
+            assert!(!view.has("problem"), "monitor first: {monitor_first}");
+        }
+
+        let [game] = screen.on_disk().try_into().unwrap();
+        assert_eq!(game.target_display_id, "display-1");
+        assert_eq!(
+            game.game.executable_matchers[0].executable_name,
+            "RustClient"
+        );
+        assert!(game.enabled);
+        view.press("test");
+        screen.until(cx, |model| model.countdown().is_some()).await;
+        let shown = switches.applied.lock().unwrap()[0].clone();
+        assert_eq!(shown.game_resolution, size(1920, 1440));
+        assert_eq!(shown.scaling_mode, ScalingMode::Stretch);
+        view.cx.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+async fn a_scaling_chosen_for_gamescope_has_to_be_chosen_again(cx: &mut TestAppContext) {
+    const MISSING: &str = "This game’s scaling isn’t available here. Choose another one.";
+    // Also at the monitor's own size, where nothing is scaled.
+    for native in [false, true] {
+        let mut prepared = rust();
+        prepared.display_settings.scaling_mode = ScalingMode::Fit;
+        if native {
+            prepared.display_settings.game_resolution = size(2560, 1440);
+            prepared.display_settings.refresh_rate_millihertz = None;
+        }
+        let screen = open_with(linux(), either(), vec![prepared], cx).await;
+        assert!(!screen.window(cx).says(MISSING));
+        let mut view = switch_the_monitor(&screen, cx).await;
+        let stretch = |view: &mut View| {
+            let nodes = view.nodes();
+            let stretch = nodes.iter().find(|node| node.text == "Stretch");
+            stretch.expect("there is no Stretch").on
+        };
+        assert!(view.says(MISSING) && !stretch(&mut view));
+
+        // It does not stand in the way of anything else.
+        view.press("switch-on-start");
+        screen.until(cx, |model| !model.saving()).await;
+        assert!(!view.has("problem"));
+        assert!(screen.on_disk()[0].paused());
+
+        view.press("scaling-Stretch");
+        screen.until(cx, |model| !model.saving()).await;
+        assert!(!view.says(MISSING) && stretch(&mut view));
+        let saved = &screen.on_disk()[0].display_settings;
+        assert_eq!(saved.scaling_mode, ScalingMode::Stretch);
+        view.cx.update(|window, _| window.remove_window());
+    }
 }
 
 #[gpui::test]
