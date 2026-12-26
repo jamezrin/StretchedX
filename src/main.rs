@@ -29,6 +29,10 @@ use stretchedx_lib::{
 };
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("launch")) {
+        return stretchedx_lib::launch::wrap(std::env::args_os().skip(2).collect());
+    }
     match start() {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {

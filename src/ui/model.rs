@@ -205,6 +205,9 @@ pub struct Model {
     /// The icons of programs that someone chose since the app started, by their names in lower case.
     icons: BTreeMap<String, Arc<Vec<u8>>>,
     running: BTreeSet<Uuid>,
+    program_path: Option<std::path::PathBuf>,
+    launching: BTreeSet<Uuid>,
+    children: BTreeSet<Uuid>,
     selected: Option<Uuid>,
     problem: Option<Problem>,
     problems: Vec<AppError>,
@@ -243,6 +246,9 @@ impl Model {
             looks: BTreeMap::new(),
             icons: BTreeMap::new(),
             running: BTreeSet::new(),
+            program_path: std::env::current_exe().ok(),
+            launching: BTreeSet::new(),
+            children: BTreeSet::new(),
             selected: None,
             problem: None,
             problems: Vec::new(),
@@ -319,6 +325,84 @@ impl Model {
     /// The games that automation switched for. One that is being tested is not among them.
     pub fn running(&self) -> &BTreeSet<Uuid> {
         &self.running
+    }
+
+    pub fn dynamic_options(&self) -> Option<String> {
+        crate::launch::steam_options(
+            self.program_path.as_deref()?,
+            self.selected()?.game.steam_app_id?,
+        )
+    }
+
+    pub fn launching(&self, id: Uuid) -> bool {
+        self.launching.contains(&id)
+    }
+
+    pub fn playing(&self, id: Uuid) -> bool {
+        self.running.contains(&id) || self.children.contains(&id)
+    }
+
+    pub fn launch(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        if self.playing(id) || !self.launching.insert(id) {
+            return;
+        }
+        let saved = self.save(cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let request = if saved.await.is_ok() {
+                this.update(cx, |model, _| {
+                    if model.playing(id) {
+                        return None;
+                    }
+                    crate::launch::Request::for_game(
+                        find(&model.saved_profiles, id)?,
+                        model.status()?,
+                    )
+                })
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            match request {
+                Some(crate::launch::Request::Steam(url)) => {
+                    let _ = this.update(cx, |_, cx| cx.open_url(&url));
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                }
+                Some(crate::launch::Request::Standalone { profile, wrapped }) => {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { crate::launch::start(&profile, wrapped) })
+                        .await;
+                    match result {
+                        Ok(mut child) => {
+                            let (tx, rx) = futures::channel::oneshot::channel();
+                            // Waiting must not hold up the UI or runtime shutdown.
+                            std::thread::spawn(move || {
+                                let _ = child.wait();
+                                let _ = tx.send(());
+                            });
+                            let _ = this.update(cx, |model, cx| {
+                                model.children.insert(id);
+                                cx.notify();
+                            });
+                            let _ = rx.await;
+                        }
+                        Err(error) => {
+                            let _ = this.update(cx, |model, cx| model.complain(error, cx));
+                        }
+                    }
+                }
+                None => {}
+            }
+            let _ = this.update(cx, |model, cx| {
+                model.launching.remove(&id);
+                model.children.remove(&id);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn selected(&self) -> Option<&GameProfile> {
@@ -536,7 +620,7 @@ impl Model {
         self.edit_game(id, change, cx);
     }
 
-    fn edit_game(
+    pub(super) fn edit_game(
         &mut self,
         id: Uuid,
         change: impl FnOnce(&mut GameProfile),
@@ -739,6 +823,15 @@ impl Model {
         copy_from: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AppError>> {
+        self.add_program(game, copy_from, None, cx)
+    }
+    pub(super) fn add_program(
+        &mut self,
+        game: NewGame,
+        copy_from: Option<Uuid>,
+        path: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AppError>> {
         let Some(status) = &self.status else {
             return Task::ready(Ok(()));
         };
@@ -746,6 +839,14 @@ impl Model {
             Ok(profile) => profile,
             Err(error) => return Task::ready(Err(error)),
         };
+        if profile.game.steam_app_id.is_none() {
+            profile.game.launch = path.map(|path| {
+                Box::new(crate::domain::profile::LaunchProgram {
+                    path,
+                    arguments: Vec::new(),
+                })
+            });
+        }
         if let Some(id) = copy_from {
             // The monitor may have changed since the dialog offered this game.
             let Some(source) = self.copy_sources().find(|source| source.id == id) else {

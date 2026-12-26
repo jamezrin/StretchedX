@@ -51,6 +51,7 @@ fn game(name: &str) -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: "game.exe".into(),
             }],
+            launch: None,
             artwork: None,
         },
         target_display_id: "main".into(),

@@ -269,3 +269,39 @@ impl RenderOnce for ProgramsField {
             })
     }
 }
+
+pub(super) fn pick_launch_program(
+    model: &super::model::Model,
+    window: &Window,
+    cx: &gpui::App,
+) -> futures::future::BoxFuture<
+    'static,
+    Result<Option<crate::programs::Program>, crate::error::AppError>,
+> {
+    if let Some(choose) = model.choose_program() {
+        return choose(window, None);
+    }
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Choose program".into()),
+    });
+    Box::pin(async move {
+        let failed = || {
+            crate::error::AppError::validation("picker_failed", "The program picker couldn’t open.")
+        };
+        let Some(path) = paths
+            .await
+            .map_err(|_| failed())?
+            .map_err(|_| failed())?
+            .and_then(|mut paths| paths.pop())
+        else {
+            return Ok(None);
+        };
+        let mut program =
+            crate::programs::Program::at(path.to_str().ok_or_else(failed)?, None, None, &[]);
+        program.picked_path = Some(path);
+        Ok(Some(program))
+    })
+}

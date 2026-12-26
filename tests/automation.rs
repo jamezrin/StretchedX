@@ -160,6 +160,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: executable.into(),
             }],
+            launch: None,
             artwork: None,
         },
         target_display_id: "display-1".into(),

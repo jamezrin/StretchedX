@@ -455,6 +455,7 @@ async fn a_game_is_paused_and_resumed_on_its_page(cx: &mut TestAppContext) {
 
 fn program(name: &str) -> Program {
     Program {
+        picked_path: None,
         name: name.into(),
         executable_name: name.into(),
         icon: None,
@@ -1136,4 +1137,17 @@ async fn each_preset_can_turn_hdr_on_off_or_leave_it_alone(cx: &mut TestAppConte
     let mut view = screen.window(cx);
     view.press("hdr-Unchanged");
     assert_eq!(saved(&screen, cx).await.display_settings.hdr, None);
+}
+
+#[gpui::test]
+async fn launching_through_steam_waits_for_the_saved_shape(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Example")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Native");
+    view.press("launch-game");
+    assert!(view.says_exactly("Launching…"));
+    let profile = saved(&screen, cx).await;
+    assert_eq!(profile.display_settings.game_resolution, size(2560, 1440));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }

@@ -29,7 +29,6 @@ use crate::{
         Resolution, ScalingMode,
     },
     error::AppError,
-    integrations::steam::launch_url,
     rules::{
         choices::{
             VibranceChoice, derive_vibrance_choice, monitor_sizes, rate_choices, screen_for,
@@ -262,6 +261,9 @@ impl Shell {
         let can_test = !model.busy()
             && restore_action(status).is_none()
             && target_display(game, model.displays(), page.launch_only).is_some();
+        let dynamic = model.dynamic_options();
+        let playing = model.playing(game.id);
+        let pending = model.launching(game.id);
         let saving = model.saving();
 
         let mut parts = vec![head(&page, cx).into_any_element()];
@@ -274,25 +276,72 @@ impl Shell {
         }));
         parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
         parts.push(self.fields(&page, window, cx).into_any_element());
-        parts.push(match &launch {
-            Some(options) => launch_options(&page.game.game.name, options, cx).into_any_element(),
-            None => self.automatic(&page, window, cx).into_any_element(),
-        });
+        let steam = page.game.game.steam_app_id;
+        let target = steam.is_some() || page.game.game.launch.is_some();
+        let mut actions = div();
+        if let Some(options) = &launch {
+            if steam.is_some() {
+                let line = options
+                    .clone()
+                    .map(|fallback| dynamic.clone().unwrap_or(fallback));
+                let mut setup = launch_options(&page.game.game.name, &line, dynamic.is_some(), cx);
+                if dynamic.is_some()
+                    && let Ok(options) = options
+                {
+                    setup = setup
+                        .child(text!("Static options · Copy again after changing settings"))
+                        .child(text!(options.clone()))
+                        .child(copy_button(
+                            "copy-static",
+                            "Copy static options",
+                            Some(options.clone()),
+                            cx,
+                        ));
+                }
+                parts.push(setup.into_any_element());
+                actions = actions.child(copy_button(
+                    "copy-launch-options",
+                    "Copy launch options",
+                    line.ok(),
+                    cx,
+                ));
+            }
+        } else {
+            parts.push(self.automatic(&page, window, cx).into_any_element());
+            actions = for_the_screen(can_test, cx);
+        }
+        if steam.is_none() && target {
+            parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
+        }
+        let label = if playing {
+            "Running"
+        } else if pending {
+            "Launching…"
+        } else if target {
+            "Launch game"
+        } else {
+            "Choose program"
+        };
+        actions = actions.child(foot_primary("launch-game", label).press(
+            !playing && !pending,
+            cx.listener(move |shell, _, window, cx| {
+                if target {
+                    shell.model.update(cx, Model::launch)
+                } else {
+                    choose_target(shell, window, cx)
+                }
+            }),
+        ));
         let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
             body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
         });
-        let copied =
-            matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied);
+        let copied = matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied || dynamic.as_ref()==Some(copied));
         let said = if saving {
             "Saving…"
         } else if copied {
             "Copied to the clipboard"
         } else {
             "All changes saved"
-        };
-        let actions = match launch {
-            Some(options) => for_steam(page.game.game.steam_app_id, options.ok(), cx),
-            None => for_the_screen(can_test, cx),
         };
         div()
             .size_full()
@@ -772,31 +821,176 @@ fn foot(said: &'static str, actions: Div) -> impl IntoElement {
 }
 
 fn for_the_screen(can_test: bool, cx: &Context<Shell>) -> Div {
-    div().child(foot_primary("test", "Test for 15 seconds").press(
+    div().child(foot_outlined("test", "Test for 15 seconds").press(
         can_test,
         cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
     ))
 }
 
-fn for_steam(app_id: Option<u32>, options: Option<String>, cx: &Context<Shell>) -> Div {
-    let link = app_id.and_then(launch_url);
-    div()
-        .children(link.map(|link| {
-            foot_outlined("open-in-steam", "Open in Steam").press(
-                true,
-                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| cx.open_url(&link),
-            )
-        }))
-        .child(
-            foot_primary("copy-launch-options", "Copy launch options").press(
-                options.is_some(),
-                cx.listener(move |shell, _, _, cx| {
-                    if let Some(options) = &options {
-                        shell.copy(options.clone(), cx);
-                    }
-                }),
+fn choose_target(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let model = shell.model.clone();
+    let Some(id) = model.read(cx).selected().map(|p| p.id) else {
+        return;
+    };
+    let choice = super::programs::pick_launch_program(model.read(cx), window, cx);
+    cx.spawn(async move |_, cx| {
+        let result = choice.await;
+        model.update(cx, |model, cx| match result {
+            Ok(Some(program)) => {
+                if let Some(path) = program.picked_path {
+                    model.edit_game(
+                        id,
+                        |profile| {
+                            let game = &mut profile.game;
+                            if game.executable_matchers.is_empty() {
+                                game.executable_matchers.push(ExecutableMatcher {
+                                    executable_name: program.executable_name,
+                                });
+                            }
+                            let arguments = game
+                                .launch
+                                .take()
+                                .map(|target| target.arguments)
+                                .unwrap_or_default();
+                            game.launch = Some(Box::new(crate::domain::profile::LaunchProgram {
+                                path,
+                                arguments,
+                            }));
+                        },
+                        cx,
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(error) => model.complain(error, cx),
+        });
+    })
+    .detach();
+}
+
+fn program_fields(
+    page: &Page,
+    model: &gpui::Entity<Model>,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Div {
+    use super::text_field::{TextField, TextFieldEvent};
+    let mut fields = div().flex().flex_col().gap(px(8.));
+    let Some(target) = &page.game.game.launch else {
+        return fields;
+    };
+    let id = page.game.id;
+    let name = target
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    fields = fields.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().min_w_0().truncate().child(text!(name)))
+            .child(
+                foot_outlined("change-program", "Change program")
+                    .press(page.usable, cx.listener(choose_click)),
             ),
-        )
+    );
+    if !page.usable {
+        return fields;
+    }
+    for (index, value) in target.arguments.iter().enumerate() {
+        let key =
+            gpui::SharedString::from(format!("argument-{id}-{}-{index}", target.arguments.len()));
+        let model = model.clone();
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            let field = cx.new(|cx| {
+                let mut field =
+                    TextField::new(format!("Argument {}", index + 1), "Launch argument", cx);
+                field.set_text(value.clone(), cx);
+                field
+            });
+            cx.subscribe(&field, move |_, field, event, cx| {
+                if *event == TextFieldEvent::Changed {
+                    let text = field.read(cx).text().to_owned();
+                    model.update(cx, |model, cx| {
+                        model.edit_game(
+                            id,
+                            |profile| {
+                                if let Some(value) = profile
+                                    .game
+                                    .launch
+                                    .as_mut()
+                                    .and_then(|t| t.arguments.get_mut(index))
+                                {
+                                    *value = text;
+                                }
+                            },
+                            cx,
+                        )
+                    });
+                }
+            })
+            .detach();
+            field
+        });
+        let field = state.read(cx).clone();
+        fields = fields.child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().flex_1().child(field))
+                .child(
+                    outlined(
+                        ("remove-argument", index),
+                        format!("Remove argument {}", index + 1),
+                    )
+                    .press(
+                        true,
+                        cx.listener(move |shell, _, _, cx| {
+                            shell.edit(cx, |p| {
+                                if let Some(target) = &mut p.game.launch
+                                    && index < target.arguments.len()
+                                {
+                                    target.arguments.remove(index);
+                                }
+                            });
+                        }),
+                    ),
+                ),
+        );
+    }
+    fields.child(link("add-argument", "Add argument", SOFT).press(
+        true,
+        cx.listener(|shell, _, _, cx| {
+            shell.edit(cx, |p| {
+                if let Some(target) = &mut p.game.launch {
+                    target.arguments.push(String::new());
+                }
+            });
+        }),
+    ))
+}
+
+fn choose_click(shell: &mut Shell, _: &ClickEvent, window: &mut Window, cx: &mut Context<Shell>) {
+    choose_target(shell, window, cx)
+}
+
+fn copy_button(
+    id: &'static str,
+    label: &'static str,
+    options: Option<String>,
+    cx: &Context<Shell>,
+) -> Stateful<Div> {
+    foot_outlined(id, label).press(
+        options.is_some(),
+        cx.listener(move |shell, _, _, cx| {
+            if let Some(options) = &options {
+                shell.copy(options.clone(), cx);
+            }
+        }),
+    )
 }
 
 fn foot_outlined(id: &'static str, label: &'static str) -> Stateful<Div> {
@@ -811,8 +1005,9 @@ fn foot_primary(id: &'static str, label: &'static str) -> Stateful<Div> {
 fn launch_options(
     name: &str,
     options: &Result<String, AppError>,
+    dynamic: bool,
     cx: &gpui::App,
-) -> impl IntoElement + use<> {
+) -> Div {
     let command = div()
         .debug_selector(|| "launch-options".into())
         .px(px(11.))
@@ -833,11 +1028,13 @@ fn launch_options(
         .pt(px(13.))
         .border_t_1()
         .border_color(rgb(LINE))
-        .children(
-            options
-                .is_ok()
-                .then(|| text!(format!("Paste this into {name}’s launch options in Steam"))),
-        )
+        .children(options.is_ok().then(|| {
+            text!(if dynamic {
+                format!("Paste this once into {name}’s launch options in Steam")
+            } else {
+                format!("Paste this into {name}’s launch options in Steam after each change")
+            })
+        }))
         .child(command)
 }
 
@@ -1309,7 +1506,7 @@ fn in_the_middle(title: &'static str, about: &'static str) -> Div {
 
 fn no_games(launch_only: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let invitation = if launch_only {
-        "Add a Steam game to choose its shape and get the launch options for it."
+        "Choose a Steam game or a program to run with Gamescope."
     } else {
         "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
     };

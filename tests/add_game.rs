@@ -85,6 +85,7 @@ impl Computer {
 
 fn program(name: &str, executable: &str, steam_app_id: Option<u32>) -> Program {
     Program {
+        picked_path: None,
         name: name.into(),
         executable_name: executable.into(),
         icon: None,
@@ -615,7 +616,7 @@ async fn only_offers_steam_games_where_programs_cannot_be_watched(cx: &mut TestA
     let screen = open_with(system, gamescope(vec![monitor()]), Vec::new(), cx).await;
     let mut view = add_game(&screen, cx).await;
     assert_eq!(view.focus(), "Search Steam games");
-    assert!(!view.has("browse-for-game"));
+    assert!(view.has("browse-for-game"));
 
     view.cx.simulate_input("zelda");
     assert!(view.says("Nothing matches. Check that the game is installed with Steam."));
@@ -819,4 +820,23 @@ async fn adding_a_running_game_during_a_pause_does_not_warn_of_an_immediate_chan
     let mut view = add_game(&screen, cx).await;
     view.press("found-Diablo IV.exe");
     assert!(!view.has("changes-now"));
+}
+
+#[gpui::test]
+async fn choosing_a_standalone_program_keeps_the_path_separate_from_the_watched_name(
+    cx: &mut TestAppContext,
+) {
+    let computer = Computer::new(vec![]);
+    let screen = open_with(computer.system(), gamescope(vec![monitor()]), vec![], cx).await;
+    let mut view = add_game(&screen, cx).await;
+    let path = std::env::temp_dir().join("My Games").join("example");
+    let mut target = program("Example", "example", None);
+    target.picked_path = Some(path.clone());
+    computer.picks(target);
+    view.press("browse-for-game");
+    view.press("add-checked-game");
+    let game = saved(&screen, cx).await.game;
+    assert_eq!(game.launch.unwrap().path, path);
+    assert_eq!(game.executable_matchers[0].executable_name, "example");
+    assert_eq!(game.steam_app_id, None);
 }

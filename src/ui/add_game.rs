@@ -63,6 +63,7 @@ pub struct AddGame {
 
 /// The game as it would be added.
 struct Draft {
+    path: Option<std::path::PathBuf>,
     name: Entity<TextField>,
     steam_app_id: Option<u32>,
     programs: Vec<String>,
@@ -182,7 +183,10 @@ impl AddGame {
         let games = self.model.read(cx).profiles();
         match added_profile(games, steam_app_id, Some(&executable_name)) {
             Some(id) => cx.emit(AddGameEvent::Chosen(id)),
-            None => self.check(name, steam_app_id, vec![executable_name], window, cx),
+            None => {
+                self.check(name, steam_app_id, vec![executable_name], window, cx);
+                self.edit(cx, |draft| draft.path = program.picked_path);
+            }
         }
     }
 
@@ -243,6 +247,7 @@ impl AddGame {
         self.model.update(cx, Model::dismiss_problem);
         self.form.set_offset(point(px(0.), px(0.)));
         self.draft = Some(Draft {
+            path: None,
             name: field,
             steam_app_id,
             programs,
@@ -269,16 +274,23 @@ impl AddGame {
     }
 
     fn browse(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(choose) = self.model.read(cx).choose_program() else {
-            return;
-        };
-        let chosen = choose(window, None);
+        let chosen = super::programs::pick_launch_program(self.model.read(cx), window, cx);
         let model = self.model.clone();
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             // The dialog may be closed by now, and then nobody waits for the answer.
             let _ = this.update_in(cx, |add, window, cx| match chosen {
-                Ok(Some(program)) => add.choose_program(program, window, cx),
+                Ok(Some(mut program)) => {
+                    if let (Some(path), Some(found)) = (&program.picked_path, &add.found)
+                        && let Some(game) = path.to_str().and_then(|path| {
+                            crate::programs::installed_steam_game(path, &found.steam)
+                        })
+                    {
+                        program.steam_app_id = Some(game.app_id);
+                        program.name = game.name.clone();
+                    }
+                    add.choose_program(program, window, cx)
+                }
                 Ok(None) => {}
                 Err(error) => model.update(cx, |model, cx| model.complain(error, cx)),
             });
@@ -331,10 +343,11 @@ impl AddGame {
             return;
         };
         let copy_from = draft.copy_from;
+        let path = draft.path.clone();
         self.edit(cx, |draft| draft.adding = true);
         let adding = self
             .model
-            .update(cx, |model, cx| model.add_with_settings(game, copy_from, cx));
+            .update(cx, |model, cx| model.add_program(game, copy_from, path, cx));
         let model = self.model.clone();
         cx.spawn(async move |this, cx| {
             let added = adding.await;
@@ -416,17 +429,24 @@ impl AddGame {
                                     cx.emit(AddGameEvent::Closed);
                                 }),
                             ))
-                            .children(self.model.read(cx).choose_program().map(|_| {
-                                outlined("browse-for-game", "Browse for its .exe")
-                                    .px(px(13.))
-                                    .py(px(8.))
-                                    .press(
-                                        true,
-                                        cx.listener(|add, _, window, cx| {
-                                            add.browse(window, cx);
-                                        }),
-                                    )
-                            })),
+                            .child({
+                                outlined(
+                                    "browse-for-game",
+                                    if self.model.read(cx).choose_program().is_some() {
+                                        "Browse for its .exe"
+                                    } else {
+                                        "Choose program"
+                                    },
+                                )
+                                .px(px(13.))
+                                .py(px(8.))
+                                .press(
+                                    true,
+                                    cx.listener(|add, _, window, cx| {
+                                        add.browse(window, cx);
+                                    }),
+                                )
+                            }),
                     ),
             )
             .into_any_element()

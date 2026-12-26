@@ -447,6 +447,9 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         }
         "preset_not_found" => "That preset is no longer available.",
         "last_preset" => "Keep at least one preset for this game.",
+        "launch_failed" => {
+            "The game couldn’t start. Choose its program again and check that it can run."
+        }
         "profile_in_use" => "Close the game or restore your desktop to change these settings.",
         "display_change_active" => "Restore your desktop first, then try again.",
         "windows_refused_display_mode" | "unsupported_display_mode" => {

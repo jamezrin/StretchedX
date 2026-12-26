@@ -1,6 +1,6 @@
 # Stretched X
 
-Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it prepares the launch options that make Steam run the game through Gamescope, and leaves your desktop alone. On GNOME it can switch your monitor instead, if you ask it to.
+Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it runs games through Gamescope, either directly or through Steam, and leaves your desktop alone. On GNOME it can switch your monitor instead, if you ask it to.
 
 ![The page of a game, with a picture of how it will look on the monitor](docs/design/app-window.png)
 
@@ -63,13 +63,19 @@ The tests open the real window on a pretend screen, press its buttons and read i
 
 Open **Presets** on the game’s page. Your current settings start as **Default**. Choose **New copy**, give it a name such as **Competitive**, then choose **Done** and adjust the display settings. Each preset remembers its own monitor, sizes, refresh rate, scaling and colour settings. The game’s programs and automatic switching rules stay the same across presets.
 
-Choose **Active preset** to switch setups before starting the game. With Gamescope, copy the new launch options into Steam again. Stretched X never edits Steam’s files.
+Choose **Active preset** to switch setups before starting the game. The Gamescope wrapper uses the active preset automatically. Only static launch options need copying again. Stretched X never edits Steam’s files.
 
 ## Reuse another game’s display settings
 
 When adding a game, use **Copy display settings from** to choose a game you already set up. You can also choose a shape yourself. The list appears when at least one saved setup works with your current display options.
 
 The new game gets its own copy of the monitor, sizes, refresh rate and scaling. Its programs and automatic switching stay separate. Choose driver settings, desktop scale and whether to turn off other monitors separately for each game.
+
+## Launch a game
+
+Select **Launch game** on its page. Steam games open through Steam. For other games, use **Choose program** if you have only told Stretched X which program to watch. **Change program** changes what starts. **Add argument** adds one argument at a time. Spaces stay inside the argument, so omit shell quotes. The game starts in its program’s folder.
+
+On Windows and with GNOME monitor switching, the usual rules still decide when to switch and restore. Pausing switching leaves Gamescope alone. On Linux choose a native executable or an executable script for a standalone game. Steam handles Proton for Steam games.
 
 ## Windows: adding a game
 
@@ -107,8 +113,9 @@ You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `
 2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
 3. Select **Copy launch options**.
 4. In Steam, open the game's **Properties → General → Launch Options** and paste the text.
+5. Select **Launch game** or start it in Steam. Stretched X reads the latest saved settings each time, even with its window closed.
 
-The games show the icons that Steam keeps on your computer for its own list.
+Replace any old Gamescope line once. If you move Stretched X, copy the line again. Clear it before uninstalling. If Steam cannot see the program or its settings, as can happen with Flatpak, try **Copy static options** instead. This needs Gamescope inside Steam’s environment and you must paste again after each change. If the wrapper starts but cannot read the profile or find a suitable Gamescope, it starts the game normally.
 
 To undo it, delete that text in Steam. Stretched X never writes to Steam's files. See [Linux and Gamescope](docs/testing/linux-gamescope.md) when something does not work.
 
@@ -157,6 +164,7 @@ src/main.rs        start-up, in order
 src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
   switching.rs     saving the desktop, switching, and undoing a switch that failed
+  launch.rs        Steam wrapper and standalone game launches
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
     hdr.rs         saves and restores the HDR setting for each monitor
