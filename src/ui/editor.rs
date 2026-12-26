@@ -39,9 +39,7 @@ use crate::{
             shaped_scaling, with_sizes, with_supported_refresh,
         },
     },
-    words::{
-        explain, missing, page_notice, pause_label, picture, restore_action, size, vendor_name,
-    },
+    words::{explain, missing, page_notice, pause_label, picture, size, vendor_name},
 };
 
 /// Where people with an AMD card say whether scaling works for them.
@@ -258,9 +256,7 @@ impl Shell {
         let launch = model.launch_options();
         let page = self.page_of(model, game, status);
         let notice = page_notice(game, status, model.displays(), model.running());
-        let can_test = !model.busy()
-            && restore_action(status).is_none()
-            && target_display(game, model.displays(), page.launch_only).is_some();
+        let can_test = model.can_test();
         let dynamic = model.dynamic_options();
         let playing = model.playing(game.id);
         let pending = model.launching(game.id);
@@ -308,7 +304,7 @@ impl Shell {
             }
         } else {
             parts.push(self.automatic(&page, window, cx).into_any_element());
-            actions = for_the_screen(can_test, cx);
+            actions = for_the_screen(page.game.id, can_test, cx);
         }
         if steam.is_none() && target {
             parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
@@ -540,12 +536,13 @@ impl Shell {
         let names = page
             .displays
             .iter()
-            .map(|display| display.name.clone().into());
+            .map(|display| crate::words::monitor_label(display, &page.displays).into());
         let ids: Vec<String> = page
             .displays
             .iter()
             .map(|display| display.id.clone())
             .collect();
+        let keys = ids.clone();
         select(
             "monitor",
             "Monitor",
@@ -555,6 +552,7 @@ impl Shell {
             page.usable && !page.displays.is_empty(),
             cx.listener(move |shell, index: &usize, _, cx| shell.choose_display(&ids[*index], cx)),
         )
+        .keys(keys)
         .ask("Choose a monitor")
     }
 
@@ -820,11 +818,16 @@ fn foot(said: &'static str, actions: Div) -> impl IntoElement {
         .child(actions.flex().flex_none().gap(px(8.)))
 }
 
-fn for_the_screen(can_test: bool, cx: &Context<Shell>) -> Div {
-    div().child(foot_outlined("test", "Test for 15 seconds").press(
-        can_test,
-        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
-    ))
+fn for_the_screen(id: Uuid, can_test: bool, cx: &Context<Shell>) -> Div {
+    div()
+        .child(foot_outlined("preview", "Preview").press(
+            can_test,
+            cx.listener(move |shell, _, window, cx| shell.ask(About::Preview(id), window, cx)),
+        ))
+        .child(foot_outlined("test", "Test for 15 seconds").press(
+            can_test,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+        ))
 }
 
 fn choose_target(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {

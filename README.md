@@ -65,6 +65,12 @@ Open **Presets** on the game’s page. Your current settings start as **Default*
 
 Choose **Active preset** to switch setups before starting the game. The Gamescope wrapper uses the active preset automatically. Only static launch options need copying again. Stretched X never edits Steam’s files.
 
+## Choose between matching monitors
+
+When monitors share a name, the [monitor list](docs/design/monitor-selection.png) shows which is **Main** and where the others sit relative to it in your desktop layout. If position alone can’t tell them apart, the list adds numbers. These numbers belong to Stretched X and can change when you connect another monitor.
+
+If the saved monitor is missing, reconnect it and return to the window, or choose another monitor for that preset. A change to the list closes it so pressing Enter won’t pick a different screen by accident. Gamescope launch options keep the saved sizes even if the monitor can’t be detected.
+
 ## Reuse another game’s display settings
 
 When adding a game, use **Copy display settings from** to choose a game you already set up. You can also choose a shape yourself. The list appears when at least one saved setup works with your current display options.
@@ -76,6 +82,12 @@ The new game gets its own copy of the monitor, sizes, refresh rate and scaling. 
 Select **Launch game** on its page. Steam games open through Steam. For other games, use **Choose program** if you have only told Stretched X which program to watch. **Change program** changes what starts. **Add argument** adds one argument at a time. Spaces stay inside the argument, so omit shell quotes. The game starts in its program’s folder.
 
 On Windows and with GNOME monitor switching, the usual rules still decide when to switch and restore. Pausing switching leaves Gamescope alone. On Linux choose a native executable or an executable script for a standalone game. Steam handles Proton for Steam games.
+
+## Preview a display test
+
+On Windows or when switching monitors on GNOME, choose **Preview** beside **Test for 15 seconds**. The [comparison](docs/design/preset-preview.png) shows the active preset, the monitor’s last reported settings and what the game requests. A dash means there is no corresponding desktop setting or its value is unknown. The monitor or driver may choose a different result.
+
+Opening the preview leaves the desktop alone. Choose **Close** or press Escape to return, or start the usual 15-second test from the preview.
 
 ## Windows: adding a game
 

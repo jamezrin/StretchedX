@@ -918,6 +918,16 @@ impl Model {
         });
     }
 
+    pub fn can_test(&self) -> bool {
+        let (Some(game), Some(status)) = (self.selected(), self.status()) else {
+            return false;
+        };
+        !self.busy()
+            && status.capabilities.physical_switching
+            && restore_action(status).is_none()
+            && crate::rules::choices::target_display(game, self.displays(), false).is_some()
+    }
+
     pub fn test(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected {
             self.change_screen(

@@ -327,6 +327,7 @@ async fn an_unplugged_monitor_can_be_replaced(cx: &mut TestAppContext) {
     assert!(view.says(gone));
     assert_eq!(view.value("Monitor"), "Choose a monitor");
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
     // What it is set to is still there to see.
     assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
 
@@ -676,6 +677,7 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
     assert!(usable(&mut view, "4:3"));
     // Only one game can have the screen.
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
 }
 
 #[gpui::test]
@@ -687,6 +689,7 @@ async fn testing_waits_until_the_desktop_is_back(cx: &mut TestAppContext) {
     screen.programs.start("game.exe");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
 
     view.press("restore");
     let mut view = screen.see(cx, |view| !view.has("restore")).await;
@@ -928,7 +931,7 @@ async fn an_edit_that_cannot_be_saved_is_undone_and_explained(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext) {
+async fn unplugging_the_highlighted_monitor_cannot_select_another_one(cx: &mut TestAppContext) {
     let mut on_the_side = game("Rust");
     on_the_side.target_display_id = "display-2".into();
     let backend = backend(vec![main_monitor(), side_monitor()]);
@@ -941,12 +944,17 @@ async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext
     view.cx.deactivate_window();
     backend.connect(vec![main_monitor()]);
     view.cx.update(|window, _| window.activate_window());
-    let mut view = screen
-        .see(cx, |view| view.all("ListBoxOption").len() == 1)
-        .await;
+    let mut view = screen.see(cx, |view| view.says("isn’t connected")).await;
+    assert!(view.all("ListBoxOption").is_empty());
     view.keys("enter");
+    assert_eq!(saved(&screen, cx).await.target_display_id, "display-2");
 
-    assert_eq!(saved(&screen, cx).await.target_display_id, "display-1");
+    backend.connect(vec![side_monitor(), main_monitor()]);
+    let mut view = screen.window(cx);
+    view.cx.deactivate_window();
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| !view.says("isn’t connected")).await;
+    assert_eq!(view.value("Monitor"), "Dell U2422H");
 }
 
 #[gpui::test]
@@ -1150,4 +1158,49 @@ async fn launching_through_steam_waits_for_the_saved_shape(cx: &mut TestAppConte
     assert_eq!(profile.display_settings.game_resolution, size(2560, 1440));
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
+}
+
+#[gpui::test]
+async fn identical_monitors_stay_distinct_across_presets_and_reconnects(cx: &mut TestAppContext) {
+    let mut main = main_monitor();
+    main.position = Some((0, 0));
+    let mut side = main.clone();
+    side.primary = false;
+    side.position = Some((2560, 0));
+    side.id = "display-2".into();
+    let backend = backend(vec![main.clone(), side.clone()]);
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Side");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("monitor");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        ["Main · LG UltraGear", "Right · LG UltraGear"]
+    );
+    view.press("monitor-1");
+    let selected = saved(&screen, cx).await;
+    assert_eq!(selected.target_display_id, "display-2");
+    assert_eq!(selected.presets[0].target_display_id, "display-1");
+    let mut view = screen.window(cx);
+    view.press("preview");
+    assert!(view.says_exactly("Rust · Side · Right · LG UltraGear"));
+    view.keys("escape");
+
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+    view.cx.deactivate_window();
+    backend.connect(vec![main.clone()]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| view.says("isn’t connected")).await;
+    assert!(!usable(&mut view, "Test for 15 seconds"));
+    view.cx.deactivate_window();
+    backend.connect(vec![side, main]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| !view.says("isn’t connected")).await;
+    assert_eq!(view.value("Monitor"), "Right · LG UltraGear");
+    assert_eq!(saved(&screen, cx).await, selected);
 }

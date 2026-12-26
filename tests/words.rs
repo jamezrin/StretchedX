@@ -13,7 +13,7 @@ use stretchedx_lib::{
     switching::DESKTOP_NOT_BACK,
     words::{
         Picture, RestoreAction, StatusLine, Tone, diagnostics, explain, game_detail, page_notice,
-        picture, restore_action, status_line, test_question, vibrance_problem,
+        picture, preview_rows, restore_action, status_line, test_question, vibrance_problem,
     },
 };
 use uuid::Uuid;
@@ -140,6 +140,7 @@ fn display(id: &str) -> Display {
         current_mode: mode("1920x1080", 144_000),
         available_modes: vec![mode("1440x1080", 144_000), mode("1920x1080", 144_000)],
         primary: true,
+        position: None,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
@@ -415,7 +416,9 @@ fn a_launch_profile_needs_neither_a_program_nor_a_listed_size() {
 
     assert_eq!(
         page_notice(&rust, &gamescope(), &[display("main")], &NOBODY),
-        None
+        Some(quiet(
+            "The saved monitor wasn’t detected. Launch options still use the saved sizes."
+        ))
     );
 }
 
@@ -723,4 +726,107 @@ fn copying_diagnostics_never_includes_raw_error_details_from_switching() {
     assert!(text.contains("another_error"));
     assert!(!text.contains("Example Game"));
     assert!(!text.contains("DISPLAY#secret"));
+}
+
+#[test]
+fn matching_monitor_names_use_desktop_positions_and_never_device_paths() {
+    use stretchedx_lib::words::monitor_label;
+    let mut main = display("secret-main");
+    main.position = Some((1920, 1080));
+    let other = |id, position| Display {
+        primary: false,
+        position,
+        ..display(id)
+    };
+    let left = other("private-left", Some((0, 1200)));
+    let above = other("private-above", Some((1920, 0)));
+    let below = other("private-below", Some((1920, 2160)));
+    let screens = [main, left, above, below];
+    assert_eq!(
+        screens.each_ref().map(|d| monitor_label(d, &screens)),
+        [
+            "Main · LG UltraGear",
+            "Left · LG UltraGear",
+            "Above · LG UltraGear",
+            "Below · LG UltraGear"
+        ]
+    );
+    let mut unknown = [other("private-b", None), other("private-a", None)];
+    assert_eq!(
+        monitor_label(&unknown[0], &unknown),
+        "Monitor 2 · LG UltraGear"
+    );
+    unknown.reverse();
+    assert_eq!(
+        monitor_label(&unknown[1], &unknown),
+        "Monitor 2 · LG UltraGear"
+    );
+    assert_eq!(
+        monitor_label(&unknown[0], &unknown),
+        "Monitor 1 · LG UltraGear"
+    );
+}
+
+#[test]
+fn the_preview_separates_the_game_size_from_the_signal_and_reports_known_driver_settings() {
+    let mut rust = game("Rust");
+    let mut monitor = display("main");
+    monitor.current_mode.refresh_rate_millihertz = 59_940;
+    monitor.hdr = Some(false);
+    monitor.scaling_driver = Some(GpuVendor::Nvidia);
+    monitor.vibrance_driver = Some(GpuVendor::Nvidia);
+    rust.display_settings.hdr = Some(true);
+    rust.display_settings.use_driver_scaling = true;
+    rust.display_settings.color_vibrance = Some(75);
+    let rows = preview_rows(&rust, &monitor, &windows().capabilities);
+    assert_eq!(
+        rows,
+        [
+            ("Screen size", "1920 × 1080".into(), "1920 × 1080".into()),
+            ("Game size", "—".into(), "1440 × 1080".into()),
+            ("Refresh rate", "59.94 Hz".into(), "144 Hz".into()),
+            ("Scaling", "—".into(), "Stretch".into()),
+            ("HDR", "Off".into(), "On".into()),
+            ("Driver scaling", "Off".into(), "On".into()),
+            ("Vibrance", "—".into(), "75%".into()),
+        ]
+    );
+}
+
+#[test]
+fn the_preview_does_not_guess_a_default_rate_or_a_change_to_hdr() {
+    let mut rust = game("Rust");
+    let mut monitor = display("main");
+    monitor.hdr = Some(true);
+    rust.display_settings.refresh_rate_millihertz = None;
+    rust.display_settings.game_resolution = rust.display_settings.output_resolution;
+    let rows = preview_rows(&rust, &monitor, &windows().capabilities);
+    assert!(rows.contains(&("Refresh rate", "144 Hz".into(), "System default".into())));
+    assert!(rows.contains(&("HDR", "On".into(), "Unchanged".into())));
+    assert!(rows.contains(&("Scaling", "—".into(), "None".into())));
+}
+
+#[test]
+fn when_the_monitor_follows_the_game_the_preview_shows_one_size_and_the_desktop_choices() {
+    let mut rust = game("Rust");
+    rust.display_settings.turn_off_other_monitors = true;
+    rust.display_settings.hdr = Some(true);
+    rust.display_settings.color_vibrance = Some(75);
+    let can = BackendCapabilities {
+        signal_follows_game: true,
+        desktop_scale: true,
+        other_monitors_off: true,
+        ..windows().capabilities
+    };
+    let rows = preview_rows(&rust, &display("main"), &can);
+    assert_eq!(
+        rows,
+        [
+            ("Screen size", "1920 × 1080".into(), "1440 × 1080".into()),
+            ("Refresh rate", "144 Hz".into(), "144 Hz".into()),
+            ("Scaling", "—".into(), "Monitor decides".into()),
+            ("Desktop scale", "—".into(), "100%".into()),
+            ("Other monitors", "—".into(), "Off".into()),
+        ]
+    );
 }

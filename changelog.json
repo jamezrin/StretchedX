@@ -3,6 +3,14 @@
     "version": "1.2.0",
     "changes": [
       {
+        "kind": "improved",
+        "text": "Monitors with the same name now show their desktop positions or numbers. If you unplug a monitor while choosing one, the list closes to prevent an accidental switch."
+      },
+      {
+        "kind": "new",
+        "text": "Choose Preview to compare your desktop with a game’s preset before testing it on Windows or GNOME."
+      },
+      {
         "kind": "new",
         "text": "On supported Windows monitors, choose HDR on or off for each preset. Your previous HDR setting comes back with your desktop."
       },

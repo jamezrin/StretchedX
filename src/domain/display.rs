@@ -73,6 +73,9 @@ pub struct Display {
     pub current_mode: DisplayMode,
     pub available_modes: Vec<DisplayMode>,
     pub primary: bool,
+    /// Top left of this monitor in the desktop layout, when the backend knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<(i32, i32)>,
     /// Whose graphics driver Stretched X can turn full-screen scaling on in for this monitor.
     #[serde(default)]
     pub scaling_driver: Option<GpuVendor>,
