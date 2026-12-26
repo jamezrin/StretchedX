@@ -34,7 +34,9 @@ They are defined once, in `src/ui/theme.rs`.
 | OK | `#7fd49a` | A game's settings are on now |
 | Bad | `#ff9a86` | Something failed or needs attention |
 
-There is no light theme. A game's tile gets its colour from its name, so it looks the same wherever it is listed.
+There is no light theme.
+
+A game shows the icon of its program, or else the one from Steam's list. It is 28 px in size, with corners as round as those of a tile. Without an icon, the first letter of the name stands on a tile. The tile gets its colour from the name too, so a game looks the same wherever it is listed. The name always stands beside the picture, so a screen reader does not mention it.
 
 ## Type and sizes
 

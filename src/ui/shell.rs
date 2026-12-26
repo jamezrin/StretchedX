@@ -119,6 +119,7 @@ impl Shell {
             shell.follow_choice(cx);
             shell.follow_test(window, cx);
             shell.follow_restore(window, cx);
+            shell.model.update(cx, Model::find_pictures);
             shell.model.update(cx, Model::look_for_update_if_due);
             cx.notify();
         })
@@ -163,6 +164,7 @@ impl Shell {
         shell.follow_choice(cx);
         shell.follow_test(window, cx);
         shell.follow_restore(window, cx);
+        shell.model.update(cx, Model::find_pictures);
         shell
     }
 

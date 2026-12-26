@@ -1,11 +1,11 @@
 //! Adding a game: choosing it from what was found, then checking it.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Image,
-    ImageFormat, Render, RenderImage, Role, ScrollHandle, SharedString, Subscription, Task, Window,
-    div, img, point, prelude::*, px, rgb, text,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
+    RenderImage, Role, ScrollHandle, SharedString, Subscription, Task, Window, div, point,
+    prelude::*, px, rgb, text,
 };
 use uuid::Uuid;
 
@@ -15,7 +15,7 @@ use super::{
         segment, select, strip, switch,
     },
     dialogs::{foot, frame, problem, title},
-    games::{picture_of, two_lines},
+    games::{decode, picture_of, two_lines},
     model::Model,
     programs::programs_field,
     text_field::{TextField, TextFieldEvent},
@@ -53,6 +53,8 @@ pub struct AddGame {
     found: Option<FoundGames>,
     /// The pictures of the running programs, in the same order.
     icons: Vec<Option<Arc<RenderImage>>>,
+    /// The pictures that Steam has of its games, by their numbers.
+    steam_icons: BTreeMap<u32, Arc<RenderImage>>,
     /// A new look takes the place of an unfinished one, whose answer then no longer counts.
     looking: Task<()>,
     draft: Option<Draft>,
@@ -88,7 +90,7 @@ impl AddGame {
         })
         .detach();
         cx.on_release(|add, cx| {
-            for icon in add.icons.drain(..).flatten() {
+            for icon in add.take_icons() {
                 cx.drop_image(icon, None);
             }
         })
@@ -114,6 +116,7 @@ impl AddGame {
             form: ScrollHandle::new(),
             found: None,
             icons: Vec::new(),
+            steam_icons: BTreeMap::new(),
             looking: Task::ready(()),
             draft: None,
             _events: events,
@@ -137,25 +140,39 @@ impl AddGame {
     }
 
     fn show(&mut self, found: FoundGames, window: &mut Window, cx: &mut Context<Self>) {
-        for icon in self.icons.drain(..).flatten() {
+        for icon in self.take_icons() {
             cx.drop_image(icon, Some(window));
         }
-        self.icons = found.running.iter().map(|game| icon(game, cx)).collect();
+        let icons = found.running.iter().map(|program| program.icon.as_ref());
+        self.icons = icons.map(|icon| decode(icon?, cx)).collect();
+        let icons = found.steam_icons.iter();
+        self.steam_icons = icons
+            .filter_map(|(app_id, icon)| Some((*app_id, decode(icon, cx)?)))
+            .collect();
         if let Some(draft) = &mut self.draft
             && draft.steam_app_id.is_some()
             && draft.programs.is_empty()
         {
             let running = found.running.iter();
-            draft.programs = running
-                .filter(|program| program.steam_app_id == draft.steam_app_id)
-                .map(|program| program.executable_name.clone())
-                .collect();
+            let running = running.filter(|program| program.steam_app_id == draft.steam_app_id);
+            for program in running {
+                draft.programs.push(program.executable_name.clone());
+                self.model
+                    .update(cx, |model, _| model.remember_icon(program));
+            }
         }
         self.found = Some(found);
         cx.notify();
     }
 
+    fn take_icons(&mut self) -> Vec<Arc<RenderImage>> {
+        let steam_icons = std::mem::take(&mut self.steam_icons).into_values();
+        self.icons.drain(..).flatten().chain(steam_icons).collect()
+    }
+
     fn choose_program(&mut self, program: Program, window: &mut Window, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, _| model.remember_icon(&program));
         let Program {
             name,
             executable_name,
@@ -433,13 +450,9 @@ impl AddGame {
                     0 => format!("found-{file}"),
                     same => format!("found-{file}-{same}"),
                 };
-                let picture = icon.as_ref().map_or_else(
-                    || picture_of(&program.name).into_any_element(),
-                    |icon| {
-                        let icon = img(icon.clone()).size(px(28.)).flex_none();
-                        icon.into_any_element()
-                    },
-                );
+                let steam_icon = || self.steam_icons.get(&program.steam_app_id?);
+                let icon = icon.as_ref().or_else(steam_icon);
+                let picture = picture_of(&program.name, icon);
                 let added = added_profile(games, program.steam_app_id, Some(file)).is_some();
                 let program = program.clone();
                 game_row(id, picture, &program.name, file, added)
@@ -466,7 +479,7 @@ impl AddGame {
         matching
             .map(|game| {
                 let added = added_profile(games, Some(game.app_id), None).is_some();
-                let picture = picture_of(&game.name).into_any_element();
+                let picture = picture_of(&game.name, self.steam_icons.get(&game.app_id));
                 let id = format!("steam-{}", game.app_id);
                 let game = game.clone();
                 game_row(id, picture, &game.name, "Installed with Steam", added)
@@ -692,12 +705,6 @@ fn watches(model: &Entity<Model>, cx: &App) -> bool {
 fn matches(search: &str, texts: &[&str]) -> bool {
     let search = search.trim().to_lowercase();
     texts.join(" ").to_lowercase().contains(&search)
-}
-
-fn icon(program: &Program, cx: &App) -> Option<Arc<RenderImage>> {
-    let file = program.icon.as_ref()?;
-    let image = Image::from_bytes(ImageFormat::Png, file.to_vec());
-    image.to_image_data(cx.svg_renderer()).ok()
 }
 
 fn switches(draft: &Draft, cx: &mut Context<AddGame>) -> impl IntoElement + use<> {

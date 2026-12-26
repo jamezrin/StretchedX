@@ -74,6 +74,8 @@ The new game gets its own copy of the monitor, sizes, refresh rate and scaling. 
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
+**Your games show the icon of their program.** With several programs, it is the first one that has an icon. Stretched X takes it from the file you choose or from the Steam game's folder, and otherwise asks Windows once where the program is when it switches for the game. So a program whose name you typed gets its icon the first time you play. A Steam game whose program has no icon shows the one from Steam's list, and without any icon there is a tile with the first letter of the name.
+
 **For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
 
 **To restore the desktop from a game**, open **Settings → Restore desktop shortcut** and choose **Ctrl+Alt+R**, **Ctrl+Shift+F11** or **Ctrl+Alt+Home**. The shortcut is off by default. It works while Stretched X runs, even with its window closed. If another app already uses a combination, your previous choice stays in place. Choose **Off** to release it.
@@ -97,6 +99,8 @@ You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `
 2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
 3. Select **Copy launch options**.
 4. In Steam, open the game's **Properties → General → Launch Options** and paste the text.
+
+The games show the icons that Steam keeps on your computer for its own list.
 
 To undo it, delete that text in Steam. Stretched X never writes to Steam's files. See [Linux and Gamescope](docs/testing/linux-gamescope.md) when something does not work.
 
@@ -132,7 +136,7 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 - There is no account, no cloud service and no telemetry.
 - Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
 - An update is only used if it has this project's signature.
-- Games, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
+- Games, their icons, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
 - Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
 - The diagnostics leave out switching history, game names and device paths.
 
@@ -149,7 +153,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
-  storage/         profiles, settings and the recovery file
+  storage/         profiles, settings, the games' icons and the recovery file
 src/rules/         shapes, choices and new games, as plain functions
 src/words.rs       what the window says about a state or a problem
 src/system/        one copy only, starting with Windows, the tray, the installed copy
@@ -169,6 +173,7 @@ Each backend reports what it can do, and the window only offers that.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
 - Games from other launchers than Steam are not listed until they are running.
+- On Linux, a game that is not from Steam shows a letter instead of an icon.
 - The Windows program and its installer are not signed for Windows.
 - There are no programs for ARM.
 

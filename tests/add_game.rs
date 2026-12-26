@@ -50,7 +50,7 @@ impl Computer {
             found: Arc::new(Mutex::new(FoundGames {
                 running,
                 steam,
-                errors: Vec::new(),
+                ..FoundGames::default()
             })),
             picked: Arc::new(Mutex::new(Ok(None))),
             asked: Arc::default(),
@@ -555,8 +555,8 @@ async fn still_lists_running_programs_when_steam_cannot_be_read(cx: &mut TestApp
     let (computer, screen) = first_start(cx).await;
     *computer.found.lock().unwrap() = FoundGames {
         running: vec![counter_strike()],
-        steam: Vec::new(),
         errors: vec![AppError::validation("invalid_steam_vdf", "line 3")],
+        ..FoundGames::default()
     };
     let mut view = add_game(&screen, cx).await;
 

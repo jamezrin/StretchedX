@@ -1,4 +1,7 @@
-use std::{ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr, sync::Arc};
+use std::{
+    collections::BTreeSet, ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr,
+    sync::Arc,
+};
 
 use windows::{
     Win32::{
@@ -38,8 +41,9 @@ use windows::{
     core::{BOOL, HSTRING, Owned, PCWSTR, PWSTR, w},
 };
 
-use super::{Program, icon_png, listable_programs};
+use super::{Picture, Program, find_picture_in, icon_png, listable_programs};
 use crate::{
+    domain::Game,
     error::AppError,
     integrations::steam::{SteamDiscovery, SteamGame},
 };
@@ -70,6 +74,24 @@ pub fn running(steam_games: &[SteamGame]) -> Result<Vec<Program>, AppError> {
         .iter()
         .map(|path| describe(path, steam_games))
         .collect())
+}
+
+/// Looks for a picture of the game. `running` are the processes that made Stretched X switch for it.
+/// Each is asked for its path once, as every program in the list of [`running`] is.
+pub fn find_picture(game: &Game, running: &BTreeSet<u32>) -> Option<Picture> {
+    let running: Vec<String> = running
+        .iter()
+        .filter_map(|process_id| executable_path(*process_id))
+        .collect();
+    find_picture_in(
+        game,
+        &running,
+        &SteamDiscovery::standard_roots(),
+        |program| {
+            // Steam writes some of its folders with the other kind of slashes.
+            icon(&HSTRING::from(program.to_string_lossy().replace('/', "\\")))
+        },
+    )
 }
 
 /// Lets the user pick a program's file, starting in the folder of the Steam game with this number.

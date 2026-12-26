@@ -1,6 +1,7 @@
 //! Finding the program an installed Steam game runs as, without starting it.
 
 use std::{
+    collections::VecDeque,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -22,6 +23,29 @@ pub fn find_program(steam_roots: &[PathBuf], game: &SteamGame) -> Option<String>
         .filter_map(|root| app_info(root, game.app_id))
         .find_map(|app| launched_program(&app, &game.install_dir))
         .or_else(|| only_program(&game.install_dir))
+}
+
+/// Where the program with this name is in a game's folder. If there are several, it is one of those
+/// closest to the top.
+pub fn find_file(install_dir: &Path, program: &str) -> Option<PathBuf> {
+    let mut folders = VecDeque::from([(install_dir.to_owned(), 0)]);
+    while let Some((folder, depth)) = folders.pop_front() {
+        // A folder that cannot be read does not hide the program in another one.
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Links are neither, so this never leaves the game's folder.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_file() && same_program(&name, program) {
+                return Some(entry.path());
+            }
+            if kind.is_dir() && depth < MAX_DEPTH && !holds_installers(&name) {
+                folders.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    None
 }
 
 fn app_info(steam_root: &Path, app_id: u32) -> Option<VdfValue> {

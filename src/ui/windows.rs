@@ -33,6 +33,7 @@ use crate::{
     app::{AppEvent, AppService, FoundGames},
     error::AppError,
     notice,
+    programs::find_picture,
     system::single_instance::Listener,
     update::Updater,
     words::{restore_action, status_line},
@@ -138,6 +139,7 @@ pub fn system() -> System {
         })),
         find_games: Arc::new(FoundGames::look),
         find_program: Arc::new(|game| find_program(&SteamDiscovery::standard_roots(), game)),
+        find_picture: Arc::new(find_picture),
         updates: updates(),
     }
 }
@@ -150,6 +152,7 @@ pub fn system() -> System {
         has_tray: false,
         exe_only: false,
         find_games: Arc::new(FoundGames::look),
+        find_picture: Arc::new(find_picture),
         updates: updates(),
         ..System::default()
     }

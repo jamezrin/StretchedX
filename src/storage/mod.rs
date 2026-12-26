@@ -1,3 +1,4 @@
+mod pictures;
 mod profile_store;
 mod recovery;
 
@@ -10,6 +11,7 @@ use std::{
 
 use crate::error::AppError;
 
+pub use pictures::PictureStore;
 pub use profile_store::{AppConfigV1, ProfileStore};
 pub use recovery::RecoveryJournal;
 
