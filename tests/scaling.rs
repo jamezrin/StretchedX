@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use stretchedx_lib::{
     automation::AutomationEngine,
     backend::{
-        DisplayBackend,
+        DisplayBackend, DriverOutcome,
         scaling::{NOT_PUT_BACK, NOT_TURNED_ON, ScaledBackend, ScalingDriver},
     },
     domain::{DisplaySnapshot, DriverScaling, GameProfile, GpuVendor, ScalingMode},
@@ -117,6 +117,33 @@ async fn play(backend: &impl DisplayBackend, game: &GameProfile) -> DisplaySnaps
     let before = backend.snapshot(game).await.unwrap();
     backend.apply(game, &before).await.unwrap();
     before
+}
+
+#[tokio::test]
+async fn only_successful_scaling_writes_appear_in_history() {
+    let driver = FakeDriver::new(GpuVendor::Nvidia, &["display-1"]);
+    let (backend, _) = scaled(&FakeBackend::default(), &[&driver]);
+    let (send, heard) = std::sync::mpsc::channel();
+    let backend = backend.with_outcomes(move |outcome| send.send(outcome).unwrap());
+    let game = stretched("game.exe");
+    let before = play(&backend, &game).await;
+    backend.restore(&before).await.unwrap();
+
+    driver.fail_write.store(true, Ordering::Release);
+    let before = play(&backend, &game).await;
+    backend.restore(&before).await.unwrap();
+    driver.fail_write.store(false, Ordering::Release);
+    driver.monitors.lock().unwrap()[0].1 = json!("full");
+    let before = play(&backend, &stretched("game.exe")).await;
+    backend.restore(&before).await.unwrap();
+
+    assert_eq!(
+        heard.try_iter().collect::<Vec<_>>(),
+        [
+            DriverOutcome::ScalingEnabled,
+            DriverOutcome::ScalingRestored
+        ]
+    );
 }
 
 #[tokio::test]

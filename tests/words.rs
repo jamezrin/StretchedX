@@ -616,8 +616,10 @@ fn diagnostics_carry_the_codes_but_nothing_personal() {
 
     assert!(text.contains(env!("CARGO_PKG_VERSION")));
     assert!(text.contains("LG UltraGear: 1920 × 1080 at 144 Hz, native 1920 × 1080"));
-    assert!(text.contains("write_settings_failed · Could not access ~/x"));
-    assert!(text.contains("windows_refused_display_mode · 87 · refused"));
+    assert!(text.contains("write_settings_failed · Stretched X couldn’t save this change."));
+    assert!(
+        text.contains("windows_refused_display_mode · 87 · Your monitor doesn’t accept this size")
+    );
     assert!(!text.contains(&home()) && !text.contains("GSM5B08"));
 }
 
@@ -701,4 +703,19 @@ fn the_pause_deadline_is_local_and_never_hides_a_failed_restore() {
         }),
         "Desktop not restored"
     );
+}
+
+#[test]
+fn copying_diagnostics_never_includes_raw_error_details_from_switching() {
+    let error = AppError::backend(
+        "display_target_not_found",
+        r"Example Game on \\?\DISPLAY#secret",
+        Some(87),
+    );
+    let unknown = AppError::backend("another_error", "Example Game on private monitor", None);
+    let text = diagnostics(&windows(), &[], &[error, unknown]);
+    assert!(text.contains("display_target_not_found · 87"));
+    assert!(text.contains("another_error"));
+    assert!(!text.contains("Example Game"));
+    assert!(!text.contains("DISPLAY#secret"));
 }

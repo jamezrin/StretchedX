@@ -14,6 +14,15 @@ pub mod scaling;
 pub mod vibrance;
 pub mod windows;
 
+/// A successful driver write, without the device path or vendor-specific setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverOutcome {
+    ScalingEnabled,
+    ScalingRestored,
+    VibranceChanged,
+    VibranceRestored,
+}
+
 /// Whether a saved desktop cannot be put back for as long as the same monitors are connected as now.
 pub fn does_not_fit(error: &AppError) -> bool {
     matches!(

@@ -6,6 +6,7 @@ use std::{rc::Rc, sync::Mutex};
 
 use gpui::TestAppContext;
 use stretchedx_lib::{
+    app::AppEvent,
     error::AppError,
     settings::{AppSettings, RestoreShortcut},
     ui::model::System,
@@ -280,6 +281,7 @@ async fn linux_shows_only_what_works_there(cx: &mut TestAppContext) {
     assert_eq!(view.all("Switch"), [""; 0]);
     assert!(!view.says("Opens in the background"));
     assert!(!view.has("restore-shortcut"));
+    assert!(!view.has("switching-history"));
     assert!(view.says_exactly("If something goes wrong"));
     assert!(view.has("copy-diagnostics") && view.has("licences"));
 }
@@ -294,4 +296,52 @@ async fn choosing_a_game_leaves_the_settings(cx: &mut TestAppContext) {
     view.press("game-0");
 
     assert_eq!(view.the("Heading"), "Example Game");
+}
+
+#[gpui::test]
+async fn switching_history_updates_while_open_and_can_be_cleared(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    view.press("switching-history");
+    assert_eq!(view.the("Heading"), "Switching history");
+    assert!(view.says("No switches yet."));
+    assert!(!view.has("clear-history"));
+
+    screen
+        .model
+        .update(cx, |model, cx| model.handle(AppEvent::DesktopRecovered, cx));
+    let entry = screen
+        .model
+        .read_with(cx, |model, _| model.history().front().unwrap().time.clone());
+    assert_eq!(
+        view.all("ListItem"),
+        [format!(
+            "{entry}, Restored the desktop after an unexpected exit."
+        )]
+    );
+    view.press("clear-history");
+    assert!(view.says("No switches yet."));
+    assert!(view.all("ListItem").is_empty());
+    view.keys("escape");
+    assert_eq!(view.the("Heading"), "Settings");
+}
+
+#[gpui::test]
+async fn a_full_history_keeps_its_controls_in_reach_in_a_small_window(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    screen.model.update(cx, |model, cx| {
+        for _ in 0..50 {
+            model.handle(AppEvent::DesktopRecovered, cx);
+        }
+    });
+    let mut view = settings(&screen, cx);
+    view.press("switching-history");
+    view.cx
+        .simulate_resize(gpui::size(gpui::px(760.), gpui::px(520.)));
+    for id in ["history-back", "clear-history"] {
+        let button = view.place(id).unwrap();
+        assert!(button.right() < gpui::px(760.) && button.bottom() < gpui::px(520.));
+    }
+    view.press("history-back");
+    assert_eq!(view.the("Heading"), "Settings");
 }

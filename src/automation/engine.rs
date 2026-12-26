@@ -211,6 +211,14 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     }
 
     pub async fn reconcile(&mut self, snapshot: ProcessSnapshot) -> Vec<AutomationEvent> {
+        self.reconcile_with_detection(snapshot, |_| {}).await
+    }
+
+    pub(crate) async fn reconcile_with_detection(
+        &mut self,
+        snapshot: ProcessSnapshot,
+        detected: impl Fn(Uuid),
+    ) -> Vec<AutomationEvent> {
         if self.paused {
             return Vec::new();
         }
@@ -218,6 +226,11 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         let matches = self.profile_matches(&snapshot);
         let changed_programs = std::mem::take(&mut self.changed_programs);
         let running = running_profiles(&matches);
+        for id in &running {
+            if self.previous_matches.get(id).is_none_or(BTreeSet::is_empty) {
+                detected(*id);
+            }
+        }
         self.left_alone.retain(|id| running.contains(id));
         self.switched_for.retain(|id| running.contains(id));
         self.update_active_processes(&matches);

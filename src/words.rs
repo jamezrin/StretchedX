@@ -428,7 +428,11 @@ pub const SHORTCUT_UNAVAILABLE: &str =
 
 /// What to tell someone about a problem. The full message stays in the log and the diagnostics.
 pub fn explain(error: &AppError) -> String {
-    match error.code() {
+    known_problem(error).map_or_else(|| error.shown_message(), str::to_owned)
+}
+
+fn known_problem(error: &AppError) -> Option<&'static str> {
+    Some(match error.code() {
         "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
         "profile_in_use" => "Close the game or restore your desktop to change these settings.",
         "display_change_active" => "Restore your desktop first, then try again.",
@@ -493,9 +497,8 @@ pub fn explain(error: &AppError) -> String {
         code if error.category == ErrorCategory::Storage && code.starts_with("write_") => {
             "Stretched X couldn’t save this change. Check that your disk isn’t full."
         }
-        _ => return error.shown_message(),
-    }
-    .into()
+        _ => return None,
+    })
 }
 
 /// How far an update is, in a sentence. The version that runs is told elsewhere.
@@ -572,7 +575,100 @@ pub fn diagnostics(status: &AppStatus, displays: &[Display], problems: &[AppErro
         let platform = problem
             .platform_code
             .map_or_else(String::new, |code| format!(" · {code}"));
-        format!("{}{platform} · {}", problem.code(), problem.shown_message())
+        // Raw messages can contain game names and monitor paths even outside the home folder.
+        let mut detail = format!("{}{platform}", problem.code());
+        if let Some(reason) = known_problem(problem) {
+            detail.push_str(" · ");
+            detail.push_str(reason);
+        }
+        detail
     }));
     lines.join("\n")
+}
+
+/// Only player-facing descriptions belong in history. Unknown errors may contain device paths.
+pub fn activity(
+    event: &crate::app::AppEvent,
+    profiles: &[GameProfile],
+    before: Option<&AppStatus>,
+) -> Option<String> {
+    use crate::{
+        app::{Activity, AppEvent},
+        automation::AutomationEvent,
+        backend::DriverOutcome,
+    };
+    let game = |id: &Uuid| profiles.iter().find(|profile| profile.id == *id);
+    let name = |id| game(id).map_or("the game", |profile| profile.game.name.as_str());
+    let setup = |id| {
+        game(id).map_or_else(
+            || "the game".to_string(),
+            |profile| {
+                format!(
+                    "{} · {}",
+                    profile.game.name,
+                    copied_setup(profile, &[], false)
+                )
+            },
+        )
+    };
+    let reason =
+        |error: &AppError| known_problem(error).unwrap_or("Open the logs in Settings for details.");
+    Some(match event {
+        AppEvent::Activity(Activity::Detected(id)) => {
+            let why = match game(id) {
+                Some(profile) if profile.paused() => " Switching is paused for this game.",
+                Some(profile) if profile.automation_rules.only_in_front => {
+                    " Settings apply when it’s in front."
+                }
+                _ => "",
+            };
+            format!("Detected {}.{why}", name(id))
+        }
+        AppEvent::Activity(Activity::Driver(outcome)) => match outcome {
+            DriverOutcome::ScalingEnabled => "Turned on full-screen scaling.",
+            DriverOutcome::ScalingRestored => "Restored the previous scaling setting.",
+            DriverOutcome::VibranceChanged => "Applied the game’s color vibrance.",
+            DriverOutcome::VibranceRestored => "Restored the previous color vibrance.",
+        }
+        .into(),
+        AppEvent::Activity(Activity::TestStarted(id)) => format!("Testing {}", setup(id)),
+        AppEvent::Activity(Activity::TestFailed(id, error)) => {
+            format!("Couldn’t test {}. {}", name(id), reason(error))
+        }
+        AppEvent::Activity(Activity::DesktopRestored) => "Restored the desktop.".into(),
+        AppEvent::DesktopRecovered => "Restored the desktop after an unexpected exit.".into(),
+        AppEvent::Automation(AutomationEvent::Applied { profile_id, .. }) => {
+            format!("Switched for {}", setup(profile_id))
+        }
+        AppEvent::Automation(AutomationEvent::Restored { profile_id }) => {
+            format!("Restored the previous settings after {}.", name(profile_id))
+        }
+        AppEvent::Automation(AutomationEvent::ApplyFailed { profile_id, error }) => format!(
+            "Couldn’t switch for {}. {}",
+            name(profile_id),
+            reason(error)
+        ),
+        AppEvent::DriverScaling(error) | AppEvent::DriverVibrance(error) => known_problem(error)
+            .unwrap_or("The graphics driver couldn’t change its settings.")
+            .into(),
+        AppEvent::Critical(error) => known_problem(error)
+            .unwrap_or(
+                "Automatic switching ran into a problem. Open the logs in Settings for details.",
+            )
+            .into(),
+        AppEvent::Status(status) if before?.user_pause != status.user_pause => {
+            match status.user_pause {
+                Some(Pause::Until(end)) => format!(
+                    "Paused automatic switching until {}.",
+                    end.with_timezone(&chrono::Local).format("%H:%M")
+                ),
+                Some(Pause::Indefinite) => "Paused automatic switching.".into(),
+                None => "The pause ended.".into(),
+            }
+        }
+        // Critical events already arrive separately. Countdown ticks and refreshes add no information.
+        AppEvent::Automation(AutomationEvent::Critical { .. })
+        | AppEvent::Status(_)
+        | AppEvent::TestCountdown { .. } => return None,
+    })
 }

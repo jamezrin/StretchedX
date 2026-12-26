@@ -105,6 +105,7 @@ async fn an_edit_that_loses_to_a_starting_game_is_undone_and_explained(cx: &mut 
 
     app.model.read_with(cx, |model, _| {
         assert_eq!(model.selected(), Some(&rust));
+        assert!(model.history().front().unwrap().text.contains("240 Hz"));
         assert_eq!(
             model.problem(),
             Some("Close the game or restore your desktop to change these settings.")
@@ -688,4 +689,97 @@ async fn a_shortcut_stays_registered_until_replaced_or_turned_off(cx: &mut TestA
     choose(None);
     assert_eq!(Rc::strong_count(&second), 1);
     app.until(cx, |m| !m.saving()).await;
+}
+
+#[gpui::test]
+async fn history_explains_a_switch_and_restore_even_without_a_window(cx: &mut TestAppContext) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.programs.start("Rust.exe");
+    app.until(cx, |m| !m.running().is_empty()).await;
+    app.programs.stop("Rust.exe");
+    app.until(cx, |m| m.running().is_empty()).await;
+    app.model.read_with(cx, |model, _| {
+        let lines: Vec<_> = model
+            .history()
+            .iter()
+            .map(|item| item.text.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Restored the previous settings after Rust.",
+                "Switched for Rust · 1920 × 1440 · 240 Hz",
+                "Detected Rust.",
+            ]
+        );
+        let report = stretchedx_lib::words::diagnostics(
+            model.status().unwrap(),
+            model.displays(),
+            model.problems(),
+        );
+        assert!(!report.contains("Detected Rust"));
+        assert!(!report.contains("Rust.exe"));
+    });
+}
+
+#[gpui::test]
+async fn history_keeps_only_the_last_fifty_events_and_omits_raw_errors(cx: &mut TestAppContext) {
+    use stretchedx_lib::{app::Activity, backend::DriverOutcome};
+    let app = app(FakeBackend::default(), vec![], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model.handle(AppEvent::DesktopRecovered, cx);
+        for _ in 0..49 {
+            model.handle(
+                AppEvent::Activity(Activity::Driver(DriverOutcome::ScalingEnabled)),
+                cx,
+            );
+        }
+        model.handle(
+            AppEvent::Critical(AppError::backend(
+                "private_code",
+                "secret device path",
+                None,
+            )),
+            cx,
+        );
+        model.handle(
+            AppEvent::TestCountdown {
+                profile_id: Uuid::new_v4(),
+                seconds_remaining: 8,
+            },
+            cx,
+        );
+        let history = model.history();
+        assert_eq!(history.len(), 50);
+        assert!(history.front().unwrap().text.contains("logs"));
+        assert_eq!(
+            history.back().unwrap().text,
+            "Turned on full-screen scaling."
+        );
+        assert!(
+            history
+                .iter()
+                .all(|e| !e.text.contains("secret") && !e.text.contains("private_code"))
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_display_test_records_its_start_and_restore_without_countdown_noise(
+    cx: &mut TestAppContext,
+) {
+    let app = app(FakeBackend::default(), vec![game("Rust")], cx);
+    app.ready(cx).await;
+    app.model.update(cx, Model::test);
+    app.until(cx, |m| !m.history().is_empty()).await;
+    app.model.update(cx, Model::end_test);
+    app.until(cx, |m| m.history().len() >= 2).await;
+    app.model.read_with(cx, |m, _| {
+        assert_eq!(m.history().len(), 2);
+        assert_eq!(m.history()[0].text, "Restored the desktop.");
+        assert!(m.history()[1].text.starts_with("Testing Rust"));
+    });
 }

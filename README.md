@@ -124,6 +124,7 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 - **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. At sign-in it always starts in the tray; **Start minimised** makes it do the same when you start it yourself, and starting it again shows the window. On Linux closing quits, unless you switch your monitor and ask it to keep running.
 - **Opening it again** shows the window that is already there. There is never a second copy.
 - **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
+- **Settings → Switching history** shows the last 50 events while Stretched X runs, newest first. When you use monitor switching, you can see which games it detected, when it changed the screen or put it back, and what happened with the graphics driver. **Clear history** removes the entries. They also disappear when you quit.
 - **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
 
 ## Privacy
@@ -133,7 +134,7 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 - An update is only used if it has this project's signature.
 - Games, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
 - Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
-- The diagnostics leave out game names and device paths.
+- The diagnostics leave out switching history, game names and device paths.
 
 ## How it is built
 

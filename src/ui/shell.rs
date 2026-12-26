@@ -46,6 +46,7 @@ pub enum Page {
     #[default]
     Game,
     Settings,
+    History,
 }
 
 /// A list of things to do that is open above the page.
@@ -92,6 +93,7 @@ pub struct Shell {
     pub(super) games_scroll: ScrollHandle,
     pub(super) page_scroll: ScrollHandle,
     pub(super) settings_scroll: ScrollHandle,
+    pub(super) history_scroll: ScrollHandle,
     /// What was put on the clipboard since this page opened.
     pub(super) copied: Option<String>,
     focus: FocusHandle,
@@ -149,6 +151,7 @@ impl Shell {
             games_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            history_scroll: ScrollHandle::new(),
             copied: None,
             focus,
             list: cx.focus_handle(),
@@ -188,6 +191,9 @@ impl Shell {
         self.close_menu(window, cx);
         if !self.dialog.as_ref().is_some_and(Dialog::is_test) {
             self.close_dialog(window, cx);
+        }
+        if page == Page::History {
+            self.history_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.page = page;
         self.copied = None;
@@ -473,6 +479,7 @@ impl Render for Shell {
         let page = match self.page {
             Page::Game => self.game_page(window, cx),
             Page::Settings => self.settings_page(window, cx),
+            Page::History => self.history_page(window, cx),
         };
         let games = self.game_list(window, cx).into_any_element();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
@@ -505,6 +512,8 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Dismiss, window, cx| {
                 if shell.menu.is_some() {
                     shell.close_menu(window, cx);
+                } else if shell.dialog.is_none() && shell.page == Page::History {
+                    shell.open(Page::Settings, window, cx);
                 } else {
                     shell.dismiss_dialog(window, cx);
                 }
