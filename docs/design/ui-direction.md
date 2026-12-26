@@ -11,7 +11,7 @@ The app answers one question: *what will this game look like on my screen?* The 
 1. **Extremely light.** At most 15 MB of private memory hidden and 30 MB open on the Windows test PC. Nothing is drawn or asked for while nobody looks.
 2. **Its own title bar**, which moves, snaps, maximises on double click, and shows the Windows 11 layout picker.
 3. **A control never moves because text beside it changed.** Text that comes and goes keeps its place, and long names are cut off.
-4. **No Save, and no Pause for the whole app.** While the app runs, it works. Only a single game can be paused. Every change saves itself, and only the game puts its settings on. A test shows them and always goes back, so nobody has to find out how to undo it.
+4. **Changes save themselves.** A player can [pause automatic switching](pause-all.png) from the app menu or the Windows tray. The title bar shows when switching will resume. Pausing all games leaves individual pauses alone. Only the game puts its settings on. A test shows them and always goes back, so nobody has to find out how to undo it.
 5. **What a computer cannot do is not shown**, rather than shown and disabled.
 6. **Plain words.** Sentence case. No error codes, backend names or device paths; those go to the log and to **Copy diagnostics**. Every problem gets one sentence and, where there is one, the action that helps.
 7. **Everything works with the keyboard and a screen reader.** Each control has a name, a role and an action, and shows when it has the focus.
@@ -34,7 +34,9 @@ They are defined once, in `src/ui/theme.rs`.
 | OK | `#7fd49a` | A game's settings are on now |
 | Bad | `#ff9a86` | Something failed or needs attention |
 
-There is no light theme. A game's tile gets its colour from its name, so it looks the same wherever it is listed.
+There is no light theme.
+
+A game shows the icon of its program, or else the one from Steam's list. It is 28 px in size, with corners as round as those of a tile. Without an icon, the first letter of the name stands on a tile. The tile gets its colour from the name too, so a game looks the same wherever it is listed. The name always stands beside the picture, so a screen reader does not mention it.
 
 ## Type and sizes
 
@@ -49,8 +51,11 @@ There is no light theme. A game's tile gets its colour from its name, so it look
 - **Title bar:** the app's menu on the left. Then what is happening now, such as `Watching for 2 games` or `Rust is running`. **Restore desktop** has a fixed place beside the window buttons and is only there when it does something.
 - **List of games:** the games, **Add game** and **Settings**. A right click on a game [offers to pause or remove it](game-menu.png), as its page does. A paused game says `Paused` and has a quieter name. Pausing is the same setting as the switch for automatic switching on the page.
 - **A game's page:** the picture and its sentence (whose color bars preview vibrance), shape, scaling with [a switch for the graphics driver's part](scaling-switch.png) where Stretched X can do it, monitor and refresh rate, vibrance presets and custom percentage where the graphics driver supports it, automatic switching, when its settings are on, programs. A game that has them only in front always gets the desktop back, so the switch for that is not there. In its place is [one to wait a few seconds](window-wait.png) when changing windows, off by default. At the bottom, whether everything is saved, and **Test for 15 seconds**.
+- **[Add game](copy-settings.png)** offers a choice of an existing game’s display settings or a shape when a compatible setup is available. The warning about a running game stays above the buttons while the form scrolls.
 - **Dialogs** open below the title bar, so **Restore desktop** stays within reach: adding a game, a running test, removing a game, how to turn on scaling by hand, licences. Escape closes them. During a test it ends the test. Only if the desktop cannot be put back does a test offer **Keep it**, so that the dialog can be left.
-- **Settings:** starting with Windows, starting minimised, running without a window, diagnostics, logs, updates, version and licences. Updates have one button, whose place stays the same: check, download, restart. Beside it is one sentence, and below it [what is new](update.png). While there is an update, **Update** stands beside **Settings** in the list of games. Nothing pops up about it. [This is how it looks on Windows](settings-page.png), drawn on Linux with a pretend monitor.
+- **Settings:** starting with Windows, starting minimised, running without a window, an optional [Restore desktop shortcut](restore-shortcut.png) where supported, [Switching history](switching-history.png), diagnostics, logs, updates, version and licences. Updates have one button, whose place stays the same: check, download, restart. Beside it is one sentence, and below it [what is new](update.png). While there is an update, **Update** stands beside **Settings** in the list of games. Nothing pops up about it. [This is how it looks on Windows](settings-page.png), drawn on Linux with a pretend monitor.
+
+The history shows up to 50 events in local time, newest first. Back to Settings and Clear history stay above the scrolling list. Escape returns to Settings. The list survives closing the window and clears on quit.
 
 ## Shapes
 

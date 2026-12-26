@@ -33,6 +33,7 @@ use crate::{
     app::{AppEvent, AppService, FoundGames},
     error::AppError,
     notice,
+    programs::find_picture,
     system::single_instance::Listener,
     update::Updater,
     words::{restore_action, status_line},
@@ -47,13 +48,13 @@ const SMALLEST: (f32, f32) = (760., 520.);
 
 /// The icon next to the clock.
 pub trait StatusIcon {
-    fn update(&self, status: &str, can_restore: bool);
+    fn update(&self, status: &str, can_restore: bool, paused: bool);
 }
 
 #[cfg(windows)]
 impl StatusIcon for crate::system::tray::Tray {
-    fn update(&self, status: &str, can_restore: bool) {
-        Self::update(self, status, can_restore);
+    fn update(&self, status: &str, can_restore: bool, paused: bool) {
+        Self::update(self, status, can_restore, paused);
     }
 }
 
@@ -127,6 +128,7 @@ pub fn system() -> System {
     System {
         set_autostart: crate::system::autostart::set,
         has_tray: true,
+        register_shortcut: Some(Rc::new(crate::system::shortcut::register)),
         exe_only: true,
         choose_program: Some(Rc::new(|window, steam_app_id| {
             let owner = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
@@ -137,6 +139,7 @@ pub fn system() -> System {
         })),
         find_games: Arc::new(FoundGames::look),
         find_program: Arc::new(|game| find_program(&SteamDiscovery::standard_roots(), game)),
+        find_picture: Arc::new(find_picture),
         updates: updates(),
     }
 }
@@ -149,6 +152,7 @@ pub fn system() -> System {
         has_tray: false,
         exe_only: false,
         find_games: Arc::new(FoundGames::look),
+        find_picture: Arc::new(find_picture),
         updates: updates(),
         ..System::default()
     }
@@ -174,6 +178,7 @@ fn system_tray(commands: &mpsc::UnboundedSender<Command>) -> Option<AddTray> {
             let _ = commands.unbounded_send(match action {
                 TrayAction::Show => Command::Show(None),
                 TrayAction::Restore => Command::Restore,
+                TrayAction::Pause(choice) => Command::Pause(choice),
                 TrayAction::Quit => Command::Quit,
             });
         })?;
@@ -265,7 +270,11 @@ impl Windows {
             let Some(status) = model.status() else { return };
             let line = status_line(status, model.profiles(), model.running());
             let text = line.map_or_else(|| NAME.to_owned(), |line| line.text);
-            icon.update(&text, restore_action(status).is_some());
+            icon.update(
+                &text,
+                restore_action(status).is_some(),
+                status.user_pause.is_some(),
+            );
         };
         cx.update(|cx| {
             say(self.model.read(cx));
@@ -282,6 +291,26 @@ impl Windows {
                 cx.update(|cx| {
                     self.notify(&event, cx);
                     self.model.update(cx, |model, cx| model.handle(event, cx));
+                });
+                false
+            }
+            Command::Pause(choice) => {
+                cx.update(|cx| {
+                    self.model
+                        .update(cx, |model, cx| model.set_pause(choice, cx))
+                });
+                false
+            }
+            Command::RestoreShortcut => {
+                // A key press must never confirm discarding an unreadable recovery file.
+                cx.update(|cx| {
+                    self.model.update(cx, |model, cx| {
+                        if model.status().and_then(restore_action)
+                            == Some(crate::words::RestoreAction::Restore)
+                        {
+                            model.restore(cx);
+                        }
+                    })
                 });
                 false
             }
@@ -494,7 +523,8 @@ fn log(event: &AppEvent) {
             tracing::info!("restored the desktop left by an unclean exit");
         }
         // The model writes down every error it hears of.
-        AppEvent::Critical(_)
+        AppEvent::Activity(_)
+        | AppEvent::Critical(_)
         | AppEvent::DriverScaling(_)
         | AppEvent::DriverVibrance(_)
         | AppEvent::Status(_)

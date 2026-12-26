@@ -19,7 +19,10 @@ use super::{
     theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
-use crate::words::{RestoreAction, pause_label, restore_action};
+use crate::{
+    settings::PauseChoice,
+    words::{RestoreAction, pause_label, pause_label_for, restore_action},
+};
 
 actions!(stretchedx, [Quit, OpenSettings]);
 
@@ -43,6 +46,7 @@ pub enum Page {
     #[default]
     Game,
     Settings,
+    History,
 }
 
 /// A list of things to do that is open above the page.
@@ -89,6 +93,7 @@ pub struct Shell {
     pub(super) games_scroll: ScrollHandle,
     pub(super) page_scroll: ScrollHandle,
     pub(super) settings_scroll: ScrollHandle,
+    pub(super) history_scroll: ScrollHandle,
     /// What was put on the clipboard since this page opened.
     pub(super) copied: Option<String>,
     focus: FocusHandle,
@@ -114,6 +119,7 @@ impl Shell {
             shell.follow_choice(cx);
             shell.follow_test(window, cx);
             shell.follow_restore(window, cx);
+            shell.model.update(cx, Model::find_pictures);
             shell.model.update(cx, Model::look_for_update_if_due);
             cx.notify();
         })
@@ -146,6 +152,7 @@ impl Shell {
             games_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            history_scroll: ScrollHandle::new(),
             copied: None,
             focus,
             list: cx.focus_handle(),
@@ -157,6 +164,7 @@ impl Shell {
         shell.follow_choice(cx);
         shell.follow_test(window, cx);
         shell.follow_restore(window, cx);
+        shell.model.update(cx, Model::find_pictures);
         shell
     }
 
@@ -185,6 +193,9 @@ impl Shell {
         self.close_menu(window, cx);
         if !self.dialog.as_ref().is_some_and(Dialog::is_test) {
             self.close_dialog(window, cx);
+        }
+        if page == Page::History {
+            self.history_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.page = page;
         self.copied = None;
@@ -255,9 +266,21 @@ impl Shell {
     }
 
     fn app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let status = self.model.read(cx).status();
+        let model = self.model.read(cx);
+        let status = model.status();
         let restore = status.and_then(restore_action);
-        let can_switch = status.is_some_and(|status| status.capabilities.physical_switching);
+        let can_switch = model.watches();
+        let can_pause = !model.busy();
+        let pauses: &[(&str, Option<PauseChoice>)] =
+            if status.is_some_and(|status| status.user_pause.is_some()) {
+                &[("menu-resume", None)]
+            } else {
+                &[
+                    ("menu-pause-quarter", Some(PauseChoice::QuarterHour)),
+                    ("menu-pause-hour", Some(PauseChoice::Hour)),
+                    ("menu-pause-indefinite", Some(PauseChoice::Indefinite)),
+                ]
+            };
         let item = |id: &'static str, text: &'static str, keys: &'static str| {
             menu_item(id, text)
                 .aria_keyshortcuts(keys)
@@ -277,6 +300,18 @@ impl Shell {
                         shell.restore(window, cx);
                     }),
                 ))
+                .child(rule())
+                .children(pauses.iter().map(|&(id, choice)| {
+                    menu_item(id, pause_label_for(choice)).press(
+                        can_pause,
+                        cx.listener(move |shell, _, window, cx| {
+                            shell.close_menu(window, cx);
+                            shell
+                                .model
+                                .update(cx, |model, cx| model.set_pause(choice, cx));
+                        }),
+                    )
+                }))
                 .child(rule())
             })
             .child(item("menu-settings", "Settings", "Ctrl+,").press(
@@ -446,6 +481,7 @@ impl Render for Shell {
         let page = match self.page {
             Page::Game => self.game_page(window, cx),
             Page::Settings => self.settings_page(window, cx),
+            Page::History => self.history_page(window, cx),
         };
         let games = self.game_list(window, cx).into_any_element();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
@@ -478,6 +514,8 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Dismiss, window, cx| {
                 if shell.menu.is_some() {
                     shell.close_menu(window, cx);
+                } else if shell.dialog.is_none() && shell.page == Page::History {
+                    shell.open(Page::Settings, window, cx);
                 } else {
                     shell.dismiss_dialog(window, cx);
                 }

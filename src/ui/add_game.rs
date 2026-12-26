@@ -1,21 +1,21 @@
 //! Adding a game: choosing it from what was found, then checking it.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Image,
-    ImageFormat, Render, RenderImage, Role, ScrollHandle, SharedString, Subscription, Task, Window,
-    div, img, point, prelude::*, px, rgb, text,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
+    RenderImage, Role, ScrollHandle, SharedString, Subscription, Task, Window, div, point,
+    prelude::*, px, rgb, text,
 };
 use uuid::Uuid;
 
 use super::{
     controls::{
         LIST, NextItem, Press, PreviousItem, move_focus, outlined, primary, row, scroll_area,
-        segment, strip, switch,
+        segment, select, strip, switch,
     },
     dialogs::{foot, frame, problem, title},
-    games::{picture_of, two_lines},
+    games::{decode, picture_of, two_lines},
     model::Model,
     programs::programs_field,
     text_field::{TextField, TextFieldEvent},
@@ -30,7 +30,7 @@ use crate::{
         new_game::{NewGame, added_profile, new_game_problem, new_game_shapes},
         shapes::{AspectShape, Shape},
     },
-    words::{Tone, explain},
+    words::{Tone, copied_setup, explain},
 };
 
 /// Always the same, so that nothing moves from one step to the next, or while someone searches. Only
@@ -53,6 +53,8 @@ pub struct AddGame {
     found: Option<FoundGames>,
     /// The pictures of the running programs, in the same order.
     icons: Vec<Option<Arc<RenderImage>>>,
+    /// The pictures that Steam has of its games, by their numbers.
+    steam_icons: BTreeMap<u32, Arc<RenderImage>>,
     /// A new look takes the place of an unfinished one, whose answer then no longer counts.
     looking: Task<()>,
     draft: Option<Draft>,
@@ -65,6 +67,7 @@ struct Draft {
     steam_app_id: Option<u32>,
     programs: Vec<String>,
     shape: Shape,
+    copy_from: Option<Uuid>,
     switch_on_start: bool,
     restore_on_exit: bool,
     adding: bool,
@@ -87,7 +90,7 @@ impl AddGame {
         })
         .detach();
         cx.on_release(|add, cx| {
-            for icon in add.icons.drain(..).flatten() {
+            for icon in add.take_icons() {
                 cx.drop_image(icon, None);
             }
         })
@@ -113,6 +116,7 @@ impl AddGame {
             form: ScrollHandle::new(),
             found: None,
             icons: Vec::new(),
+            steam_icons: BTreeMap::new(),
             looking: Task::ready(()),
             draft: None,
             _events: events,
@@ -136,25 +140,39 @@ impl AddGame {
     }
 
     fn show(&mut self, found: FoundGames, window: &mut Window, cx: &mut Context<Self>) {
-        for icon in self.icons.drain(..).flatten() {
+        for icon in self.take_icons() {
             cx.drop_image(icon, Some(window));
         }
-        self.icons = found.running.iter().map(|game| icon(game, cx)).collect();
+        let icons = found.running.iter().map(|program| program.icon.as_ref());
+        self.icons = icons.map(|icon| decode(icon?, cx)).collect();
+        let icons = found.steam_icons.iter();
+        self.steam_icons = icons
+            .filter_map(|(app_id, icon)| Some((*app_id, decode(icon, cx)?)))
+            .collect();
         if let Some(draft) = &mut self.draft
             && draft.steam_app_id.is_some()
             && draft.programs.is_empty()
         {
             let running = found.running.iter();
-            draft.programs = running
-                .filter(|program| program.steam_app_id == draft.steam_app_id)
-                .map(|program| program.executable_name.clone())
-                .collect();
+            let running = running.filter(|program| program.steam_app_id == draft.steam_app_id);
+            for program in running {
+                draft.programs.push(program.executable_name.clone());
+                self.model
+                    .update(cx, |model, _| model.remember_icon(program));
+            }
         }
         self.found = Some(found);
         cx.notify();
     }
 
+    fn take_icons(&mut self) -> Vec<Arc<RenderImage>> {
+        let steam_icons = std::mem::take(&mut self.steam_icons).into_values();
+        self.icons.drain(..).flatten().chain(steam_icons).collect()
+    }
+
     fn choose_program(&mut self, program: Program, window: &mut Window, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, _| model.remember_icon(&program));
         let Program {
             name,
             executable_name,
@@ -228,6 +246,7 @@ impl AddGame {
             name: field,
             steam_app_id,
             programs,
+            copy_from: None,
             shape: if shapes.contains(&usual) {
                 usual
             } else {
@@ -311,8 +330,11 @@ impl AddGame {
         let Some(game) = self.complete(draft, status, cx) else {
             return;
         };
+        let copy_from = draft.copy_from;
         self.edit(cx, |draft| draft.adding = true);
-        let adding = self.model.update(cx, |model, cx| model.add(game, cx));
+        let adding = self
+            .model
+            .update(cx, |model, cx| model.add_with_settings(game, copy_from, cx));
         let model = self.model.clone();
         cx.spawn(async move |this, cx| {
             let added = adding.await;
@@ -428,13 +450,9 @@ impl AddGame {
                     0 => format!("found-{file}"),
                     same => format!("found-{file}-{same}"),
                 };
-                let picture = icon.as_ref().map_or_else(
-                    || picture_of(&program.name).into_any_element(),
-                    |icon| {
-                        let icon = img(icon.clone()).size(px(28.)).flex_none();
-                        icon.into_any_element()
-                    },
-                );
+                let steam_icon = || self.steam_icons.get(&program.steam_app_id?);
+                let icon = icon.as_ref().or_else(steam_icon);
+                let picture = picture_of(&program.name, icon);
                 let added = added_profile(games, program.steam_app_id, Some(file)).is_some();
                 let program = program.clone();
                 game_row(id, picture, &program.name, file, added)
@@ -461,7 +479,7 @@ impl AddGame {
         matching
             .map(|game| {
                 let added = added_profile(games, Some(game.app_id), None).is_some();
-                let picture = picture_of(&game.name).into_any_element();
+                let picture = picture_of(&game.name, self.steam_icons.get(&game.app_id));
                 let id = format!("steam-{}", game.app_id);
                 let game = game.clone();
                 game_row(id, picture, &game.name, "Installed with Steam", added)
@@ -495,17 +513,64 @@ impl AddGame {
         if watches {
             parts.push(self.programs(draft, cx).into_any_element());
         }
-        parts.push(self.shape(draft, window, cx).into_any_element());
+        let sources: Vec<_> = self.model.read(cx).copy_sources().collect();
+        if !sources.is_empty() || draft.copy_from.is_some() {
+            let ids: Vec<_> = std::iter::once(None)
+                .chain(sources.iter().map(|game| Some(game.id)))
+                .collect();
+            let names = std::iter::once("Choose a shape".into())
+                .chain(sources.iter().map(|game| game.game.name.clone().into()))
+                .collect();
+            let chosen = ids.iter().position(|id| *id == draft.copy_from);
+            let label = "Copy display settings from";
+            let picker = select(
+                "copy-settings",
+                label,
+                names,
+                chosen,
+                px(280.),
+                usable,
+                cx.listener(move |add, index: &usize, _, cx| {
+                    add.edit(cx, |draft| draft.copy_from = ids[*index]);
+                }),
+            )
+            .ask("Choose again");
+            let mut choice = field(label, picker);
+            if let Some(source) = sources.iter().find(|game| Some(game.id) == draft.copy_from) {
+                let detail =
+                    copied_setup(source, self.model.read(cx).displays(), status.launch_only());
+                choice = choice.child(
+                    div()
+                        .mt(px(5.))
+                        .truncate()
+                        .text_color(rgb(SOFT))
+                        .child(text!(detail)),
+                );
+            }
+            parts.push(choice.into_any_element());
+        }
+        if draft.copy_from.is_none() {
+            parts.push(self.shape(draft, window, cx).into_any_element());
+        }
         if watches {
             parts.push(switches(draft, cx).into_any_element());
         }
-        if self.changes_at_once(draft, status) {
+        // A running game can change the screen on Enter, even before the form scrolls.
+        let warning = self.changes_at_once(draft, status).then(|| {
             let name = draft.name.read(cx).text().trim();
-            let name = if name.is_empty() { "This game" } else { name };
+            let name = if name.is_empty() || name.chars().count() > 40 {
+                "This game"
+            } else {
+                name
+            };
             let warning =
                 format!("{name} is running, so your screen changes as soon as you add it.");
-            parts.push(note("changes-now", Tone::Live, warning).into_any_element());
-        }
+            note("changes-now", Tone::Live, warning)
+                .debug_selector(|| "changes-now".into())
+                .flex_none()
+                .mx(px(18.))
+                .my(px(6.))
+        });
         let form = scroll_area("form", &self.form, parts, window, cx, |form| {
             form.size_full().gap(px(15.)).px(px(18.)).pb(px(16.))
         });
@@ -521,6 +586,7 @@ impl AddGame {
                     .child(title("Check and add")),
             )
             .child(form.flex_1())
+            .children(warning)
             .child(
                 foot()
                     .child(
@@ -602,6 +668,7 @@ impl AddGame {
         let mut running = running.map(|program| program.executable_name.as_str());
         status.capabilities.physical_switching
             && !status.automation_paused
+            && status.user_pause.is_none()
             && draft.switch_on_start
             && running.any(|running| {
                 let mut programs = draft.programs.iter();
@@ -638,12 +705,6 @@ fn watches(model: &Entity<Model>, cx: &App) -> bool {
 fn matches(search: &str, texts: &[&str]) -> bool {
     let search = search.trim().to_lowercase();
     texts.join(" ").to_lowercase().contains(&search)
-}
-
-fn icon(program: &Program, cx: &App) -> Option<Arc<RenderImage>> {
-    let file = program.icon.as_ref()?;
-    let image = Image::from_bytes(ImageFormat::Png, file.to_vec());
-    image.to_image_data(cx.svg_renderer()).ok()
 }
 
 fn switches(draft: &Draft, cx: &mut Context<AddGame>) -> impl IntoElement + use<> {

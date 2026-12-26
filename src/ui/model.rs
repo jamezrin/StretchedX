@@ -4,7 +4,7 @@
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     path::Path,
     rc::Rc,
@@ -17,21 +17,25 @@ use futures::{
     channel::mpsc,
     future::{BoxFuture, Shared, join_all},
 };
-use gpui::{Context, Task, Window};
+use gpui::{Context, RenderImage, Task, Window};
 use uuid::Uuid;
 
 use crate::{
     app::{AppEvent, AppService, AppStatus, EventSink, FoundGames},
     automation::AutomationEvent,
-    domain::{Display, GameProfile},
+    domain::{Display, ExecutableMatcher, Game, GameProfile},
     error::{AppError, ErrorCategory},
     integrations::steam::SteamGame,
-    programs::Program,
-    rules::new_game::{NewGame, new_game_profile},
-    settings::AppSettings,
+    programs::{Picture, Program},
+    rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
+    settings::{AppSettings, PauseChoice, RestoreShortcut},
+    storage::PictureStore,
+    switching::DESKTOP_NOT_BACK,
     update::{Release, Update},
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
 };
+
+use super::games::decode;
 
 /// Enough for a report, without growing for as long as the computer runs.
 const KEPT_PROBLEMS: usize = 20;
@@ -47,6 +51,8 @@ pub enum Command {
     /// Someone closed the window, which hides it or quits.
     CloseWindow,
     Restore,
+    RestoreShortcut,
+    Pause(Option<PauseChoice>),
     Quit,
     /// Quits and starts again, as the new version if there is one.
     Restart,
@@ -78,6 +84,10 @@ enum Origin {
     Driver,
 }
 
+/// Dropping the returned guard releases the shortcut on the window thread.
+pub type RegisterShortcut =
+    Rc<dyn Fn(RestoreShortcut, Box<dyn Fn()>) -> Result<Box<dyn std::any::Any>, AppError>>;
+
 pub type ChooseProgram =
     Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
 
@@ -96,6 +106,9 @@ pub struct Updates {
 
 pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
 
+/// Looks for a picture of a game. The processes are its own, if it was just switched for.
+pub type FindPicture = Arc<dyn Fn(&Game, &BTreeSet<u32>) -> Option<Picture> + Send + Sync>;
+
 /// What only the system around the app can do. By default it can do nothing.
 #[derive(Clone)]
 pub struct System {
@@ -103,6 +116,7 @@ pub struct System {
     pub set_autostart: fn(bool) -> Result<(), AppError>,
     /// Whether an icon next to the clock shows that the app is there without its window.
     pub has_tray: bool,
+    pub register_shortcut: Option<RegisterShortcut>,
     /// Whether every program is an `.exe` file, so that a typed name may leave that out.
     pub exe_only: bool,
     /// Lets someone pick a program's file, starting in the folder of this Steam game. `None` where
@@ -112,6 +126,8 @@ pub struct System {
     pub find_games: Arc<dyn Fn() -> FoundGames + Send + Sync>,
     /// Looks for the program an installed Steam game runs as. This takes a moment.
     pub find_program: FindProgram,
+    /// Looks for a picture of a game. This takes a moment.
+    pub find_picture: FindPicture,
     /// `None` where this program cannot replace itself.
     pub updates: Option<Updates>,
 }
@@ -126,10 +142,12 @@ impl Default for System {
                 ))
             },
             has_tray: true,
+            register_shortcut: None,
             exe_only: true,
             choose_program: None,
             find_games: Arc::new(FoundGames::default),
             find_program: Arc::new(|_| None),
+            find_picture: Arc::new(|_, _| None),
             updates: None,
         }
     }
@@ -140,6 +158,15 @@ struct Problem {
     origin: Origin,
 }
 
+/// What a game looks like in the list.
+struct Look {
+    /// What it was looked for with. Other programs can have another icon.
+    programs: Vec<ExecutableMatcher>,
+    image: Option<Arc<RenderImage>>,
+    /// Looking once while the game runs is enough. A program without an icon will not get one.
+    seen_running: bool,
+}
+
 enum Unsaved {
     Profile(GameProfile),
     Settings(AppSettings),
@@ -147,7 +174,13 @@ enum Unsaved {
 
 type Saving = Shared<Task<Result<(), AppError>>>;
 
+pub struct HistoryEntry {
+    pub time: String,
+    pub text: String,
+}
+
 pub struct Model {
+    history: VecDeque<HistoryEntry>,
     service: AppService,
     runtime: tokio::runtime::Handle,
     commands: mpsc::UnboundedSender<Command>,
@@ -160,10 +193,14 @@ pub struct Model {
     saved_profiles: Vec<GameProfile>,
     settings: AppSettings,
     saved_settings: AppSettings,
+    shortcut: Option<Box<dyn std::any::Any>>,
     saving: Option<Saving>,
     displays: Vec<Display>,
     looking_for_displays: bool,
     look_again: bool,
+    looks: BTreeMap<Uuid, Look>,
+    /// The icons of programs that someone chose since the app started, by their names in lower case.
+    icons: BTreeMap<String, Arc<Vec<u8>>>,
     running: BTreeSet<Uuid>,
     selected: Option<Uuid>,
     problem: Option<Problem>,
@@ -183,6 +220,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut model = Self {
+            history: VecDeque::new(),
             service,
             runtime,
             commands,
@@ -194,10 +232,13 @@ impl Model {
             saved_profiles: Vec::new(),
             settings: AppSettings::default(),
             saved_settings: AppSettings::default(),
+            shortcut: None,
             saving: None,
             displays: Vec::new(),
             looking_for_displays: false,
             look_again: false,
+            looks: BTreeMap::new(),
+            icons: BTreeMap::new(),
             running: BTreeSet::new(),
             selected: None,
             problem: None,
@@ -224,6 +265,7 @@ impl Model {
                 model.status.get_or_insert(status);
                 model.settings = settings.clone();
                 model.saved_settings = settings;
+                model.restore_registration(cx);
                 match profiles {
                     Ok(profiles) => {
                         model.selected = profiles.first().map(|profile| profile.id);
@@ -249,6 +291,14 @@ impl Model {
 
     pub fn profiles(&self) -> &[GameProfile] {
         &self.profiles
+    }
+
+    pub fn copy_sources(&self) -> impl Iterator<Item = &GameProfile> {
+        self.profiles.iter().filter(|profile| {
+            self.status
+                .as_ref()
+                .is_some_and(|status| can_copy_settings(profile, status, &self.displays))
+        })
     }
 
     pub fn displays(&self) -> &[Display] {
@@ -339,8 +389,28 @@ impl Model {
         let _ = self.commands.unbounded_send(command);
     }
 
+    pub fn history(&self) -> &VecDeque<HistoryEntry> {
+        &self.history
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.history.clear();
+        cx.notify();
+    }
+
     pub fn handle(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+        // A pending edit can still lose to a switch that has already started.
+        if let Some(text) =
+            crate::words::activity(&event, &self.saved_profiles, self.status.as_ref())
+        {
+            self.history.truncate(49);
+            self.history.push_front(HistoryEntry {
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                text,
+            });
+        }
         match event {
+            AppEvent::Activity(_) => {}
             AppEvent::Status(status) => {
                 self.running
                     .retain(|id| status.active_profile_ids.contains(id));
@@ -357,9 +427,13 @@ impl Model {
                     self.refresh_displays(cx);
                 }
             }
-            AppEvent::Automation(AutomationEvent::Applied { profile_id, .. }) => {
+            AppEvent::Automation(AutomationEvent::Applied {
+                profile_id,
+                process_ids,
+            }) => {
                 self.running.insert(profile_id);
                 self.over(Origin::Watching);
+                self.find_running_picture(profile_id, process_ids, cx);
             }
             AppEvent::Automation(AutomationEvent::Restored { profile_id }) => {
                 self.running.remove(&profile_id);
@@ -449,6 +523,62 @@ impl Model {
         }
         drop(self.save(cx));
         cx.notify();
+    }
+
+    pub fn supports_restore_shortcut(&self) -> bool {
+        self.system.register_shortcut.is_some()
+    }
+
+    pub fn shortcut_unavailable(&self) -> bool {
+        self.settings.restore_shortcut.is_some()
+            && self.shortcut.is_none()
+            && self.supports_restore_shortcut()
+    }
+
+    fn register(
+        &self,
+        choice: Option<RestoreShortcut>,
+    ) -> Result<Option<Box<dyn std::any::Any>>, AppError> {
+        let (Some(key), Some(register)) = (choice, &self.system.register_shortcut) else {
+            return Ok(None);
+        };
+        let commands = self.commands.clone();
+        register(
+            key,
+            Box::new(move || {
+                let _ = commands.unbounded_send(Command::RestoreShortcut);
+            }),
+        )
+        .map(Some)
+    }
+
+    fn restore_registration(&mut self, cx: &mut Context<Self>) {
+        self.shortcut = None;
+        match self.register(self.settings.restore_shortcut) {
+            Ok(guard) => self.shortcut = guard,
+            Err(error) => self.report(error, Origin::Action, cx),
+        }
+    }
+
+    pub fn set_restore_shortcut(
+        &mut self,
+        choice: Option<RestoreShortcut>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.supports_restore_shortcut()
+            || (choice == self.settings.restore_shortcut && !self.shortcut_unavailable())
+        {
+            return;
+        }
+        // Keep the working shortcut until the system accepts its replacement.
+        match self.register(choice) {
+            Ok(guard) => {
+                self.shortcut = guard;
+                self.over(Origin::Action);
+                self.change_settings(|settings| settings.restore_shortcut = choice, cx);
+            }
+            Err(error) => self.report(error, Origin::Action, cx),
+        }
     }
 
     pub fn change_settings(
@@ -558,7 +688,12 @@ impl Model {
             }
             (Err(_), Unsaved::Settings(refused)) => {
                 if self.settings == refused {
+                    let changed =
+                        self.settings.restore_shortcut != self.saved_settings.restore_shortcut;
                     self.settings = self.saved_settings.clone();
+                    if changed {
+                        self.restore_registration(cx);
+                    }
                 }
             }
         }
@@ -566,13 +701,32 @@ impl Model {
     }
 
     pub fn add(&mut self, game: NewGame, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        self.add_with_settings(game, None, cx)
+    }
+
+    pub fn add_with_settings(
+        &mut self,
+        game: NewGame,
+        copy_from: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AppError>> {
         let Some(status) = &self.status else {
             return Task::ready(Ok(()));
         };
-        let profile = match new_game_profile(&game, status, &self.displays) {
+        let mut profile = match new_game_profile(&game, status, &self.displays) {
             Ok(profile) => profile,
             Err(error) => return Task::ready(Err(error)),
         };
+        if let Some(id) = copy_from {
+            // The monitor may have changed since the dialog offered this game.
+            let Some(source) = self.copy_sources().find(|source| source.id == id) else {
+                return Task::ready(Err(AppError::validation(
+                    "copy_source_unavailable",
+                    "These settings are no longer available. Choose another game or a shape.",
+                )));
+            };
+            copy_settings(&mut profile, source);
+        }
         let service = self.service.clone();
         let added = profile.clone();
         let work = ask(
@@ -602,7 +756,7 @@ impl Model {
             let removed = ask(&runtime, async move { service.delete_profile(id).await }).await;
             this.update(cx, |model, cx| {
                 if removed.is_ok() {
-                    model.forget(id);
+                    model.forget(id, cx);
                 }
                 model.settled(removed.clone(), Origin::Action, cx);
             })
@@ -611,7 +765,10 @@ impl Model {
         })
     }
 
-    fn forget(&mut self, id: Uuid) {
+    fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(image) = self.looks.remove(&id).and_then(|look| look.image) {
+            cx.drop_image(image, None);
+        }
         let position = self.profiles.iter().position(|profile| profile.id == id);
         self.profiles.retain(|profile| profile.id != id);
         self.saved_profiles.retain(|profile| profile.id != id);
@@ -621,6 +778,14 @@ impl Model {
                 .or(self.profiles.first())
                 .map(|profile| profile.id);
         }
+    }
+
+    pub fn set_pause(&mut self, choice: Option<PauseChoice>, cx: &mut Context<Self>) {
+        self.change_screen(cx, move |service| async move {
+            service
+                .set_pause(choice.map(PauseChoice::starting_now))
+                .await
+        });
     }
 
     pub fn test(&mut self, cx: &mut Context<Self>) {
@@ -667,7 +832,7 @@ impl Model {
             this.update(cx, |model, cx| {
                 model.busy = false;
                 match changed {
-                    Some(Err(error)) if error.code() == "manual_apply_and_rollback_failed" => {
+                    Some(Err(error)) if error.code() == DESKTOP_NOT_BACK => {
                         model.report(error, Origin::Restoring, cx);
                     }
                     Some(changed) => model.settled(changed, Origin::Action, cx),
@@ -772,6 +937,114 @@ impl Model {
                 tracing::error!(%error, "could not look for a game's program");
                 None
             })
+        })
+    }
+
+    /// What the game looks like, if there is a picture of it.
+    pub fn picture(&self, id: Uuid) -> Option<&Arc<RenderImage>> {
+        self.looks.get(&id)?.image.as_ref()
+    }
+
+    /// Remembers the icon of a program that someone chose, for the game that it becomes a part of.
+    /// Later nobody knows any more where the program is.
+    pub fn remember_icon(&mut self, program: &Program) {
+        if let Some(icon) = &program.icon {
+            let name = program.executable_name.to_lowercase();
+            self.icons.insert(name, icon.clone());
+        }
+    }
+
+    /// Looks for pictures of the games that are new or have other programs now. The window asks for
+    /// this, so nothing is looked for while nobody can see it.
+    pub fn find_pictures(&mut self, cx: &mut Context<Self>) {
+        let new = self.profiles.iter().filter(|profile| {
+            let look = self.looks.get(&profile.id);
+            look.is_none_or(|look| look.programs != profile.game.executable_matchers)
+        });
+        let new: Vec<_> = new.cloned().collect();
+        for game in &new {
+            self.begin_look(game, false);
+        }
+        if new.is_empty() {
+            return;
+        }
+        // One after another, because this can go through whole folders of games.
+        cx.spawn(async move |this, cx| {
+            for game in new {
+                let look = this.update(cx, |model, cx| model.look(game, BTreeSet::new(), cx));
+                let Ok(look) = look else { return };
+                look.await;
+            }
+        })
+        .detach();
+    }
+
+    /// Looks again for a game that has no picture yet, because its program is easy to find now.
+    fn find_running_picture(
+        &mut self,
+        id: Uuid,
+        process_ids: BTreeSet<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let look = self.looks.get(&id);
+        if look.is_some_and(|look| look.image.is_some() || look.seen_running) {
+            return;
+        }
+        if let Some(game) = find(&self.profiles, id).cloned() {
+            self.begin_look(&game, true);
+            self.look(game, process_ids, cx).detach();
+        }
+    }
+
+    /// The old picture stays until there is an answer, so that nothing flickers.
+    fn begin_look(&mut self, game: &GameProfile, seen_running: bool) {
+        let look = Look {
+            programs: game.game.executable_matchers.clone(),
+            image: self.looks.remove(&game.id).and_then(|look| look.image),
+            seen_running,
+        };
+        self.looks.insert(game.id, look);
+    }
+
+    fn look(
+        &self,
+        GameProfile { id, game, .. }: GameProfile,
+        process_ids: BTreeSet<u32>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let programs = game.executable_matchers.clone();
+        let (icons, store) = (self.icons.clone(), self.service.pictures());
+        let find = self.system.find_picture.clone();
+        let looking = self.runtime.spawn_blocking(move || {
+            known_picture(&game, &icons, &store).or_else(|| {
+                let found = find(&game, &process_ids)?;
+                if let Some(program) = &found.program {
+                    store.save(program, &found.file);
+                }
+                Some(found.file)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let found = looking.await.unwrap_or_else(|error| {
+                tracing::error!(%error, "could not look for a game's picture");
+                None
+            });
+            let _ = this.update(cx, |model, cx| {
+                // Meanwhile the game may have other programs, or be gone.
+                let look = model.looks.get_mut(&id);
+                let Some(look) = look.filter(|look| look.programs == programs) else {
+                    return;
+                };
+                let image = found.and_then(|file| decode(&file, cx));
+                // There were two looks then. They can end in any order, and one may have found it.
+                if image.is_none() && look.seen_running {
+                    return;
+                }
+                if let Some(old) = std::mem::replace(&mut look.image, image) {
+                    cx.drop_image(old, None);
+                }
+                cx.notify();
+            });
         })
     }
 
@@ -974,6 +1247,22 @@ impl Model {
         }
         self.problems.push(error);
     }
+}
+
+/// The icon of the game's first program that someone chose or that was found before.
+fn known_picture(
+    game: &Game,
+    icons: &BTreeMap<String, Arc<Vec<u8>>>,
+    store: &PictureStore,
+) -> Option<Vec<u8>> {
+    game.executable_matchers.iter().find_map(|matcher| {
+        let program = &matcher.executable_name;
+        let Some(icon) = icons.get(&program.to_lowercase()) else {
+            return store.load(program);
+        };
+        store.save(program, icon);
+        Some(icon.to_vec())
+    })
 }
 
 fn find(profiles: &[GameProfile], id: Uuid) -> Option<&GameProfile> {

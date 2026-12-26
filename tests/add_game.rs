@@ -50,7 +50,7 @@ impl Computer {
             found: Arc::new(Mutex::new(FoundGames {
                 running,
                 steam,
-                errors: Vec::new(),
+                ..FoundGames::default()
             })),
             picked: Arc::new(Mutex::new(Ok(None))),
             asked: Arc::default(),
@@ -429,7 +429,16 @@ async fn warns_that_the_screen_changes_at_once_when_the_game_is_already_running(
     cx: &mut TestAppContext,
 ) {
     const WARNING: &str = "Diablo IV is running, so your screen changes as soon as you add it.";
-    let (_, screen) = first_start(cx).await;
+    let computer = Computer::new(vec![diablo()]);
+    let mut source = profile(Uuid::new_v4(), "example.exe");
+    source.display_settings.refresh_rate_millihertz = Some(144_000);
+    let screen = open_with(
+        computer.system(),
+        backend(vec![monitor()]),
+        vec![source],
+        cx,
+    )
+    .await;
     screen.watch();
     screen
         .until(cx, |model| {
@@ -441,9 +450,17 @@ async fn warns_that_the_screen_changes_at_once_when_the_game_is_already_running(
     let mut view = add_game(&screen, cx).await;
 
     view.press("found-Diablo IV.exe");
+    view.cx.simulate_resize(gpui::size(px(760.), px(520.)));
+    assert!(view.has("copy-settings"));
     assert!(view.says(WARNING));
+    let warning = view.place("changes-now").unwrap();
+    assert!(warning.bottom() <= view.place("add-checked-game").unwrap().top());
 
-    view.press("new-switch-on-start");
+    // Reach the switch below the fold without moving the warning or footer.
+    view.keys("shift-tab shift-tab shift-tab shift-tab");
+    assert_eq!(view.focus(), "Switch when the game starts");
+    assert_eq!(view.place("changes-now"), Some(warning));
+    view.keys("space");
     assert!(!view.says(WARNING));
 }
 
@@ -538,8 +555,8 @@ async fn still_lists_running_programs_when_steam_cannot_be_read(cx: &mut TestApp
     let (computer, screen) = first_start(cx).await;
     *computer.found.lock().unwrap() = FoundGames {
         running: vec![counter_strike()],
-        steam: Vec::new(),
         errors: vec![AppError::validation("invalid_steam_vdf", "line 3")],
+        ..FoundGames::default()
     };
     let mut view = add_game(&screen, cx).await;
 
@@ -744,4 +761,62 @@ async fn adding_twice_adds_once(cx: &mut TestAppContext) {
     });
 
     assert_eq!(programs(&saved(&screen, cx).await), ["Diablo IV.exe"]);
+}
+
+#[gpui::test]
+async fn a_new_game_can_borrow_another_games_display_settings(cx: &mut TestAppContext) {
+    let computer = Computer::new(vec![diablo()]);
+    let mut source = profile(Uuid::new_v4(), "example.exe");
+    source.display_settings.game_resolution = size(2304, 1440);
+    source.display_settings.refresh_rate_millihertz = Some(144_000);
+    let screen = open_with(
+        computer.system(),
+        backend(vec![monitor()]),
+        vec![source.clone()],
+        cx,
+    )
+    .await;
+    let mut view = add_game(&screen, cx).await;
+    view.press("found-Diablo IV.exe");
+    view.press("new-shape-Native");
+    view.press("copy-settings");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        ["Choose a shape", "Example Game"]
+    );
+    view.press("copy-settings-1");
+    assert!(!view.has("new-shape-Native"));
+    assert!(view.says("2304 × 1440 · 144 Hz · Gigabyte FO27Q2"));
+    view.press("copy-settings");
+    view.press("copy-settings-0");
+    assert!(node(&mut view, "Native").on);
+    view.press("copy-settings");
+    view.press("copy-settings-1");
+    view.press("new-switch-on-start");
+    view.press("add-checked-game");
+    screen.see(cx, |view| !view.has("dialog")).await;
+    let games = screen.on_disk();
+    assert_eq!(games.len(), 2);
+    let game = games.iter().find(|g| g.id != source.id).unwrap();
+    assert_eq!(programs(game), ["Diablo IV.exe"]);
+    assert_eq!(game.game.name, "Diablo IV");
+    assert!(!game.automation_rules.apply_on_process_start);
+    assert_eq!(game.display_settings, source.display_settings);
+}
+
+#[gpui::test]
+async fn adding_a_running_game_during_a_pause_does_not_warn_of_an_immediate_change(
+    cx: &mut TestAppContext,
+) {
+    let (_, screen) = first_start(cx).await;
+    screen.watch();
+    screen.model.update(cx, |model, cx| {
+        model.set_pause(Some(stretchedx_lib::settings::PauseChoice::Indefinite), cx)
+    });
+    screen
+        .until(cx, |model| model.status().unwrap().user_pause.is_some())
+        .await;
+    let mut view = add_game(&screen, cx).await;
+    view.press("found-Diablo IV.exe");
+    assert!(!view.has("changes-now"));
 }

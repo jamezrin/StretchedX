@@ -65,7 +65,9 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
             "Your desktop is back to normal".to_owned(),
             "Stretched X closed while a game profile was active, so it restored your display.",
         ),
-        AppEvent::Status(_) | AppEvent::TestCountdown { .. } => return None,
+        AppEvent::Activity(_) | AppEvent::Status(_) | AppEvent::TestCountdown { .. } => {
+            return None;
+        }
     };
     Some(Notice {
         title,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::DisplayBackend;
+use super::{DisplayBackend, DriverOutcome};
 use crate::{
     domain::{
         BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, DriverScaling, GameProfile,
@@ -68,6 +68,7 @@ pub struct ScaledBackend<B> {
     screen: B,
     drivers: Vec<Box<dyn ScalingDriver>>,
     report: Box<dyn Fn(AppError) + Send + Sync>,
+    outcome: Box<dyn Fn(DriverOutcome) + Send + Sync>,
 }
 
 impl<B: DisplayBackend> ScaledBackend<B> {
@@ -80,7 +81,16 @@ impl<B: DisplayBackend> ScaledBackend<B> {
             screen,
             drivers,
             report: Box::new(report),
+            outcome: Box::new(|_| {}),
         }
+    }
+
+    pub fn with_outcomes(
+        mut self,
+        outcome: impl Fn(DriverOutcome) + Send + Sync + 'static,
+    ) -> Self {
+        self.outcome = Box::new(outcome);
+        self
     }
 
     /// What has to change for a monitor to be filled: its driver and how it is set. `None` when no
@@ -184,8 +194,9 @@ impl<B: DisplayBackend> DisplayBackend for ScaledBackend<B> {
             let filled = self
                 .driver(scaling.vendor)
                 .and_then(|driver| driver.fill_screen(&scaling.display_id));
-            if let Err(error) = filled {
-                self.failed(NOT_TURNED_ON, &error);
+            match filled {
+                Ok(()) => (self.outcome)(DriverOutcome::ScalingEnabled),
+                Err(error) => self.failed(NOT_TURNED_ON, &error),
             }
         }
         Ok(())
@@ -195,8 +206,9 @@ impl<B: DisplayBackend> DisplayBackend for ScaledBackend<B> {
         self.screen.restore(snapshot).await?;
         for scaling in &snapshot.driver_scaling {
             // A lasting failure would otherwise hold back every game after this one.
-            if let Err(error) = self.put_back(scaling) {
-                self.failed(NOT_PUT_BACK, &error);
+            match self.put_back(scaling) {
+                Ok(()) => (self.outcome)(DriverOutcome::ScalingRestored),
+                Err(error) => self.failed(NOT_PUT_BACK, &error),
             }
         }
         Ok(())

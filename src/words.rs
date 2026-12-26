@@ -19,7 +19,9 @@ use crate::{
     rules::choices::{
         LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, VibranceProblem, screen_for, target_display,
     },
+    settings::{Pause, PauseChoice},
     storage::RecoveryJournal,
+    switching::DESKTOP_NOT_BACK,
     update::{ChangeKind, Update},
 };
 
@@ -133,6 +135,18 @@ pub fn status_line(
     if stopped_watching(status) {
         return Some(StatusLine::new(Tone::Bad, "Not watching for games"));
     }
+    if status.active_profile_ids.is_empty()
+        && let Some(pause) = status.user_pause
+    {
+        let text = match pause {
+            Pause::Indefinite => "All games paused".to_owned(),
+            Pause::Until(end) => format!(
+                "Paused until {}",
+                end.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+        };
+        return Some(StatusLine::new(Tone::Quiet, text));
+    }
     let active: Vec<&GameProfile> = profiles
         .iter()
         .filter(|profile| status.active_profile_ids.contains(&profile.id))
@@ -155,6 +169,15 @@ pub fn status_line(
         ),
         _ => StatusLine::new(Tone::Live, format!("{} games are running", active.len())),
     })
+}
+
+pub fn pause_label_for(choice: Option<PauseChoice>) -> &'static str {
+    match choice {
+        Some(PauseChoice::QuarterHour) => "Pause for 15 minutes",
+        Some(PauseChoice::Hour) => "Pause for 1 hour",
+        Some(PauseChoice::Indefinite) => "Pause until resumed",
+        None => "Resume all games",
+    }
 }
 
 fn switches_on_start(profile: &GameProfile) -> bool {
@@ -229,6 +252,9 @@ pub fn page_notice(
     };
     let screen = screen_for(profile, displays, &status.capabilities);
     let settings = &profile.display_settings;
+    if !status.capabilities.supports_scaling(settings.scaling_mode) {
+        return bad(NO_SUCH_SCALING.into());
+    }
     let unlisted = |wanted| !screen.modes.is_empty() && !screen.has_size(wanted);
     if status.capabilities.takes_unlisted_game_sizes() && unlisted(settings.game_resolution) {
         return bad(format!(
@@ -250,6 +276,7 @@ pub fn page_notice(
 }
 
 const NOT_CONNECTED: &str = "This game’s monitor isn’t connected.";
+const NO_SUCH_SCALING: &str = "This game’s scaling isn’t available here. Choose another one.";
 
 /// How a game will look on its monitor.
 #[derive(Clone, Debug, PartialEq)]
@@ -351,6 +378,19 @@ fn pixels_fact(game: Resolution, output: Resolution) -> Option<String> {
     }
 }
 
+pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bool) -> String {
+    let settings = &profile.display_settings;
+    let mut detail = size(settings.game_resolution);
+    if let Some(rate) = settings.refresh_rate_millihertz {
+        detail.push_str(&format!(" · {} Hz", f64::from(rate) / 1000.));
+    }
+    if let Some(display) = target_display(profile, displays, launch_only) {
+        detail.push_str(" · ");
+        detail.push_str(&display.name);
+    }
+    detail
+}
+
 /// `1920 × 1080`
 pub fn size(size: Resolution) -> String {
     format!("{} × {}", size.width, size.height)
@@ -383,9 +423,17 @@ pub fn vendor_name(vendor: GpuVendor) -> &'static str {
     }
 }
 
+pub const SHORTCUT_UNAVAILABLE: &str =
+    "This shortcut isn’t available. Choose another one or turn it off.";
+
 /// What to tell someone about a problem. The full message stays in the log and the diagnostics.
 pub fn explain(error: &AppError) -> String {
-    match error.code() {
+    known_problem(error).map_or_else(|| error.shown_message(), str::to_owned)
+}
+
+fn known_problem(error: &AppError) -> Option<&'static str> {
+    Some(match error.code() {
+        "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
         "profile_in_use" => "Close the game or restore your desktop to change these settings.",
         "display_change_active" => "Restore your desktop first, then try again.",
         "windows_refused_display_mode" | "unsupported_display_mode" => {
@@ -395,13 +443,16 @@ pub fn explain(error: &AppError) -> String {
             "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one."
         }
         "display_target_not_found" => NOT_CONNECTED,
+        "unsafe_windows_restore_topology" | "unsafe_gnome_restore_layout" => {
+            "The desktop that Stretched X saved doesn’t fit the monitors that are connected now."
+        }
+        "invalid_target_display" => "Choose the monitor this game is for.",
+        "unsupported_scaling" => NO_SUCH_SCALING,
         "windows_display_config_failed" => "Windows couldn’t change the screen.",
         "gnome_display_config_failed"
         | "gnome_display_config_unclear"
         | "display_topology_verification_failed" => "The screen couldn’t be changed as asked.",
-        "manual_apply_and_rollback_failed"
-        | "display_apply_and_rollback_failed"
-        | "apply_and_rollback_failed" => "Stretched X couldn’t put your desktop back.",
+        DESKTOP_NOT_BACK => "Stretched X couldn’t put your desktop back.",
         NOT_TURNED_ON => {
             "Stretched X couldn’t turn on full-screen scaling in your graphics driver, so the picture may have black bars."
         }
@@ -446,9 +497,8 @@ pub fn explain(error: &AppError) -> String {
         code if error.category == ErrorCategory::Storage && code.starts_with("write_") => {
             "Stretched X couldn’t save this change. Check that your disk isn’t full."
         }
-        _ => return error.shown_message(),
-    }
-    .into()
+        _ => return None,
+    })
 }
 
 /// How far an update is, in a sentence. The version that runs is told elsewhere.
@@ -525,7 +575,100 @@ pub fn diagnostics(status: &AppStatus, displays: &[Display], problems: &[AppErro
         let platform = problem
             .platform_code
             .map_or_else(String::new, |code| format!(" · {code}"));
-        format!("{}{platform} · {}", problem.code(), problem.shown_message())
+        // Raw messages can contain game names and monitor paths even outside the home folder.
+        let mut detail = format!("{}{platform}", problem.code());
+        if let Some(reason) = known_problem(problem) {
+            detail.push_str(" · ");
+            detail.push_str(reason);
+        }
+        detail
     }));
     lines.join("\n")
+}
+
+/// Only player-facing descriptions belong in history. Unknown errors may contain device paths.
+pub fn activity(
+    event: &crate::app::AppEvent,
+    profiles: &[GameProfile],
+    before: Option<&AppStatus>,
+) -> Option<String> {
+    use crate::{
+        app::{Activity, AppEvent},
+        automation::AutomationEvent,
+        backend::DriverOutcome,
+    };
+    let game = |id: &Uuid| profiles.iter().find(|profile| profile.id == *id);
+    let name = |id| game(id).map_or("the game", |profile| profile.game.name.as_str());
+    let setup = |id| {
+        game(id).map_or_else(
+            || "the game".to_string(),
+            |profile| {
+                format!(
+                    "{} · {}",
+                    profile.game.name,
+                    copied_setup(profile, &[], false)
+                )
+            },
+        )
+    };
+    let reason =
+        |error: &AppError| known_problem(error).unwrap_or("Open the logs in Settings for details.");
+    Some(match event {
+        AppEvent::Activity(Activity::Detected(id)) => {
+            let why = match game(id) {
+                Some(profile) if profile.paused() => " Switching is paused for this game.",
+                Some(profile) if profile.automation_rules.only_in_front => {
+                    " Settings apply when it’s in front."
+                }
+                _ => "",
+            };
+            format!("Detected {}.{why}", name(id))
+        }
+        AppEvent::Activity(Activity::Driver(outcome)) => match outcome {
+            DriverOutcome::ScalingEnabled => "Turned on full-screen scaling.",
+            DriverOutcome::ScalingRestored => "Restored the previous scaling setting.",
+            DriverOutcome::VibranceChanged => "Applied the game’s color vibrance.",
+            DriverOutcome::VibranceRestored => "Restored the previous color vibrance.",
+        }
+        .into(),
+        AppEvent::Activity(Activity::TestStarted(id)) => format!("Testing {}", setup(id)),
+        AppEvent::Activity(Activity::TestFailed(id, error)) => {
+            format!("Couldn’t test {}. {}", name(id), reason(error))
+        }
+        AppEvent::Activity(Activity::DesktopRestored) => "Restored the desktop.".into(),
+        AppEvent::DesktopRecovered => "Restored the desktop after an unexpected exit.".into(),
+        AppEvent::Automation(AutomationEvent::Applied { profile_id, .. }) => {
+            format!("Switched for {}", setup(profile_id))
+        }
+        AppEvent::Automation(AutomationEvent::Restored { profile_id }) => {
+            format!("Restored the previous settings after {}.", name(profile_id))
+        }
+        AppEvent::Automation(AutomationEvent::ApplyFailed { profile_id, error }) => format!(
+            "Couldn’t switch for {}. {}",
+            name(profile_id),
+            reason(error)
+        ),
+        AppEvent::DriverScaling(error) | AppEvent::DriverVibrance(error) => known_problem(error)
+            .unwrap_or("The graphics driver couldn’t change its settings.")
+            .into(),
+        AppEvent::Critical(error) => known_problem(error)
+            .unwrap_or(
+                "Automatic switching ran into a problem. Open the logs in Settings for details.",
+            )
+            .into(),
+        AppEvent::Status(status) if before?.user_pause != status.user_pause => {
+            match status.user_pause {
+                Some(Pause::Until(end)) => format!(
+                    "Paused automatic switching until {}.",
+                    end.with_timezone(&chrono::Local).format("%H:%M")
+                ),
+                Some(Pause::Indefinite) => "Paused automatic switching.".into(),
+                None => "The pause ended.".into(),
+            }
+        }
+        // Critical events already arrive separately. Countdown ticks and refreshes add no information.
+        AppEvent::Automation(AutomationEvent::Critical { .. })
+        | AppEvent::Status(_)
+        | AppEvent::TestCountdown { .. } => return None,
+    })
 }

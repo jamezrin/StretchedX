@@ -16,6 +16,8 @@ Refused, with a message: a mirrored monitor, a monitor that is off, and a size o
 
 GNOME sends the game's size to the monitor and has no setting for how it fills the screen. Mutter 51.2 looks whether the graphics driver has such a setting, but never changes it and does not offer it to programs. So the monitor or the driver decides. Most monitors have an aspect ratio setting in their own menu. A laptop's screen usually has none; use Gamescope there if you get bars.
 
+A game that was prepared for Gamescope can have a scaling that GNOME has not. It is kept until someone chooses the game's monitor or shape, and becomes **Stretch** then. If the monitor is right already, the game's page asks for another scaling, and the game is not switched before that.
+
 ## Closing the window
 
 Linux has no icon next to the clock for Stretched X, so closing the window quits. With **Keep running when I close the window** it goes on unseen: opening it again shows the window, and **Quit** is in its menu.

@@ -1,5 +1,38 @@
 [
   {
+    "version": "1.1.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "When you add a game, you can copy the monitor, sizes, refresh rate and scaling from another game. You can then change either game separately."
+      },
+      {
+        "kind": "new",
+        "text": "On Windows, choose a shortcut in Settings to restore your desktop while a game is in front, even with the Stretched X window closed."
+      },
+      {
+        "kind": "new",
+        "text": "Pause automatic switching for 15 minutes, for an hour or until you resume. Your desktop comes back and each game keeps its settings."
+      },
+      {
+        "kind": "new",
+        "text": "Open Switching history in Settings to see when Stretched X detected a game, changed the screen or restored your desktop, and what went wrong if a switch failed."
+      },
+      {
+        "kind": "improved",
+        "text": "Your games show their own icon in the list instead of a letter. On Windows it is the icon of the game's program. A game that you added earlier and that is not from Steam gets it the next time you play it."
+      },
+      {
+        "kind": "fixed",
+        "text": "On GNOME, games you prepared for Gamescope can be changed again after you turn on switching your monitor. Before, choosing their monitor or program could be refused."
+      },
+      {
+        "kind": "fixed",
+        "text": "On Windows, your monitor no longer switches for a game when your desktop couldn't be put back afterwards. If a switch fails and your desktop is back, Stretched X no longer says that it isn't."
+      }
+    ]
+  },
+  {
     "version": "1.0.0",
     "date": "2026-12-25",
     "description": "This is the first release of Stretched X. It keeps a screen setup for each of your PC games, from any launcher, and puts your desktop back when you stop playing.",

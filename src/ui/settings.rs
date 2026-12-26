@@ -5,16 +5,16 @@ use gpui::{
 };
 
 use super::{
-    controls::{Press, heading, link, outlined, primary, scroll_area, switch},
+    controls::{Press, heading, link, outlined, primary, row, scroll_area, select, switch},
     dialogs::About,
     model::{Command, Model},
-    shell::Shell,
-    theme::{INK, LINE, SOFT, STRONG},
+    shell::{Page, Shell},
+    theme::{BAD, INK, LINE, SOFT, STRONG},
 };
 use crate::{
-    settings::AppSettings,
+    settings::{AppSettings, RestoreShortcut},
     update::{ChangeKind, Release, Update},
-    words::{change_heading, diagnostics, update_line},
+    words::{SHORTCUT_UNAVAILABLE, change_heading, diagnostics, update_line},
 };
 
 const BACKGROUND: &str = "Opens in the background when you sign in.";
@@ -36,6 +36,7 @@ impl Shell {
         );
         let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
         let look_for_updates = settings.look_for_updates;
+        let supports_shortcut = model.supports_restore_shortcut();
         let has_alternative = model.status().is_some_and(|status| status.has_alternative);
         let (can_hide, can_run_unseen) = (model.can_hide(), model.can_run_unseen());
         let mut parts = vec![heading("Settings").into_any_element()];
@@ -98,6 +99,10 @@ impl Shell {
         if has_alternative || can_run_unseen {
             parts.push(rule().into_any_element());
         }
+        if supports_shortcut {
+            parts.push(self.restore_shortcut(cx).into_any_element());
+            parts.push(rule().into_any_element());
+        }
         parts.push(self.help(cx).into_any_element());
         parts.push(rule().into_any_element());
         if self.model.read(cx).can_update() {
@@ -126,7 +131,55 @@ impl Shell {
         page.size_full().into_any_element()
     }
 
+    fn restore_shortcut(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const LABEL: &str = "Restore desktop shortcut";
+        const CHOICES: [(Option<RestoreShortcut>, &str); 4] = [
+            (None, "Off"),
+            (Some(RestoreShortcut::CtrlAltR), "Ctrl+Alt+R"),
+            (Some(RestoreShortcut::CtrlShiftF11), "Ctrl+Shift+F11"),
+            (Some(RestoreShortcut::CtrlAltHome), "Ctrl+Alt+Home"),
+        ];
+        let model = self.model.read(cx);
+        let current = model.settings().restore_shortcut;
+        let chosen = CHOICES.iter().position(|(choice, _)| *choice == current);
+        let picker = select(
+            "restore-shortcut",
+            LABEL,
+            CHOICES.iter().map(|(_, label)| (*label).into()).collect(),
+            chosen,
+            px(322.),
+            true,
+            cx.listener(|shell, index: &usize, _, cx| {
+                shell.model.update(cx, |model, cx| {
+                    model.set_restore_shortcut(CHOICES[*index].0, cx);
+                });
+            }),
+        )
+        .prefix(LABEL);
+        let (hint, colour) = if model.shortcut_unavailable() {
+            (SHORTCUT_UNAVAILABLE, BAD)
+        } else {
+            (
+                "Bring your desktop back even when a game is in front or this window is closed.",
+                SOFT,
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .child(picker)
+            .child(
+                said("shortcut-hint", hint)
+                    .text_size(px(12.))
+                    .text_color(rgb(colour)),
+            )
+    }
+
     fn help(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let model = self.model.read(cx);
+        let show_history = model.watches() || !model.history().is_empty();
         let small = |button: Stateful<Div>| button.px(px(13.)).py(px(8.));
         div()
             .flex()
@@ -155,12 +208,108 @@ impl Shell {
                             cx.open_with_system(shell.model.read(cx).logs_path());
                         }),
                     ))
+                    .when(show_history, |buttons| {
+                        buttons.child(
+                            small(outlined("switching-history", "Switching history")).press(
+                                true,
+                                cx.listener(|shell, _, window, cx| {
+                                    shell.open(Page::History, window, cx)
+                                }),
+                            ),
+                        )
+                    })
                     .children(self.copied.as_ref().map(|_| {
                         div()
                             .text_color(rgb(SOFT))
                             .child(text!("Copied. You can paste it into a report."))
                     })),
             )
+    }
+
+    pub(super) fn history_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let history = self.model.read(cx).history();
+        let empty = history.is_empty();
+        let rows = history
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                row(
+                    ("history-entry", index),
+                    format!("{}, {}", entry.time, entry.text),
+                )
+                .role(Role::ListItem)
+                .items_start()
+                .gap(px(18.))
+                .py(px(12.))
+                .px(px(10.))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(SOFT))
+                        .child(entry.time.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(entry.text.clone()))
+                .into_any_element()
+            })
+            .collect();
+        let list = scroll_area(
+            "history-entries",
+            &self.history_scroll,
+            rows,
+            window,
+            cx,
+            |list| {
+                list.size_full()
+                    .role(Role::List)
+                    .aria_label("Recent switches")
+            },
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .px(px(20.))
+            .py(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_none()
+                    .h(px(38.))
+                    .child(link("history-back", "Back to Settings", INK).press(
+                        true,
+                        cx.listener(|shell, _, window, cx| shell.open(Page::Settings, window, cx)),
+                    ))
+                    .when(!empty, |bar| {
+                        bar.child(
+                            outlined("clear-history", "Clear history")
+                                .px(px(13.))
+                                .py(px(8.))
+                                .press(
+                                    true,
+                                    cx.listener(|shell, _, _, cx| {
+                                        shell.model.update(cx, Model::clear_history)
+                                    }),
+                                ),
+                        )
+                    }),
+            )
+            .child(heading("Switching history"))
+            .child(div().text_color(rgb(SOFT)).child(text!(
+                "The last 50 events, newest first. History clears when you quit Stretched X."
+            )))
+            .child(rule())
+            .when(empty, |page| {
+                page.child(div().child(text!(
+                    "No switches yet. Start a game or test its settings to see what happened."
+                )))
+            })
+            .when(!empty, |page| page.child(list.flex_1()))
+            .into_any_element()
     }
 
     fn updates(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -10,6 +10,7 @@ use stretchedx_lib::{
     },
     error::AppError,
     rules::choices::VibranceProblem,
+    switching::DESKTOP_NOT_BACK,
     words::{
         Picture, RestoreAction, StatusLine, Tone, diagnostics, explain, game_detail, page_notice,
         picture, restore_action, status_line, test_question, vibrance_problem,
@@ -73,6 +74,7 @@ fn windows() -> AppStatus {
         },
         has_alternative: false,
         automation_paused: false,
+        user_pause: None,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
@@ -379,6 +381,18 @@ fn a_page_says_what_keeps_the_game_from_switching() {
     screen.display_settings.output_resolution = size("1234x1000");
     assert_eq!(notice(&screen, &[display("main")]), cannot_show);
 
+    let mut cropped = rust.clone();
+    cropped.display_settings.scaling_mode = ScalingMode::Fill;
+    assert_eq!(notice(&cropped, &[display("main")]), None);
+    let mut status = windows();
+    status.capabilities.scaling_fill = false;
+    assert_eq!(
+        page_notice(&cropped, &status, &[display("main")], &NOBODY),
+        Some(bad(
+            "This game’s scaling isn’t available here. Choose another one."
+        ))
+    );
+
     let mut without_program = rust.clone();
     without_program.game.executable_matchers.clear();
     assert_eq!(
@@ -526,11 +540,23 @@ fn problems_are_told_without_internal_terms() {
             "This game’s monitor isn’t connected.",
         ),
         (
+            AppError::validation("unsafe_windows_restore_topology", "ambiguous"),
+            "The desktop that Stretched X saved doesn’t fit the monitors that are connected now.",
+        ),
+        (
+            AppError::validation("invalid_target_display", "no target"),
+            "Choose the monitor this game is for.",
+        ),
+        (
+            AppError::unsupported("unsupported_scaling", "no such mode"),
+            "This game’s scaling isn’t available here. Choose another one.",
+        ),
+        (
             backend("windows_display_config_failed"),
             "Windows couldn’t change the screen.",
         ),
         (
-            backend("manual_apply_and_rollback_failed"),
+            backend(DESKTOP_NOT_BACK),
             "Stretched X couldn’t put your desktop back.",
         ),
         (
@@ -590,8 +616,10 @@ fn diagnostics_carry_the_codes_but_nothing_personal() {
 
     assert!(text.contains(env!("CARGO_PKG_VERSION")));
     assert!(text.contains("LG UltraGear: 1920 × 1080 at 144 Hz, native 1920 × 1080"));
-    assert!(text.contains("write_settings_failed · Could not access ~/x"));
-    assert!(text.contains("windows_refused_display_mode · 87 · refused"));
+    assert!(text.contains("write_settings_failed · Stretched X couldn’t save this change."));
+    assert!(
+        text.contains("windows_refused_display_mode · 87 · Your monitor doesn’t accept this size")
+    );
     assert!(!text.contains(&home()) && !text.contains("GSM5B08"));
 }
 
@@ -649,4 +677,45 @@ fn picture_and_diagnostics_mention_color_vibrance_when_present() {
     monitor.vibrance_driver = Some(GpuVendor::Nvidia);
     let report = diagnostics(&windows(), &[monitor], &[]);
     assert!(report.contains("vibrance by NVIDIA"));
+}
+
+#[test]
+fn the_pause_deadline_is_local_and_never_hides_a_failed_restore() {
+    use stretchedx_lib::settings::Pause;
+    let end = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+    let status = AppStatus {
+        user_pause: Some(Pause::Until(end)),
+        ..windows()
+    };
+    let line = |s: &AppStatus| status_line(s, &[], &BTreeSet::new()).unwrap().text;
+    assert_eq!(
+        line(&status),
+        format!(
+            "Paused until {}",
+            end.with_timezone(&chrono::Local).format("%H:%M")
+        )
+    );
+    assert_eq!(restore_action(&status), None);
+    assert_eq!(
+        line(&AppStatus {
+            restore_failed: true,
+            ..status
+        }),
+        "Desktop not restored"
+    );
+}
+
+#[test]
+fn copying_diagnostics_never_includes_raw_error_details_from_switching() {
+    let error = AppError::backend(
+        "display_target_not_found",
+        r"Example Game on \\?\DISPLAY#secret",
+        Some(87),
+    );
+    let unknown = AppError::backend("another_error", "Example Game on private monitor", None);
+    let text = diagnostics(&windows(), &[], &[error, unknown]);
+    assert!(text.contains("display_target_not_found · 87"));
+    assert!(text.contains("another_error"));
+    assert!(!text.contains("Example Game"));
+    assert!(!text.contains("DISPLAY#secret"));
 }
