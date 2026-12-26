@@ -1190,3 +1190,59 @@ async fn identical_monitors_stay_distinct_across_presets_and_reconnects(cx: &mut
     assert_eq!(view.value("Monitor"), "Right · LG UltraGear");
     assert_eq!(saved(&screen, cx).await, selected);
 }
+
+#[gpui::test]
+async fn a_program_used_by_another_game_is_explained_and_not_saved(cx: &mut TestAppContext) {
+    let mut other = game("Quake");
+    other.game.executable_matchers[0].executable_name = "Quake.exe".into();
+    let games = vec![game("Rust"), other];
+    let screen = open(backend(vec![main_monitor()]), games.clone(), cx).await;
+    let mut view = screen.window(cx);
+    view.press("add-program");
+    view.cx.simulate_input("QUAKE");
+    view.keys("enter");
+    assert!(view.says("“Quake” also uses QUAKE.exe"));
+    assert!(!view.has("remove-QUAKE.exe"));
+    assert_eq!(screen.on_disk(), games);
+}
+
+#[gpui::test]
+async fn previously_shared_programs_stay_until_the_player_resolves_the_conflict(
+    cx: &mut TestAppContext,
+) {
+    let games = vec![game("Rust"), game("Quake")];
+    let screen = open(backend(vec![main_monitor()]), games.clone(), cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("“Quake” also uses game.exe"));
+    assert_eq!(screen.on_disk(), games);
+    view.press("remove-game.exe");
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(!screen.window(cx).says("also uses"));
+    let saved = screen.on_disk();
+    assert!(programs(&saved[0]).is_empty());
+    assert_eq!(saved[1], games[1]);
+}
+
+#[gpui::test]
+async fn case_sensitive_programs_can_differ_only_in_capitalization(cx: &mut TestAppContext) {
+    let mut other = game("Quake");
+    other.game.executable_matchers[0].executable_name = "quake".into();
+    let system = System {
+        exe_only: false,
+        ..System::default()
+    };
+    let screen = open_with(
+        system,
+        backend(vec![main_monitor()]),
+        vec![game("Rust"), other],
+        cx,
+    )
+    .await;
+    let mut view = screen.window(cx);
+    view.press("add-program");
+    view.cx.simulate_input("Quake");
+    view.keys("enter");
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(!screen.window(cx).says("also uses"));
+    assert_eq!(programs(&screen.on_disk()[0]), ["game.exe", "Quake"]);
+}

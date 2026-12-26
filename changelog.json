@@ -4,6 +4,10 @@
     "changes": [
       {
         "kind": "new",
+        "text": "Stretched X warns you when two games use the same program name and helps you choose a different one before saving."
+      },
+      {
+        "kind": "new",
         "text": "On Windows, right-click the icon next to the clock to choose a game’s preset without opening the window."
       },
       {
