@@ -15,6 +15,10 @@
         "text": "Pause automatic switching for 15 minutes, for an hour or until you resume. Your desktop comes back and each game keeps its settings."
       },
       {
+        "kind": "new",
+        "text": "Open Switching history in Settings to see when Stretched X detected a game, changed the screen or restored your desktop, and what went wrong if a switch failed."
+      },
+      {
         "kind": "fixed",
         "text": "On GNOME, games you prepared for Gamescope can be changed again after you turn on switching your monitor. Before, choosing their monitor or program could be refused."
       },

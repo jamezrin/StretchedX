@@ -11,7 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::DisplayBackend;
+use super::{DisplayBackend, DriverOutcome};
 use crate::{
     domain::{
         BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, DriverVibrance,
@@ -61,6 +61,7 @@ pub struct VibranceBackend<B> {
     screen: B,
     drivers: Vec<Box<dyn VibranceDriver>>,
     report: Box<dyn Fn(AppError) + Send + Sync>,
+    outcome: Box<dyn Fn(DriverOutcome) + Send + Sync>,
 }
 
 impl<B: DisplayBackend> VibranceBackend<B> {
@@ -73,7 +74,16 @@ impl<B: DisplayBackend> VibranceBackend<B> {
             screen,
             drivers,
             report: Box::new(report),
+            outcome: Box::new(|_| {}),
         }
+    }
+
+    pub fn with_outcomes(
+        mut self,
+        outcome: impl Fn(DriverOutcome) + Send + Sync + 'static,
+    ) -> Self {
+        self.outcome = Box::new(outcome);
+        self
     }
 
     /// The driver of a monitor and how its vibrance is set, or `None` when no driver has it.
@@ -176,8 +186,9 @@ impl<B: DisplayBackend> DisplayBackend for VibranceBackend<B> {
                 let applied = self
                     .driver(vibrance.vendor)
                     .and_then(|driver| driver.set_vibrance(&vibrance.display_id, percent));
-                if let Err(error) = applied {
-                    self.failed(NOT_APPLIED, &error);
+                match applied {
+                    Ok(()) => (self.outcome)(DriverOutcome::VibranceChanged),
+                    Err(error) => self.failed(NOT_APPLIED, &error),
                 }
             }
         }
@@ -188,8 +199,9 @@ impl<B: DisplayBackend> DisplayBackend for VibranceBackend<B> {
         self.screen.restore(snapshot).await?;
         for vibrance in &snapshot.driver_vibrance {
             // A lasting failure would otherwise hold back every game after this one.
-            if let Err(error) = self.put_back(vibrance) {
-                self.failed(NOT_PUT_BACK, &error);
+            match self.put_back(vibrance) {
+                Ok(()) => (self.outcome)(DriverOutcome::VibranceRestored),
+                Err(error) => self.failed(NOT_PUT_BACK, &error),
             }
         }
         Ok(())

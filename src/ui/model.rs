@@ -4,7 +4,7 @@
 //! saved in the background. The service has the last word: what it refuses is undone and explained.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     future::Future,
     path::Path,
     rc::Rc,
@@ -156,7 +156,13 @@ enum Unsaved {
 
 type Saving = Shared<Task<Result<(), AppError>>>;
 
+pub struct HistoryEntry {
+    pub time: String,
+    pub text: String,
+}
+
 pub struct Model {
+    history: VecDeque<HistoryEntry>,
     service: AppService,
     runtime: tokio::runtime::Handle,
     commands: mpsc::UnboundedSender<Command>,
@@ -193,6 +199,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut model = Self {
+            history: VecDeque::new(),
             service,
             runtime,
             commands,
@@ -359,8 +366,28 @@ impl Model {
         let _ = self.commands.unbounded_send(command);
     }
 
+    pub fn history(&self) -> &VecDeque<HistoryEntry> {
+        &self.history
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.history.clear();
+        cx.notify();
+    }
+
     pub fn handle(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+        // A pending edit can still lose to a switch that has already started.
+        if let Some(text) =
+            crate::words::activity(&event, &self.saved_profiles, self.status.as_ref())
+        {
+            self.history.truncate(49);
+            self.history.push_front(HistoryEntry {
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                text,
+            });
+        }
         match event {
+            AppEvent::Activity(_) => {}
             AppEvent::Status(status) => {
                 self.running
                     .retain(|id| status.active_profile_ids.contains(id));

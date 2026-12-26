@@ -230,7 +230,17 @@ impl AppStatus {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Activity {
+    Detected(Uuid),
+    Driver(crate::backend::DriverOutcome),
+    TestStarted(Uuid),
+    TestFailed(Uuid, AppError),
+    DesktopRestored,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
+    Activity(Activity),
     Status(AppStatus),
     Automation(AutomationEvent),
     TestCountdown {
@@ -387,16 +397,21 @@ impl AppService {
         #[cfg(target_os = "windows")]
         {
             let drivers = crate::backend::windows::drivers();
+            let outcomes = Arc::clone(&events);
+            let record =
+                move |outcome| outcomes.emit(AppEvent::Activity(Activity::Driver(outcome)));
             let scaling_failures = Arc::clone(&events);
             let scaled = ScaledBackend::new(
                 crate::backend::windows::WindowsDisplayBackend::new(),
                 drivers.scaling,
                 move |error| scaling_failures.emit(AppEvent::DriverScaling(error)),
-            );
+            )
+            .with_outcomes(record.clone());
             let vibrance_failures = Arc::clone(&events);
             let backend = VibranceBackend::new(scaled, drivers.vibrance, move |error| {
                 vibrance_failures.emit(AppEvent::DriverVibrance(error));
-            });
+            })
+            .with_outcomes(record);
             Self::new(
                 paths,
                 Arc::new(backend),
@@ -629,6 +644,12 @@ impl AppService {
         let baseline = match switch(&self.inner.backend, &journal, &profile, &[]).await {
             Ok(before) => before,
             Err(NotSwitched::Unchanged(error)) => {
+                self.inner
+                    .events
+                    .emit(AppEvent::Activity(Activity::TestFailed(
+                        profile_id,
+                        error.clone(),
+                    )));
                 self.set_paused(was_paused).await;
                 self.emit_status().await;
                 return Err(error);
@@ -670,6 +691,9 @@ impl AppService {
             status.test_seconds_remaining = Some(15);
         }
         self.emit_status().await;
+        self.inner
+            .events
+            .emit(AppEvent::Activity(Activity::TestStarted(profile_id)));
         self.register_test_timeout(TestSession {
             profile_id,
             token,
@@ -959,6 +983,11 @@ impl AppService {
             if let Err(error) = self.inner.backend.restore(&snapshot).await {
                 return self.failed_restore(error, reason).await;
             }
+            if !matches!(reason, RestoreReason::Startup | RestoreReason::Shutdown) {
+                self.inner
+                    .events
+                    .emit(AppEvent::Activity(Activity::DesktopRestored));
+            }
         } else if reason == RestoreReason::Shutdown
             || !self.inner.status.read().await.automation_paused
         {
@@ -986,6 +1015,11 @@ impl AppService {
         if let Err(error) = self.inner.backend.restore(&change.baseline).await {
             *self.inner.active_change.lock().await = Some(change);
             return self.failed_restore(error, reason).await;
+        }
+        if reason != RestoreReason::Shutdown {
+            self.inner
+                .events
+                .emit(AppEvent::Activity(Activity::DesktopRestored));
         }
         self.clear_journal_and_restart(reason).await
     }
@@ -1145,7 +1179,14 @@ impl AppService {
                     slot.take()
                         .expect("automation engine is not concurrently owned")
                 };
-                let events = engine.reconcile(snapshot).await;
+                let events = engine
+                    .reconcile_with_detection(snapshot, |id| {
+                        service
+                            .inner
+                            .events
+                            .emit(AppEvent::Activity(Activity::Detected(id)));
+                    })
+                    .await;
                 let active_ids = engine
                     .active_layers()
                     .iter()
