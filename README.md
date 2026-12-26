@@ -65,6 +65,8 @@ Open **Presets** on the game’s page. Your current settings start as **Default*
 
 Choose **Active preset** to switch setups before starting the game. The Gamescope wrapper uses the active preset automatically. Only static launch options need copying again. Stretched X never edits Steam’s files.
 
+On Windows, right-click the Stretched X icon next to the clock and choose **Presets**, then the game and the setup you want. The menu lists games with more than one preset and marks the active choice. Games whose settings are in use are unavailable. Choosing a preset saves it for the next switch, even with the window closed. It leaves the desktop as it is.
+
 ## Choose between matching monitors
 
 When monitors share a name, the [monitor list](docs/design/monitor-selection.png) shows which is **Main** and where the others sit relative to it in your desktop layout. If position alone can’t tell them apart, the list adds numbers. These numbers belong to Stretched X and can change when you connect another monitor.

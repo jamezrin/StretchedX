@@ -14,10 +14,7 @@ use super::{
 };
 use crate::rules::presets::PresetChange;
 
-pub(super) enum PresetEvent {
-    Changed,
-    Closed,
-}
+pub(super) struct PresetsClosed;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
@@ -37,7 +34,7 @@ pub(super) struct Presets {
     warning: Option<String>,
 }
 
-impl EventEmitter<PresetEvent> for Presets {}
+impl EventEmitter<PresetsClosed> for Presets {}
 
 impl Presets {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -51,7 +48,7 @@ impl Presets {
                     .as_ref()
                     .is_some_and(|name| selected.is_none_or(|game| game.preset_name != *name))
             {
-                cx.emit(PresetEvent::Closed);
+                cx.emit(PresetsClosed);
             }
             cx.notify();
         })
@@ -120,7 +117,6 @@ impl Presets {
         {
             Ok(()) => {
                 self.show(Step::Choose, window, cx);
-                cx.emit(PresetEvent::Changed);
             }
             Err(error) => {
                 self.warning = Some(crate::words::explain(&error));
@@ -191,7 +187,8 @@ impl Render for Presets {
                         };
                         dialog.apply(PresetChange::Select(preset.name.clone()), window, cx);
                     }),
-                );
+                )
+                .keys(vec![game.preset_name.clone()]);
                 body = body
                     .child("Active preset")
                     .child(choice)
@@ -214,10 +211,7 @@ impl Render for Presets {
                             .px(px(13.))
                             .py(px(8.))
                             .track_focus(&self.first.clone().tab_stop(true))
-                            .press(
-                                true,
-                                cx.listener(|_, _, _, cx| cx.emit(PresetEvent::Closed)),
-                            ),
+                            .press(true, cx.listener(|_, _, _, cx| cx.emit(PresetsClosed))),
                     );
             }
             Step::Create | Step::Rename => {

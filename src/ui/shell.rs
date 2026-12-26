@@ -15,7 +15,7 @@ use super::{
     },
     dialogs::{About, Question, problem, veil},
     model::{Command, Model},
-    presets::{PresetEvent, Presets},
+    presets::Presets,
     text_field,
     theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
@@ -92,7 +92,7 @@ pub struct Shell {
     /// The game's color vibrance is typed by hand, although it may match a preset.
     pub(super) custom_vibrance: bool,
     /// The game that was chosen last time anything changed.
-    chosen: Option<Uuid>,
+    chosen: Option<(Uuid, String)>,
     pub(super) games_scroll: ScrollHandle,
     pub(super) page_scroll: ScrollHandle,
     pub(super) settings_scroll: ScrollHandle,
@@ -174,11 +174,15 @@ impl Shell {
     /// Shows another game from the top, and its name in the list.
     fn follow_choice(&mut self, cx: &Context<Self>) {
         let model = self.model.read(cx);
-        let chosen = model.selected().map(|game| game.id);
-        if self.chosen == chosen {
+        let selected = model.selected();
+        let chosen = selected.map(|game| game.id);
+        if self.chosen.as_ref().map(|(id, name)| (*id, name.as_str()))
+            == selected.map(|game| (game.id, game.preset_name.as_str()))
+        {
             return;
         }
-        self.chosen = chosen;
+        self.chosen = selected.map(|game| (game.id, game.preset_name.clone()));
+        self.copied = None;
         self.custom = false;
         self.custom_vibrance = false;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
@@ -336,19 +340,9 @@ impl Shell {
         self.opener = window.focused(cx);
         let model = self.model.clone();
         let presets = cx.new(|cx| Presets::new(model, window, cx));
-        cx.subscribe_in(
-            &presets,
-            window,
-            |shell, _, event, window, cx| match event {
-                PresetEvent::Closed => shell.close_dialog(window, cx),
-                PresetEvent::Changed => {
-                    shell.custom = false;
-                    shell.custom_vibrance = false;
-                    shell.copied = None;
-                    cx.notify();
-                }
-            },
-        )
+        cx.subscribe_in(&presets, window, |shell, _, _, window, cx| {
+            shell.close_dialog(window, cx)
+        })
         .detach();
         self.dialog = Some(Dialog::Presets(presets));
         cx.notify();

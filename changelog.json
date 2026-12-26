@@ -3,6 +3,10 @@
     "version": "1.2.0",
     "changes": [
       {
+        "kind": "new",
+        "text": "On Windows, right-click the icon next to the clock to choose a game’s preset without opening the window."
+      },
+      {
         "kind": "improved",
         "text": "Monitors with the same name now show their desktop positions or numbers. If you unplug a monitor while choosing one, the list closes to prevent an accidental switch."
       },
