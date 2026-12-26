@@ -67,6 +67,7 @@ async fn launch_options_follow_the_settings(cx: &mut TestAppContext) {
     let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
     let mut view = screen.window(cx);
     assert!(view.says_exactly("Paste this into Rust’s launch options in Steam"));
+    assert!(!view.has("preview"));
     assert!(view.says_exactly(RUST));
 
     // They change together with the choice, without waiting for the file.

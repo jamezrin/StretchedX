@@ -13,7 +13,10 @@ use crate::{
             NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
         },
     },
-    domain::{Display, DisplaySettings, GameProfile, GpuVendor, Resolution, ScalingMode},
+    domain::{
+        BackendCapabilities, Display, DisplaySettings, GameProfile, GpuVendor, Resolution,
+        ScalingMode,
+    },
     error::{AppError, ErrorCategory},
     process::system_name,
     rules::choices::{
@@ -74,6 +77,83 @@ pub fn desktop_not_restored(status: &AppStatus) -> bool {
             status.recovery,
             RecoveryState::Pending { .. } | RecoveryState::Failed { .. }
         )
+}
+
+/// What is known now and what the preset asks for. A dash means there is no
+/// desktop equivalent or the current value is not available from the display.
+pub fn preview_rows(
+    game: &GameProfile,
+    display: &Display,
+    can: &BackendCapabilities,
+) -> Vec<(&'static str, String, String)> {
+    let settings = &game.display_settings;
+    let current = &display.current_mode;
+    let on_off = |enabled| if enabled { "On" } else { "Off" };
+    let rate = |value| format!("{} Hz", f64::from(value) / 1000.);
+    let signal = if can.signal_follows_game {
+        settings.game_resolution
+    } else {
+        settings.output_resolution
+    };
+    let mut rows = vec![("Screen size", size(current.resolution), size(signal))];
+    if can.game_resolution && !can.signal_follows_game {
+        rows.push(("Game size", "—".into(), size(settings.game_resolution)));
+    }
+    if can.refresh_rate {
+        rows.push((
+            "Refresh rate",
+            rate(current.refresh_rate_millihertz),
+            settings
+                .refresh_rate_millihertz
+                .map_or_else(|| "System default".into(), rate),
+        ));
+    }
+    let scaling = match settings.scaling_mode {
+        _ if settings.game_resolution == settings.output_resolution => "None",
+        _ if can.signal_follows_game => "Monitor decides",
+        ScalingMode::Stretch => "Stretch",
+        ScalingMode::Fit => "Fit",
+        ScalingMode::Fill => "Fill",
+        ScalingMode::Integer => "Integer",
+        ScalingMode::Native => "Native",
+    };
+    rows.push(("Scaling", "—".into(), scaling.into()));
+    if let Some(enabled) = display.hdr {
+        rows.push((
+            "HDR",
+            on_off(enabled).into(),
+            settings.hdr.map_or("Unchanged", on_off).into(),
+        ));
+    }
+    if settings.stretches() && display.scaling_driver.is_some() {
+        let request = if settings.use_driver_scaling {
+            "On"
+        } else {
+            "Unchanged"
+        };
+        rows.push((
+            "Driver scaling",
+            on_off(display.scaling_on).into(),
+            request.into(),
+        ));
+    }
+    if display.vibrance_driver.is_some()
+        && let Some(level) = settings.color_vibrance
+    {
+        rows.push(("Vibrance", "—".into(), format!("{level}%")));
+    }
+    if can.desktop_scale {
+        let request = if settings.keep_desktop_scale {
+            "Keep current"
+        } else {
+            "100%"
+        };
+        rows.push(("Desktop scale", "—".into(), request.into()));
+    }
+    if can.other_monitors_off && settings.turn_off_other_monitors {
+        rows.push(("Other monitors", "—".into(), "Off".into()));
+    }
+    rows
 }
 
 /// What a test says, or `None` when there is none.
