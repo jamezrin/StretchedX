@@ -351,6 +351,19 @@ fn pixels_fact(game: Resolution, output: Resolution) -> Option<String> {
     }
 }
 
+pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bool) -> String {
+    let settings = &profile.display_settings;
+    let mut detail = size(settings.game_resolution);
+    if let Some(rate) = settings.refresh_rate_millihertz {
+        detail.push_str(&format!(" · {} Hz", f64::from(rate) / 1000.));
+    }
+    if let Some(display) = target_display(profile, displays, launch_only) {
+        detail.push_str(" · ");
+        detail.push_str(&display.name);
+    }
+    detail
+}
+
 /// `1920 × 1080`
 pub fn size(size: Resolution) -> String {
     format!("{} × {}", size.width, size.height)

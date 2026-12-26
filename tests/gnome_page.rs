@@ -309,3 +309,14 @@ async fn a_game_can_be_paused_where_the_monitor_is_switched(cx: &mut TestAppCont
     view.press("pause-game");
     assert_eq!(view.the("Status"), "Watching for 1 game");
 }
+
+#[gpui::test]
+async fn copying_checks_the_refresh_rate_at_the_size_the_game_uses(cx: &mut TestAppContext) {
+    let source = rust();
+    let mut faster = profile(Uuid::new_v4(), "Other");
+    faster.display_settings.refresh_rate_millihertz = Some(144_000);
+    let screen = open_with(linux(), gnome(), vec![source.clone(), faster], cx).await;
+    screen.model.read_with(cx, |model, _| {
+        assert_eq!(model.copy_sources().collect::<Vec<_>>(), [&source]);
+    });
+}

@@ -273,6 +273,132 @@ async fn an_added_game_is_saved_and_selected(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn copying_a_screen_setup_leaves_programs_permissions_and_automation_to_the_new_game(
+    cx: &mut TestAppContext,
+) {
+    let backend = FakeBackend::with_displays(vec![
+        display("display-1", "Main", &[(1920, 1080)]),
+        display("display-2", "Other", &[(2560, 1440), (1920, 1440)]),
+    ]);
+    let mut rust = game("Rust");
+    rust.target_display_id = "display-2".into();
+    rust.automation_rules.apply_on_process_start = false;
+    rust.automation_rules.only_in_front = true;
+    rust.automation_rules.wait_before_switching = true;
+    rust.enabled = false;
+    rust.display_settings.refresh_rate_millihertz = Some(144_000);
+    let expected = rust.display_settings.clone();
+    rust.display_settings.use_driver_scaling = true;
+    rust.display_settings.color_vibrance = Some(75);
+    rust.display_settings.keep_desktop_scale = true;
+    rust.display_settings.turn_off_other_monitors = true;
+    let app = app(backend, vec![rust.clone()], cx);
+    app.ready(cx).await;
+    let doom = NewGame {
+        name: "Doom".into(),
+        steam_app_id: Some(379720),
+        programs: vec!["doom.exe".into()],
+        shape: Shape::Native,
+        switch_on_start: true,
+        restore_on_exit: false,
+    };
+
+    app.model
+        .update(cx, |model, cx| {
+            model.add_with_settings(doom, Some(rust.id), cx)
+        })
+        .await
+        .unwrap();
+
+    let saved = app.on_disk();
+    assert_eq!(saved[0], rust);
+    let added = &saved[1];
+    assert_ne!(added.id, rust.id);
+    assert_ne!(added.game.id, rust.game.id);
+    assert_eq!(added.game.name, "Doom");
+    assert_eq!(added.game.steam_app_id, Some(379720));
+    assert_eq!(
+        added.game.executable_matchers[0].executable_name,
+        "doom.exe"
+    );
+    assert_eq!(added.target_display_id, rust.target_display_id);
+    assert_eq!(added.display_settings, expected);
+    assert!(added.enabled && !added.paused());
+    assert!(!added.automation_rules.only_in_front);
+    assert!(!added.automation_rules.wait_before_switching);
+    assert!(!added.automation_rules.restore_on_final_process_exit);
+
+    app.model
+        .update(cx, |model, cx| model.edit(set_rate(60_000), cx));
+    app.until(cx, |model| !model.saving()).await;
+    assert_eq!(app.on_disk()[0], rust);
+}
+
+#[gpui::test]
+async fn only_setups_that_the_connected_screen_can_use_are_offered_or_copied(
+    cx: &mut TestAppContext,
+) {
+    let mut rust = game("Rust");
+    rust.display_settings.game_resolution = size(2560, 1440);
+    let mut gone = game("Quake II");
+    gone.display_settings.game_resolution = size(2560, 1440);
+    gone.target_display_id = "gone".into();
+    let mut wrong_rate = game("Doom");
+    wrong_rate.display_settings.game_resolution = size(2560, 1440);
+    wrong_rate.display_settings.refresh_rate_millihertz = Some(75_000);
+    let games = vec![rust.clone(), gone, wrong_rate, game("Apex")];
+    let app = app(FakeBackend::default(), games.clone(), cx);
+    app.ready(cx).await;
+
+    app.model.read_with(cx, |model, _| {
+        assert_eq!(model.copy_sources().collect::<Vec<_>>(), [&rust]);
+    });
+    let new_game = NewGame {
+        name: "Quake".into(),
+        steam_app_id: None,
+        programs: vec!["quake.exe".into()],
+        shape: Shape::Native,
+        switch_on_start: true,
+        restore_on_exit: true,
+    };
+    let result = app
+        .model
+        .update(cx, |model, cx| {
+            model.add_with_settings(new_game, Some(games[1].id), cx)
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(app.on_disk(), games);
+}
+
+#[gpui::test]
+async fn launch_options_can_copy_a_typed_size_without_a_detected_monitor(cx: &mut TestAppContext) {
+    let mut rust = game("Rust");
+    rust.target_display_id.clear();
+    rust.display_settings.game_resolution = size(1600, 1080);
+    let app = app(support::gamescope(Vec::new()), vec![rust.clone()], cx);
+    app.ready(cx).await;
+    let doom = NewGame {
+        name: "Doom".into(),
+        steam_app_id: Some(379720),
+        programs: Vec::new(),
+        shape: Shape::Native,
+        switch_on_start: true,
+        restore_on_exit: true,
+    };
+    app.model
+        .update(cx, |model, cx| {
+            model.add_with_settings(doom, Some(rust.id), cx)
+        })
+        .await
+        .unwrap();
+    let saved = app.on_disk();
+    assert_eq!(saved[1].display_settings, rust.display_settings);
+    assert!(!saved[1].enabled);
+    assert!(saved[1].game.executable_matchers.is_empty());
+}
+
+#[gpui::test]
 async fn a_failed_quit_keeps_the_app_open_and_says_why(cx: &mut TestAppContext) {
     let backend = FakeBackend::default();
     let rust = game("Rust");

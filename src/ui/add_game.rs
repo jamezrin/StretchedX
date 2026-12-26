@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{
     controls::{
         LIST, NextItem, Press, PreviousItem, move_focus, outlined, primary, row, scroll_area,
-        segment, strip, switch,
+        segment, select, strip, switch,
     },
     dialogs::{foot, frame, problem, title},
     games::{picture_of, two_lines},
@@ -30,7 +30,7 @@ use crate::{
         new_game::{NewGame, added_profile, new_game_problem, new_game_shapes},
         shapes::{AspectShape, Shape},
     },
-    words::{Tone, explain},
+    words::{Tone, copied_setup, explain},
 };
 
 /// Always the same, so that nothing moves from one step to the next, or while someone searches. Only
@@ -65,6 +65,7 @@ struct Draft {
     steam_app_id: Option<u32>,
     programs: Vec<String>,
     shape: Shape,
+    copy_from: Option<Uuid>,
     switch_on_start: bool,
     restore_on_exit: bool,
     adding: bool,
@@ -228,6 +229,7 @@ impl AddGame {
             name: field,
             steam_app_id,
             programs,
+            copy_from: None,
             shape: if shapes.contains(&usual) {
                 usual
             } else {
@@ -311,8 +313,11 @@ impl AddGame {
         let Some(game) = self.complete(draft, status, cx) else {
             return;
         };
+        let copy_from = draft.copy_from;
         self.edit(cx, |draft| draft.adding = true);
-        let adding = self.model.update(cx, |model, cx| model.add(game, cx));
+        let adding = self
+            .model
+            .update(cx, |model, cx| model.add_with_settings(game, copy_from, cx));
         let model = self.model.clone();
         cx.spawn(async move |this, cx| {
             let added = adding.await;
@@ -495,17 +500,64 @@ impl AddGame {
         if watches {
             parts.push(self.programs(draft, cx).into_any_element());
         }
-        parts.push(self.shape(draft, window, cx).into_any_element());
+        let sources: Vec<_> = self.model.read(cx).copy_sources().collect();
+        if !sources.is_empty() || draft.copy_from.is_some() {
+            let ids: Vec<_> = std::iter::once(None)
+                .chain(sources.iter().map(|game| Some(game.id)))
+                .collect();
+            let names = std::iter::once("Choose a shape".into())
+                .chain(sources.iter().map(|game| game.game.name.clone().into()))
+                .collect();
+            let chosen = ids.iter().position(|id| *id == draft.copy_from);
+            let label = "Copy display settings from";
+            let picker = select(
+                "copy-settings",
+                label,
+                names,
+                chosen,
+                px(280.),
+                usable,
+                cx.listener(move |add, index: &usize, _, cx| {
+                    add.edit(cx, |draft| draft.copy_from = ids[*index]);
+                }),
+            )
+            .ask("Choose again");
+            let mut choice = field(label, picker);
+            if let Some(source) = sources.iter().find(|game| Some(game.id) == draft.copy_from) {
+                let detail =
+                    copied_setup(source, self.model.read(cx).displays(), status.launch_only());
+                choice = choice.child(
+                    div()
+                        .mt(px(5.))
+                        .truncate()
+                        .text_color(rgb(SOFT))
+                        .child(text!(detail)),
+                );
+            }
+            parts.push(choice.into_any_element());
+        }
+        if draft.copy_from.is_none() {
+            parts.push(self.shape(draft, window, cx).into_any_element());
+        }
         if watches {
             parts.push(switches(draft, cx).into_any_element());
         }
-        if self.changes_at_once(draft, status) {
+        // A running game can change the screen on Enter, even before the form scrolls.
+        let warning = self.changes_at_once(draft, status).then(|| {
             let name = draft.name.read(cx).text().trim();
-            let name = if name.is_empty() { "This game" } else { name };
+            let name = if name.is_empty() || name.chars().count() > 40 {
+                "This game"
+            } else {
+                name
+            };
             let warning =
                 format!("{name} is running, so your screen changes as soon as you add it.");
-            parts.push(note("changes-now", Tone::Live, warning).into_any_element());
-        }
+            note("changes-now", Tone::Live, warning)
+                .debug_selector(|| "changes-now".into())
+                .flex_none()
+                .mx(px(18.))
+                .my(px(6.))
+        });
         let form = scroll_area("form", &self.form, parts, window, cx, |form| {
             form.size_full().gap(px(15.)).px(px(18.)).pb(px(16.))
         });
@@ -521,6 +573,7 @@ impl AddGame {
                     .child(title("Check and add")),
             )
             .child(form.flex_1())
+            .children(warning)
             .child(
                 foot()
                     .child(

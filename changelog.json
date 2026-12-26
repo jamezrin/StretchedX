@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.1.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "When you add a game, you can copy the monitor, sizes, refresh rate and scaling from another game. You can then change either game separately."
+      }
+    ]
+  },
+  {
     "version": "1.0.0",
     "date": "2026-12-25",
     "description": "This is the first release of Stretched X. It keeps a screen setup for each of your PC games, from any launcher, and puts your desktop back when you stop playing.",

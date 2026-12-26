@@ -59,11 +59,17 @@ CI also tests the [release tools](scripts/release/), which need Node: `node --te
 
 The tests open the real window on a pretend screen, press its buttons and read it the way a screen reader does. They never change a display.
 
+## Reuse another game’s display settings
+
+When adding a game, use **Copy display settings from** to choose a game you already set up. You can also choose a shape yourself. The list appears when at least one saved setup works with your current display options.
+
+The new game gets its own copy of the monitor, sizes, refresh rate and scaling. Its programs and automatic switching stay separate. Choose driver settings, desktop scale and whether to turn off other monitors separately for each game.
+
 ## Windows: adding a game
 
 1. Select **Add game**. The list shows the programs that are running now and your installed Steam games. Type to search it.
 2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
-3. Check the name, the program Stretched X watches for, and the shape, then select **Add game**. For a Steam game that is not running, Stretched X fills in the program Steam starts, or the only one in the game's folder. If that is a launcher or there is any doubt, it asks you instead. A game can have several programs, such as a launcher and the game itself.
+3. Check the name, the program Stretched X watches for, and the shape or copied settings, then select **Add game**. For a Steam game that is not running, Stretched X fills in the program Steam starts, or the only one in the game's folder. If that is a launcher or there is any doubt, it asks you instead. A game can have several programs, such as a launcher and the game itself.
 4. On the game's page, select **Test for 15 seconds**. Your desktop comes back by itself. There is nothing else to turn on: the settings count from the next time the game starts.
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.

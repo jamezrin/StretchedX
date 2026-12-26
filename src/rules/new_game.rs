@@ -11,7 +11,7 @@ use crate::{
     error::AppError,
     programs::same_program,
     rules::{
-        choices::default_display,
+        choices::{default_display, target_display},
         shapes::{
             AspectShape, Screen, Shape, apply_shape, available_shapes, with_supported_refresh,
         },
@@ -136,6 +136,49 @@ pub fn new_game_profile(
         // Kept where only launch options are prepared too, for when someone changes to switching.
         enabled: !game.programs.is_empty(),
     })
+}
+
+/// Launch options can use a typed size even when no monitor was detected. A switch
+/// needs both sizes and the refresh rate to still work on the chosen monitor.
+pub fn can_copy_settings(source: &GameProfile, status: &AppStatus, displays: &[Display]) -> bool {
+    let can = &status.capabilities;
+    if source.validate(can).is_err() {
+        return false;
+    }
+    if status.launch_only() {
+        return true;
+    }
+    let Some(display) = target_display(source, displays, false) else {
+        return false;
+    };
+    let settings = &source.display_settings;
+    let (signal, other) = if can.signal_follows_game {
+        (settings.game_resolution, settings.output_resolution)
+    } else {
+        (settings.output_resolution, settings.game_resolution)
+    };
+    let modes = &display.available_modes;
+    modes.iter().any(|mode| mode.resolution == other)
+        && modes.iter().any(|mode| {
+            mode.resolution == signal
+                && settings
+                    .refresh_rate_millihertz
+                    .is_none_or(|rate| rate == mode.refresh_rate_millihertz)
+        })
+}
+
+/// Driver and desktop changes need a separate choice for each game.
+pub fn copy_settings(profile: &mut GameProfile, source: &GameProfile) {
+    profile
+        .target_display_id
+        .clone_from(&source.target_display_id);
+    let from = &source.display_settings;
+    let to = &mut profile.display_settings;
+    to.game_resolution = from.game_resolution;
+    to.output_resolution = from.output_resolution;
+    to.refresh_rate_millihertz = from.refresh_rate_millihertz;
+    to.scaling_mode = from.scaling_mode;
+    to.fullscreen = from.fullscreen;
 }
 
 /// The profile that already covers a Steam game or a program.
