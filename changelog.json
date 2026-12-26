@@ -5,6 +5,10 @@
       {
         "kind": "new",
         "text": "When you add a game, you can copy the monitor, sizes, refresh rate and scaling from another game. You can then change either game separately."
+      },
+      {
+        "kind": "new",
+        "text": "On Windows, choose a shortcut in Settings to restore your desktop while a game is in front, even with the Stretched X window closed."
       }
     ]
   },

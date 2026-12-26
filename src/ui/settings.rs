@@ -5,16 +5,16 @@ use gpui::{
 };
 
 use super::{
-    controls::{Press, heading, link, outlined, primary, scroll_area, switch},
+    controls::{Press, heading, link, outlined, primary, scroll_area, select, switch},
     dialogs::About,
     model::{Command, Model},
     shell::Shell,
-    theme::{INK, LINE, SOFT, STRONG},
+    theme::{BAD, INK, LINE, SOFT, STRONG},
 };
 use crate::{
-    settings::AppSettings,
+    settings::{AppSettings, RestoreShortcut},
     update::{ChangeKind, Release, Update},
-    words::{change_heading, diagnostics, update_line},
+    words::{SHORTCUT_UNAVAILABLE, change_heading, diagnostics, update_line},
 };
 
 const BACKGROUND: &str = "Opens in the background when you sign in.";
@@ -36,6 +36,7 @@ impl Shell {
         );
         let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
         let look_for_updates = settings.look_for_updates;
+        let supports_shortcut = model.supports_restore_shortcut();
         let has_alternative = model.status().is_some_and(|status| status.has_alternative);
         let (can_hide, can_run_unseen) = (model.can_hide(), model.can_run_unseen());
         let mut parts = vec![heading("Settings").into_any_element()];
@@ -98,6 +99,10 @@ impl Shell {
         if has_alternative || can_run_unseen {
             parts.push(rule().into_any_element());
         }
+        if supports_shortcut {
+            parts.push(self.restore_shortcut(cx).into_any_element());
+            parts.push(rule().into_any_element());
+        }
         parts.push(self.help(cx).into_any_element());
         parts.push(rule().into_any_element());
         if self.model.read(cx).can_update() {
@@ -124,6 +129,52 @@ impl Shell {
             |page| page.size_full().gap(px(14.)).px(px(20.)).py(px(12.)),
         );
         page.size_full().into_any_element()
+    }
+
+    fn restore_shortcut(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const LABEL: &str = "Restore desktop shortcut";
+        const CHOICES: [(Option<RestoreShortcut>, &str); 4] = [
+            (None, "Off"),
+            (Some(RestoreShortcut::CtrlAltR), "Ctrl+Alt+R"),
+            (Some(RestoreShortcut::CtrlShiftF11), "Ctrl+Shift+F11"),
+            (Some(RestoreShortcut::CtrlAltHome), "Ctrl+Alt+Home"),
+        ];
+        let model = self.model.read(cx);
+        let current = model.settings().restore_shortcut;
+        let chosen = CHOICES.iter().position(|(choice, _)| *choice == current);
+        let picker = select(
+            "restore-shortcut",
+            LABEL,
+            CHOICES.iter().map(|(_, label)| (*label).into()).collect(),
+            chosen,
+            px(322.),
+            true,
+            cx.listener(|shell, index: &usize, _, cx| {
+                shell.model.update(cx, |model, cx| {
+                    model.set_restore_shortcut(CHOICES[*index].0, cx);
+                });
+            }),
+        )
+        .prefix(LABEL);
+        let (hint, colour) = if model.shortcut_unavailable() {
+            (SHORTCUT_UNAVAILABLE, BAD)
+        } else {
+            (
+                "Bring your desktop back even when a game is in front or this window is closed.",
+                SOFT,
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .child(picker)
+            .child(
+                said("shortcut-hint", hint)
+                    .text_size(px(12.))
+                    .text_color(rgb(colour)),
+            )
     }
 
     fn help(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

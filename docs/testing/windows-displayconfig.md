@@ -256,3 +256,14 @@ mark hardware validation complete from CI or conversion-test results alone.
 | Reboot recovery | Not run |  |
 | Clone-topology safety | Not run |  |
 | Settings only while the game is in front | Not run |  |
+
+## Restore desktop shortcut
+
+**Not run.** With Stretched X running on Windows, choose a free shortcut in Settings.
+Close the window to the tray and start a game that switches the monitor. Press the
+shortcut while the game is in front. Check that the desktop comes back once, the
+window stays closed and the game stays on the desktop settings until restarted.
+Repeat after signing in with Stretched X starting in the tray. Check that changing
+the shortcut releases the previous keys and choosing Off releases the new ones.
+Try a combination another app has registered and check that the previous shortcut
+still works. Quit Stretched X and check that it releases the keys.

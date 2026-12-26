@@ -14,6 +14,14 @@ use crate::{
 pub const MIN_WATCHER_POLL_INTERVAL_MS: u64 = 100;
 pub const MAX_WATCHER_POLL_INTERVAL_MS: u64 = 60_000;
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RestoreShortcut {
+    CtrlAltR,
+    CtrlShiftF11,
+    CtrlAltHome,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -37,6 +45,8 @@ pub struct AppSettings {
     /// Ask GitHub for a new version once a day. Without this the app only does so when told to.
     #[serde(default)]
     pub look_for_updates: bool,
+    #[serde(default)]
+    pub restore_shortcut: Option<RestoreShortcut>,
 }
 
 impl AppSettings {
@@ -67,6 +77,7 @@ impl Default for AppSettings {
             switch_desktop: false,
             run_unseen: false,
             look_for_updates: false,
+            restore_shortcut: None,
         }
     }
 }

@@ -2,14 +2,20 @@
 
 mod support;
 
-use std::sync::Mutex;
+use std::{rc::Rc, sync::Mutex};
 
 use gpui::TestAppContext;
-use stretchedx_lib::{error::AppError, ui::model::System, words::diagnostics};
+use stretchedx_lib::{
+    error::AppError,
+    settings::{AppSettings, RestoreShortcut},
+    ui::model::System,
+    words::{SHORTCUT_UNAVAILABLE, diagnostics},
+};
 use support::{
     FakeBackend, gamescope, profile,
-    screen::{Screen, View, open, open_with},
+    screen::{Screen, View, open, open_app, open_with},
 };
+use tempfile::TempDir;
 use uuid::Uuid;
 
 fn settings(screen: &Screen, cx: &mut TestAppContext) -> View {
@@ -101,6 +107,113 @@ async fn keep_running_when_closed_is_saved(cx: &mut TestAppContext) {
     assert!(!screen.service.close_to_tray());
 }
 
+fn with_shortcuts() -> System {
+    System {
+        register_shortcut: Some(Rc::new(|shortcut, _| {
+            if shortcut == RestoreShortcut::CtrlShiftF11 {
+                Err(AppError::backend(
+                    "shortcut_unavailable",
+                    "Already in use.",
+                    None,
+                ))
+            } else {
+                Ok(Box::new(()))
+            }
+        })),
+        ..System::default()
+    }
+}
+
+#[gpui::test]
+async fn the_restore_shortcut_can_be_chosen_changed_and_turned_off(cx: &mut TestAppContext) {
+    let screen = open_with(with_shortcuts(), FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    let label = "Restore desktop shortcut";
+    assert_eq!(view.value(label), "Off");
+    view.press("restore-shortcut");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        ["Off", "Ctrl+Alt+R", "Ctrl+Shift+F11", "Ctrl+Alt+Home"]
+    );
+    view.keys("down enter");
+    assert_eq!(view.value(label), "Ctrl+Alt+R");
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(
+        saved(&screen)["restoreShortcut"],
+        serde_json::json!(RestoreShortcut::CtrlAltR)
+    );
+
+    view.press("restore-shortcut");
+    view.press("restore-shortcut-3");
+    assert_eq!(view.value(label), "Ctrl+Alt+Home");
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(
+        saved(&screen)["restoreShortcut"],
+        serde_json::json!(RestoreShortcut::CtrlAltHome)
+    );
+
+    view.press("restore-shortcut");
+    view.press("restore-shortcut-0");
+    assert_eq!(view.value(label), "Off");
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(saved(&screen)["restoreShortcut"].is_null());
+}
+
+#[gpui::test]
+async fn a_shortcut_in_use_leaves_the_previous_choice_in_place(cx: &mut TestAppContext) {
+    let screen = open_with(with_shortcuts(), FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    view.press("restore-shortcut");
+    view.press("restore-shortcut-1");
+    screen.until(cx, |model| !model.saving()).await;
+
+    view.press("restore-shortcut");
+    view.press("restore-shortcut-2");
+    assert!(view.says(SHORTCUT_UNAVAILABLE));
+    assert_eq!(view.value("Restore desktop shortcut"), "Ctrl+Alt+R");
+    assert_eq!(
+        saved(&screen)["restoreShortcut"],
+        serde_json::json!(RestoreShortcut::CtrlAltR)
+    );
+}
+
+#[gpui::test]
+async fn settings_warns_when_the_saved_shortcut_could_not_be_registered_at_startup(
+    cx: &mut TestAppContext,
+) {
+    let folder = TempDir::new().unwrap();
+    let before = AppSettings {
+        restore_shortcut: Some(RestoreShortcut::CtrlShiftF11),
+        ..AppSettings::default()
+    };
+    std::fs::write(
+        folder.path().join("settings.json"),
+        serde_json::to_vec(&before).unwrap(),
+    )
+    .unwrap();
+    let screen = open_app(
+        folder,
+        with_shortcuts(),
+        FakeBackend::default(),
+        Vec::new(),
+        0,
+        cx,
+    )
+    .await;
+    let mut view = settings(&screen, cx);
+    assert_eq!(view.value("Restore desktop shortcut"), "Ctrl+Shift+F11");
+    assert!(
+        view.all("Label")
+            .iter()
+            .any(|text| text == SHORTCUT_UNAVAILABLE)
+    );
+
+    view.press("restore-shortcut");
+    view.press("restore-shortcut-1");
+    assert!(!view.says(SHORTCUT_UNAVAILABLE));
+    assert_eq!(view.value("Restore desktop shortcut"), "Ctrl+Alt+R");
+}
+
 #[gpui::test]
 async fn diagnostics_go_to_the_clipboard(cx: &mut TestAppContext) {
     let screen = open(FakeBackend::default(), Vec::new(), cx).await;
@@ -166,6 +279,7 @@ async fn linux_shows_only_what_works_there(cx: &mut TestAppContext) {
 
     assert_eq!(view.all("Switch"), [""; 0]);
     assert!(!view.says("Opens in the background"));
+    assert!(!view.has("restore-shortcut"));
     assert!(view.says_exactly("If something goes wrong"));
     assert!(view.has("copy-diagnostics") && view.has("licences"));
 }
