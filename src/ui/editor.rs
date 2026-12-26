@@ -40,9 +40,7 @@ use crate::{
             shaped_scaling, with_sizes, with_supported_refresh,
         },
     },
-    words::{
-        explain, missing, page_notice, pause_label, picture, restore_action, size, vendor_name,
-    },
+    words::{explain, missing, page_notice, pause_label, picture, size, vendor_name},
 };
 
 /// Where people with an AMD card say whether scaling works for them.
@@ -259,9 +257,7 @@ impl Shell {
         let launch = model.launch_options();
         let page = self.page_of(model, game, status);
         let notice = page_notice(game, status, model.displays(), model.running());
-        let can_test = !model.busy()
-            && restore_action(status).is_none()
-            && target_display(game, model.displays(), page.launch_only).is_some();
+        let can_test = model.can_test();
         let saving = model.saving();
 
         let mut parts = vec![head(&page, cx).into_any_element()];
@@ -292,7 +288,7 @@ impl Shell {
         };
         let actions = match launch {
             Some(options) => for_steam(page.game.game.steam_app_id, options.ok(), cx),
-            None => for_the_screen(can_test, cx),
+            None => for_the_screen(page.game.id, can_test, cx),
         };
         div()
             .size_full()
@@ -773,11 +769,16 @@ fn foot(said: &'static str, actions: Div) -> impl IntoElement {
         .child(actions.flex().flex_none().gap(px(8.)))
 }
 
-fn for_the_screen(can_test: bool, cx: &Context<Shell>) -> Div {
-    div().child(foot_primary("test", "Test for 15 seconds").press(
-        can_test,
-        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
-    ))
+fn for_the_screen(id: Uuid, can_test: bool, cx: &Context<Shell>) -> Div {
+    div()
+        .child(foot_outlined("preview", "Preview").press(
+            can_test,
+            cx.listener(move |shell, _, window, cx| shell.ask(About::Preview(id), window, cx)),
+        ))
+        .child(foot_primary("test", "Test for 15 seconds").press(
+            can_test,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+        ))
 }
 
 fn for_steam(app_id: Option<u32>, options: Option<String>, cx: &Context<Shell>) -> Div {

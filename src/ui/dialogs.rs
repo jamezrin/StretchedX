@@ -74,6 +74,7 @@ pub struct Question {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum About {
+    Preview(Uuid),
     Test,
     Removal(Uuid),
     OtherMonitors,
@@ -102,6 +103,7 @@ impl Question {
 impl Shell {
     pub(super) fn question(&self, question: &Question, cx: &Context<Self>) -> AnyElement {
         match question.about {
+            About::Preview(id) => preview(question, id, self.model.read(cx), cx).into_any_element(),
             About::Test => self.test_question(question, cx).into_any_element(),
             About::Removal(id) => self.removal(question, id, cx).into_any_element(),
             About::OtherMonitors => other_monitors(question, cx).into_any_element(),
@@ -219,6 +221,70 @@ fn stretching(question: &Question, model: &Model, cx: &Context<Shell>) -> impl I
         lines,
         [close(question, cx)],
     )
+}
+
+fn preview(question: &Question, id: Uuid, model: &Model, cx: &Context<Shell>) -> Stateful<Div> {
+    let title = "What will change?";
+    let selected = model.selected().filter(|game| game.id == id);
+    let monitor = selected.and_then(|game| target_display(game, model.displays(), false));
+    let (Some(game), Some(display), Some(status)) = (selected, monitor, model.status()) else {
+        return ask(
+            question,
+            title,
+            text!("This preview is no longer available. Check the game and monitor."),
+            [close(question, cx)],
+        );
+    };
+    let heading = format!(
+        "{} · {} · {}",
+        game.game.name,
+        game.preset_name,
+        crate::words::monitor_label(display, model.displays())
+    );
+    let row = |label: &'static str, current: String, requested: String| {
+        div()
+            .id(label)
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(div().w(px(130.)).child(text!(label)))
+            .child(div().flex_1().text_color(rgb(SOFT)).child(text!(current)))
+            .child(div().flex_1().font_weight(STRONG).child(text!(requested)))
+    };
+    let rows = crate::words::preview_rows(game, display, &status.capabilities);
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(div().mb(px(8.)).child(text!(heading)))
+        .child(row("Setting", "Desktop".into(), "Requested".into()))
+        .children(
+            rows.into_iter()
+                .map(|(label, before, after)| row(label, before, after)),
+        )
+        .child(
+            div()
+                .mt(px(10.))
+                .text_color(rgb(SOFT))
+                .child(text!("A dash means there’s no value to compare.")),
+        );
+    let test = primary("preview-test", "Test for 15 seconds")
+        .px(px(14.))
+        .py(px(8.))
+        .press(
+            model.can_test(),
+            cx.listener(move |shell, _, window, cx| {
+                let model = shell.model.read(cx);
+                if model.can_test() && model.selected().is_some_and(|game| game.id == id) {
+                    shell.close_dialog(window, cx);
+                    shell.model.update(cx, Model::test);
+                }
+            }),
+        );
+    ask(question, title, body, [close(question, cx), test])
 }
 
 fn licences(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {

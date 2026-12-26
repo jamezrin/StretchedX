@@ -327,6 +327,7 @@ async fn an_unplugged_monitor_can_be_replaced(cx: &mut TestAppContext) {
     assert!(view.says(gone));
     assert_eq!(view.value("Monitor"), "Choose a monitor");
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
     // What it is set to is still there to see.
     assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
 
@@ -675,6 +676,7 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
     assert!(usable(&mut view, "4:3"));
     // Only one game can have the screen.
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
 }
 
 #[gpui::test]
@@ -686,6 +688,7 @@ async fn testing_waits_until_the_desktop_is_back(cx: &mut TestAppContext) {
     screen.programs.start("game.exe");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
 
     view.press("restore");
     let mut view = screen.see(cx, |view| !view.has("restore")).await;
@@ -1168,6 +1171,10 @@ async fn identical_monitors_stay_distinct_across_presets_and_reconnects(cx: &mut
     let selected = saved(&screen, cx).await;
     assert_eq!(selected.target_display_id, "display-2");
     assert_eq!(selected.presets[0].target_display_id, "display-1");
+    let mut view = screen.window(cx);
+    view.press("preview");
+    assert!(view.says_exactly("Rust · Side · Right · LG UltraGear"));
+    view.keys("escape");
 
     let mut view = screen.window(cx);
     view.cx.update(|window, _| window.activate_window());

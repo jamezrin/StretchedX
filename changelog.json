@@ -8,6 +8,10 @@
       },
       {
         "kind": "new",
+        "text": "Choose Preview to compare your desktop with a game’s preset before testing it on Windows or GNOME."
+      },
+      {
+        "kind": "new",
         "text": "On supported Windows monitors, choose HDR on or off for each preset. Your previous HDR setting comes back with your desktop."
       },
       {

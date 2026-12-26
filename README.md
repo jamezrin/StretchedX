@@ -77,6 +77,12 @@ When adding a game, use **Copy display settings from** to choose a game you alre
 
 The new game gets its own copy of the monitor, sizes, refresh rate and scaling. Its programs and automatic switching stay separate. Choose driver settings, desktop scale and whether to turn off other monitors separately for each game.
 
+## Preview a display test
+
+On Windows or when switching monitors on GNOME, choose **Preview** beside **Test for 15 seconds**. The [comparison](docs/design/preset-preview.png) shows the active preset, the monitor’s last reported settings and what the game requests. A dash means there is no corresponding desktop setting or its value is unknown. The monitor or driver may choose a different result.
+
+Opening the preview leaves the desktop alone. Choose **Close** or press Escape to return, or start the usual 15-second test from the preview.
+
 ## Windows: adding a game
 
 1. Select **Add game**. The list shows the programs that are running now and your installed Steam games. Type to search it.
