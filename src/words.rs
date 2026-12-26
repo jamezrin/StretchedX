@@ -820,3 +820,32 @@ pub fn activity(
         | AppEvent::TestCountdown { .. } => return None,
     })
 }
+
+/// What others see on Discord while a game's settings are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub details: String,
+    pub state: String,
+}
+
+pub fn presence(profile: &GameProfile) -> Presence {
+    // Discord refuses more than 128 characters.
+    const LONGEST_NAME: usize = 100;
+    let name: String = profile
+        .game
+        .name
+        .trim()
+        .chars()
+        .take(LONGEST_NAME)
+        .collect();
+    let settings = &profile.display_settings;
+    let shown = size(settings.game_resolution);
+    Presence {
+        details: format!("{name} with Stretched X"),
+        state: if settings.stretches() {
+            format!("{shown}, stretched to {}", size(settings.output_resolution))
+        } else {
+            shown
+        },
+    }
+}

@@ -24,6 +24,7 @@ const WATCHES_UNSEEN: &str = "Stretched X then watches for your games without a 
 const RUNS_UNSEEN: &str = "Stretched X goes on watching for your games without a window or an icon. Open it again to see the window, and quit in its menu.";
 const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching for your games.";
 const LOOKS: &str = "Stretched X asks GitHub for a new version while its window is open. It sends nothing about you or your games. Without this it only looks when you tell it to.";
+const SHOWS_ON_DISCORD: &str = "While a game’s settings are on, others see its name and size and that you use Stretched X. It appears next to what Discord shows about the game itself.";
 
 impl Shell {
     pub(super) fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -36,6 +37,8 @@ impl Shell {
         );
         let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
         let look_for_updates = settings.look_for_updates;
+        let show_on_discord = settings.show_on_discord;
+        let can_show_on_discord = model.can_show_on_discord();
         let supports_shortcut = model.supports_restore_shortcut();
         let has_alternative = model.status().is_some_and(|status| status.has_alternative);
         let (can_hide, can_run_unseen) = (model.can_hide(), model.can_run_unseen());
@@ -101,6 +104,19 @@ impl Shell {
         }
         if supports_shortcut {
             parts.push(self.restore_shortcut(cx).into_any_element());
+            parts.push(rule().into_any_element());
+        }
+        if can_show_on_discord {
+            parts.push(setting(
+                switch(
+                    "show-on-discord",
+                    "Show my game on Discord",
+                    show_on_discord,
+                ),
+                SHOWS_ON_DISCORD,
+                |settings| settings.show_on_discord = !settings.show_on_discord,
+                cx,
+            ));
             parts.push(rule().into_any_element());
         }
         parts.push(self.help(cx).into_any_element());

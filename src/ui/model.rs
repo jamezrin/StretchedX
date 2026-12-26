@@ -25,7 +25,7 @@ use crate::{
     automation::AutomationEvent,
     domain::{Display, ExecutableMatcher, Game, GameProfile},
     error::{AppError, ErrorCategory},
-    integrations::steam::SteamGame,
+    integrations::{discord::ShowOnDiscord, steam::SteamGame},
     programs::{Picture, Program},
     rules::{
         new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
@@ -35,7 +35,7 @@ use crate::{
     storage::PictureStore,
     switching::DESKTOP_NOT_BACK,
     update::{Release, Update},
-    words::{RestoreAction, desktop_not_restored, explain, restore_action},
+    words::{Presence, RestoreAction, desktop_not_restored, explain, presence, restore_action},
 };
 
 use super::games::decode;
@@ -134,6 +134,8 @@ pub struct System {
     pub find_picture: FindPicture,
     /// `None` where this program cannot replace itself.
     pub updates: Option<Updates>,
+    /// `None` where Discord cannot be told about a game.
+    pub show_on_discord: Option<ShowOnDiscord>,
 }
 
 impl Default for System {
@@ -153,6 +155,7 @@ impl Default for System {
             find_program: Arc::new(|_| None),
             find_picture: Arc::new(|_, _| None),
             updates: None,
+            show_on_discord: None,
         }
     }
 }
@@ -206,6 +209,8 @@ pub struct Model {
     /// The icons of programs that someone chose since the app started, by their names in lower case.
     icons: BTreeMap<String, Arc<Vec<u8>>>,
     running: BTreeSet<Uuid>,
+    /// What Discord was told last.
+    presence: Option<Presence>,
     removing: BTreeSet<Uuid>,
     selected: Option<Uuid>,
     problem: Option<Problem>,
@@ -245,6 +250,7 @@ impl Model {
             looks: BTreeMap::new(),
             icons: BTreeMap::new(),
             running: BTreeSet::new(),
+            presence: None,
             removing: BTreeSet::new(),
             selected: None,
             problem: None,
@@ -281,6 +287,7 @@ impl Model {
                     Err(error) => model.report(error, Origin::Action, cx),
                 }
                 model.ready = true;
+                model.tell_discord();
             }
             Err(error) => model.report(error, Origin::Action, cx),
         });
@@ -534,6 +541,7 @@ impl Model {
             }
             AppEvent::DesktopRecovered => self.refresh_displays(cx),
         }
+        self.tell_discord();
         cx.notify();
     }
 
@@ -636,6 +644,25 @@ impl Model {
         cx.notify();
     }
 
+    /// Whether Discord can show which game is played. Without watching for games nobody knows that.
+    pub fn can_show_on_discord(&self) -> bool {
+        self.system.show_on_discord.is_some() && self.watches()
+    }
+
+    /// Tells Discord which game's settings are on, if that changed. A test is not a game.
+    fn tell_discord(&mut self) {
+        let Some(show) = &self.system.show_on_discord else {
+            return;
+        };
+        let wanted = self.settings.show_on_discord;
+        let mut playing = self.running.iter().filter(|_| wanted);
+        let playing = playing.find_map(|id| find(&self.saved_profiles, *id).map(presence));
+        if playing != self.presence {
+            self.presence.clone_from(&playing);
+            show(playing);
+        }
+    }
+
     pub fn supports_restore_shortcut(&self) -> bool {
         self.system.register_shortcut.is_some()
     }
@@ -698,6 +725,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) {
         change(&mut self.settings);
+        self.tell_discord();
         drop(self.save(cx));
         cx.notify();
     }
@@ -805,6 +833,7 @@ impl Model {
                     if changed {
                         self.restore_registration(cx);
                     }
+                    self.tell_discord();
                 }
             }
         }
