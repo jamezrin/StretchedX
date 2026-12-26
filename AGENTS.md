@@ -77,7 +77,7 @@ XDG_CONFIG_HOME="$(mktemp -d)" cargo run
 - **Never lose a file.** Files are replaced in one step through `src/storage/`. A damaged file is copied before it is replaced.
 - **Never write to Steam's files.**
 - **On Linux, change the desktop only for someone who asked for it** in the settings, and only in a way that ends with their session.
-- **No telemetry, and no network except for updates.** Only `src/update/` uses it, only for someone who asked, and only to reach this project's releases. It sends nothing about the person or the computer. Diagnostics leave out game names and device paths.
+- **No telemetry, and no network except for updates.** Only `src/update/` uses it, only for someone who asked, and only to reach this project's releases. It sends nothing about the person or the computer. `src/integrations/discord.rs` tells the Discord app on the same computer which game is on, only for someone who turned that on. Diagnostics leave out game names and device paths.
 - **Keep decisions out of the window.** Rules about shapes and choices are plain functions in `src/rules/`. Sentences about a state or a problem are in `src/words.rs`. `src/ui/model.rs` holds what the window shows and keeps working while the window is closed.
 - **Stay light.** Do no work while nobody looks, and weigh every new dependency, timer and thread. The memory limits are in [ui-direction.md](docs/design/ui-direction.md).
 

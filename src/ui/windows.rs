@@ -146,6 +146,7 @@ pub fn system() -> System {
         find_program: Arc::new(|game| find_program(&SteamDiscovery::standard_roots(), game)),
         find_picture: Arc::new(find_picture),
         updates: updates(),
+        show_on_discord: Some(crate::integrations::discord::for_this_program()),
     }
 }
 
@@ -159,6 +160,7 @@ pub fn system() -> System {
         find_games: Arc::new(FoundGames::look),
         find_picture: Arc::new(find_picture),
         updates: updates(),
+        show_on_discord: Some(crate::integrations::discord::for_this_program()),
         ..System::default()
     }
 }
