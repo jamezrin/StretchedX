@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.2.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Save several display presets for one game and choose which one to use before you play. Each preset remembers its monitor and display settings."
+      }
+    ]
+  },
+  {
     "version": "1.1.0",
     "date": "2026-12-26",
     "changes": [

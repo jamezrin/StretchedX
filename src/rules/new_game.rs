@@ -97,6 +97,8 @@ pub fn new_game_profile(
         &screen,
     );
     Ok(GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id: Uuid::new_v4(),
         game: Game {

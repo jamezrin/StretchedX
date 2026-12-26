@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 fn profile() -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id: Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap(),
         game: Game {
@@ -310,4 +312,66 @@ fn the_data_folder_did_not_move() {
 
     assert!(folder.is_absolute());
     assert_eq!(folder.file_name().unwrap(), "com.jamezrin.stretchedx");
+}
+
+#[test]
+fn a_game_saved_before_presets_keeps_its_existing_setup_as_default() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let original = AppConfigV1::new(vec![profile()]);
+    let mut old = json!(original);
+    let game = old["profiles"][0].as_object_mut().unwrap();
+    game.remove("presetName");
+    game.remove("presets");
+    fs::write(&path, to_vec(&old).unwrap()).unwrap();
+    assert_eq!(ProfileStore::new(&path).load().unwrap(), original);
+}
+
+#[test]
+fn saving_a_game_keeps_both_the_selected_preset_and_the_other_monitors_settings() {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let store = ProfileStore::new(&path);
+    let mut game = profile();
+    change(&mut game, PresetChange::Create("TV".into())).unwrap();
+    game.target_display_id = "tv".into();
+    game.display_settings.color_vibrance = Some(75);
+    let config = AppConfigV1::new(vec![game]);
+    store.save(&config).unwrap();
+    let mut saved = store.load().unwrap();
+    assert_eq!(saved, config);
+    change(
+        &mut saved.profiles[0],
+        PresetChange::Select("Default".into()),
+    )
+    .unwrap();
+    assert_eq!(saved.profiles[0].target_display_id, "display-1");
+    assert_eq!(
+        saved.profiles[0].display_settings,
+        profile().display_settings
+    );
+}
+
+#[test]
+fn ambiguous_names_and_invalid_inactive_settings_are_rejected_before_switching() {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+
+    let mut game = profile();
+    change(&mut game, PresetChange::Create("TV".into())).unwrap();
+    game.presets[0].name = "tv".into();
+    assert_eq!(
+        game.validate_for_saving().unwrap_err().code(),
+        "preset_name_taken"
+    );
+    assert!(serde_json::from_value::<GameProfile>(json!(game)).is_err());
+
+    game.presets[0].name = "Main".into();
+    game.presets[0].display_settings.refresh_rate_millihertz = Some(0);
+    assert_eq!(
+        game.validate_for_saving().unwrap_err().code(),
+        "invalid_refresh_rate"
+    );
+    assert!(serde_json::from_value::<GameProfile>(json!(game)).is_err());
 }

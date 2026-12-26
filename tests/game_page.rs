@@ -1011,3 +1011,84 @@ async fn vibrance_presets_and_custom_percentages_update_the_page_and_file(cx: &m
         );
     }
 }
+
+#[gpui::test]
+async fn each_named_preset_keeps_its_own_display_choices(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.cx.simulate_resize(area(px(760.), px(520.)));
+    view.press("presets");
+    assert!(!view.says_exactly("Remove"));
+    view.press("preset-new");
+    assert_eq!(view.focus(), "Preset name");
+    view.cx.simulate_input("Casual");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("shape-Native");
+    let casual = saved(&screen, cx).await;
+    assert_eq!(casual.preset_name, "Casual");
+    assert_eq!(casual.display_settings.game_resolution, size(2560, 1440));
+
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-choice");
+    view.press("preset-choice-1");
+    view.keys("escape");
+    let original = saved(&screen, cx).await;
+    assert_eq!(original.preset_name, "Default");
+    assert_eq!(original.display_settings.game_resolution, size(1920, 1440));
+    assert_eq!(
+        original.presets[0].display_settings,
+        casual.display_settings
+    );
+
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-rename");
+    view.keys("ctrl-a backspace");
+    view.cx.simulate_input("Competitive");
+    view.keys("enter");
+    view.press("preset-remove");
+    assert!(view.says("Competitive"));
+    view.press("preset-cancel");
+    assert!(view.says("Competitive"));
+    view.press("preset-remove");
+    view.press("preset-confirm-remove");
+    view.press("preset-done");
+    let remaining = saved(&screen, cx).await;
+    assert_eq!(remaining.preset_name, "Casual");
+    assert!(remaining.presets.is_empty());
+}
+
+#[gpui::test]
+async fn a_removal_cannot_follow_a_change_of_active_preset(cx: &mut TestAppContext) {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+    let mut rust = game("Rust");
+    change(&mut rust, PresetChange::Create("Casual".into())).unwrap();
+    let screen = open(backend(vec![main_monitor()]), vec![rust], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-remove");
+    assert!(view.has("preset-confirm-remove"));
+    // Simulate the active preset changing underneath the confirmation after a refused save.
+    screen.model.update(cx, |model, cx| {
+        model
+            .change_preset(PresetChange::Select("Default".into()), cx)
+            .unwrap();
+    });
+    assert!(!screen.window(cx).has("preset-confirm-remove"));
+    assert_eq!(saved(&screen, cx).await.presets.len(), 1);
+}
+
+#[gpui::test]
+async fn a_duplicate_name_warning_stays_inside_the_preset_form(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("default");
+    view.keys("enter");
+    assert!(view.says("already has a preset"));
+    view.keys("escape");
+    assert!(!view.says("already has a preset"));
+}

@@ -783,3 +783,58 @@ async fn a_display_test_records_its_start_and_restore_without_countdown_noise(
         assert!(m.history()[1].text.starts_with("Testing Rust"));
     });
 }
+
+#[gpui::test]
+async fn preset_changes_are_saved_without_touching_the_game_or_its_automation(
+    cx: &mut TestAppContext,
+) {
+    use stretchedx_lib::rules::presets::PresetChange;
+    let mut rust = game("Rust");
+    rust.enabled = false;
+    rust.automation_rules.apply_on_process_start = false;
+    let app = app(FakeBackend::default(), vec![rust.clone()], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model
+            .change_preset(PresetChange::Create("Casual".into()), cx)
+            .unwrap();
+        assert_eq!(
+            model
+                .change_preset(PresetChange::Rename("default".into()), cx)
+                .unwrap_err()
+                .code(),
+            "preset_name_taken"
+        );
+        model
+            .change_preset(PresetChange::Rename("Competitive".into()), cx)
+            .unwrap();
+        assert!(model.problem().is_none());
+    });
+    app.until(cx, |m| !m.saving()).await;
+    let [saved] = app.on_disk().try_into().unwrap();
+    assert_eq!(saved.preset_name, "Competitive");
+    assert_eq!(saved.presets[0].name, "Default");
+    assert_eq!(saved.game, rust.game);
+    assert_eq!(saved.automation_rules, rust.automation_rules);
+    assert!(!saved.enabled);
+}
+
+#[gpui::test]
+async fn a_running_game_cannot_have_its_preset_replaced(cx: &mut TestAppContext) {
+    use stretchedx_lib::rules::presets::PresetChange;
+    let rust = game("Rust");
+    let app = app(FakeBackend::default(), vec![rust.clone()], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.programs.start("Rust.exe");
+    app.until(cx, |m| m.locked(rust.id)).await;
+    app.model.update(cx, |model, cx| {
+        assert!(
+            model
+                .change_preset(PresetChange::Create("Casual".into()), cx)
+                .is_err()
+        );
+        assert_eq!(model.selected(), Some(&rust));
+    });
+    assert_eq!(app.on_disk(), [rust]);
+}

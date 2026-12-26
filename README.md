@@ -59,6 +59,12 @@ CI also tests the [release tools](scripts/release/), which need Node: `node --te
 
 The tests open the real window on a pretend screen, press its buttons and read it the way a screen reader does. They never change a display.
 
+## Keep several setups for one game
+
+Open **Presets** on the game’s page. Your current settings start as **Default**. Choose **New copy**, give it a name such as **Competitive**, then choose **Done** and adjust the display settings. Each preset remembers its own monitor, sizes, refresh rate, scaling and colour settings. The game’s programs and automatic switching rules stay the same across presets.
+
+Choose **Active preset** to switch setups before starting the game. With Gamescope, copy the new launch options into Steam again. Stretched X never edits Steam’s files.
+
 ## Reuse another game’s display settings
 
 When adding a game, use **Copy display settings from** to choose a game you already set up. You can also choose a shape yourself. The list appears when at least one saved setup works with your current display options.

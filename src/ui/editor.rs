@@ -186,9 +186,9 @@ impl Shell {
     }
 
     /// What was typed may be about a game that is no longer the chosen one.
-    fn is_chosen(&self, id: Uuid, cx: &gpui::App) -> bool {
+    fn is_chosen(&self, id: Uuid, preset: &str, cx: &gpui::App) -> bool {
         let chosen = self.model.read(cx).selected();
-        chosen.is_some_and(|game| game.id == id)
+        chosen.is_some_and(|game| game.id == id && game.preset_name == preset)
     }
 
     fn choose_display(&self, id: &str, cx: &mut Context<Self>) {
@@ -406,10 +406,11 @@ impl Shell {
         if !page.can.takes_unlisted_game_sizes() {
             return sizes.child(game);
         }
+        let preset = page.game.preset_name.clone();
         let id = page.game.id;
         let shell = cx.weak_entity();
         sizes.items_start().child(size_field(
-            format!("typed-game-size-{id}"),
+            format!("typed-game-size-{id}-{preset}"),
             "Type a game size",
             game,
             output,
@@ -417,7 +418,7 @@ impl Shell {
             move |typed, _, cx| {
                 // The window may be gone by now, and then there is nothing to change.
                 let _ = shell.update(cx, |shell, cx| {
-                    if shell.is_chosen(id, cx) {
+                    if shell.is_chosen(id, &preset, cx) {
                         shell.choose_size(Side::Game, typed, cx);
                     }
                 });
@@ -548,17 +549,18 @@ impl Shell {
                     .children(rates),
             );
         }
+        let preset = page.game.preset_name.clone();
         let id = page.game.id;
         let shell = cx.weak_entity();
         monitor.items_start().child(size_field(
-            format!("typed-screen-size-{id}"),
+            format!("typed-screen-size-{id}-{preset}"),
             "Type a screen size",
             which,
             rates,
             page.usable,
             move |typed, _, cx| {
                 let _ = shell.update(cx, |shell, cx| {
-                    if shell.is_chosen(id, cx) {
+                    if shell.is_chosen(id, &preset, cx) {
                         shell.choose_monitor_size(typed, cx);
                     }
                 });
@@ -583,19 +585,20 @@ impl Shell {
     }
 
     fn custom_vibrance(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let preset = page.game.preset_name.clone();
         let id = page.game.id;
         let current = page.game.display_settings.color_vibrance;
         let shell = cx.weak_entity();
         group("custom-vibrance", "Level")
             .items_start()
             .child(vibrance_field(
-                format!("typed-vibrance-{id}"),
+                format!("typed-vibrance-{id}-{preset}"),
                 "Type a vibrance percentage",
                 current,
                 page.usable,
                 move |typed, _, cx| {
                     let _ = shell.update(cx, |shell, cx| {
-                        if shell.is_chosen(id, cx) {
+                        if shell.is_chosen(id, &preset, cx) {
                             shell.choose_custom_vibrance(typed, cx);
                         }
                     });
@@ -836,6 +839,18 @@ fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx
 fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let id = page.game.id;
     let paused = page.game.paused();
+    let label = if page.game.presets.is_empty() {
+        "Presets".to_owned()
+    } else {
+        format!("Presets · {}", page.game.preset_name)
+    };
+    let presets = link("presets", label, SOFT)
+        .max_w(px(155.))
+        .truncate()
+        .press(
+            page.usable,
+            cx.listener(|shell, _, window, cx| shell.open_presets(window, cx)),
+        );
     // Where games are not watched there is nothing to pause.
     let pause = page.can.physical_switching.then(|| {
         link("pause-game", pause_label(paused), SOFT).press(
@@ -853,14 +868,20 @@ fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
         .justify_between()
         .gap(px(12.))
         .child(heading(page.game.game.name.clone()).min_w_0())
-        .child(div().flex().flex_none().gap(px(16.)).children(pause).child(
-            link("remove-game", "Remove game", SOFT).press(
-                page.usable,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.ask(About::Removal(id), window, cx);
-                }),
-            ),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(16.))
+                .child(presets)
+                .children(pause)
+                .child(link("remove-game", "Remove game", SOFT).press(
+                    page.usable,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.ask(About::Removal(id), window, cx);
+                    }),
+                )),
+        )
 }
 
 /// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.

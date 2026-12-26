@@ -304,6 +304,8 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
 
 pub fn profile(id: Uuid, executable: &str) -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id,
         game: Game {
