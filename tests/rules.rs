@@ -8,6 +8,7 @@ use stretchedx_lib::{
         AutomationRules, BackendCapabilities, Display, DisplayMode, DisplaySettings,
         ExecutableMatcher, Game, GameProfile, Resolution, SCHEMA_VERSION, ScalingMode,
     },
+    process::ExecutableCaseSensitivity::{Insensitive, Sensitive},
     programs::{same_program, typed_program_name},
     rules::{
         choices::{
@@ -15,7 +16,10 @@ use stretchedx_lib::{
             derive_vibrance_choice, rate_choices, screen_for, screen_of, size_choices, typed_size,
             typed_vibrance,
         },
-        new_game::{NewGame, added_profile, new_game_problem, new_game_profile, new_game_shapes},
+        new_game::{
+            NewGame, added_profile, added_profile_with_case, new_game_problem, new_game_profile,
+            new_game_shapes, program_conflict,
+        },
         presets::{PresetChange, change},
         shapes::{
             AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
@@ -938,6 +942,59 @@ fn a_game_that_was_already_added_is_recognised() {
     // Not having a Steam number is not something two games share.
     assert_eq!(added_profile(&profiles, None, Some("other.exe")), None);
     assert_eq!(added_profile(&profiles, Some(730), None), None);
+}
+
+#[test]
+fn conflicts_use_the_same_file_names_and_case_rules_as_the_watcher() {
+    let games = [profile("Rust", None, &["launcher.exe", "RustClient.exe"])];
+    assert_eq!(
+        program_conflict(&games, None, r"C:\Games\rustclient.EXE", Insensitive),
+        Some(&games[0])
+    );
+    assert_eq!(
+        program_conflict(&games, None, "rustclient.exe", Sensitive),
+        None
+    );
+    assert_eq!(
+        program_conflict(&games, None, "/games/RustClient.exe", Sensitive),
+        Some(&games[0])
+    );
+    assert_eq!(
+        added_profile_with_case(&games, None, Some("rustclient.exe"), Sensitive),
+        None
+    );
+}
+
+#[test]
+fn editing_a_game_ignores_its_own_programs_but_finds_other_saved_matches() {
+    let games = [
+        profile("One", None, &["play.exe", "one.exe"]),
+        profile("Two", None, &["play.exe"]),
+    ];
+    let editing = Some(games[0].id);
+    assert_eq!(
+        program_conflict(&games, editing, "one.exe", Insensitive),
+        None
+    );
+    assert_eq!(
+        program_conflict(&games, editing, "play.exe", Insensitive),
+        Some(&games[1])
+    );
+}
+
+#[test]
+fn steam_identity_takes_priority_over_a_shared_program() {
+    let games = [
+        profile("One", Some(1), &["play.exe"]),
+        profile("Two", Some(2), &["other.exe"]),
+    ];
+    let lookup = |app| added_profile_with_case(&games, Some(app), Some("play.exe"), Insensitive);
+    assert_eq!(lookup(2), Some(games[1].id));
+    assert_eq!(lookup(3), None);
+    assert_eq!(
+        added_profile_with_case(&games, None, Some("play.exe"), Sensitive),
+        Some(games[0].id)
+    );
 }
 
 #[test]

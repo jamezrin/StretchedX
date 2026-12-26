@@ -375,6 +375,57 @@ impl Model {
         !self.system.has_tray && self.service.runs_in_background()
     }
 
+    pub(super) fn program_case(&self) -> crate::process::ExecutableCaseSensitivity {
+        use crate::process::ExecutableCaseSensitivity;
+        if self.exe_only() {
+            ExecutableCaseSensitivity::Insensitive
+        } else {
+            ExecutableCaseSensitivity::Sensitive
+        }
+    }
+
+    pub(super) fn conflict(&self, except: Option<Uuid>, program: &str) -> Option<String> {
+        if !self.watches() {
+            return None;
+        }
+        let other = crate::rules::new_game::program_conflict(
+            self.profiles(),
+            except,
+            program,
+            self.program_case(),
+        )?;
+        Some(crate::words::program_conflict(program, &other.game.name))
+    }
+
+    pub(super) fn set_programs(&mut self, id: Uuid, programs: Vec<String>, cx: &mut Context<Self>) {
+        // A file picker can answer after someone chose another game.
+        let Some(game) = self.selected().filter(|game| game.id == id) else {
+            return;
+        };
+        // Keep old conflicts editable, especially when removing one of several shared names.
+        for program in &programs {
+            if !game
+                .game
+                .executable_matchers
+                .iter()
+                .any(|known| known.executable_name == *program)
+                && let Some(message) = self.conflict(Some(id), program)
+            {
+                self.complain(AppError::validation("program_conflict", message), cx);
+                return;
+            }
+        }
+        self.edit(
+            |game| {
+                game.game.executable_matchers = programs
+                    .into_iter()
+                    .map(|executable_name| ExecutableMatcher { executable_name })
+                    .collect()
+            },
+            cx,
+        );
+    }
+
     pub fn exe_only(&self) -> bool {
         self.system.exe_only
     }
@@ -773,6 +824,13 @@ impl Model {
         let Some(status) = &self.status else {
             return Task::ready(Ok(()));
         };
+        if let Some(message) = game
+            .programs
+            .iter()
+            .find_map(|name| self.conflict(None, name))
+        {
+            return Task::ready(Err(AppError::validation("program_conflict", message)));
+        }
         let mut profile = match new_game_profile(&game, status, &self.displays) {
             Ok(profile) => profile,
             Err(error) => return Task::ready(Err(error)),

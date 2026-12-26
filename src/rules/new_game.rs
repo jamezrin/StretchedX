@@ -9,7 +9,7 @@ use crate::{
         Resolution, SCHEMA_VERSION, ScalingMode,
     },
     error::AppError,
-    programs::same_program,
+    process::{ExecutableCaseSensitivity, executable_matches},
     rules::{
         choices::{default_display, target_display},
         shapes::{
@@ -171,23 +171,52 @@ pub fn copy_settings(profile: &mut GameProfile, source: &GameProfile) {
     to.fullscreen = from.fullscreen;
 }
 
-/// The profile that already covers a Steam game or a program.
+fn matches_program(profile: &GameProfile, program: &str, case: ExecutableCaseSensitivity) -> bool {
+    profile
+        .game
+        .executable_matchers
+        .iter()
+        .any(|matcher| executable_matches(program, &matcher.executable_name, case))
+}
+
+/// The other game whose settings would be applied for the same program.
+pub fn program_conflict<'a>(
+    profiles: &'a [GameProfile],
+    except: Option<Uuid>,
+    program: &str,
+    case: ExecutableCaseSensitivity,
+) -> Option<&'a GameProfile> {
+    profiles
+        .iter()
+        .find(|profile| Some(profile.id) != except && matches_program(profile, program, case))
+}
+
+/// A shared launcher is not proof that two different Steam games are the same game.
+pub fn added_profile_with_case(
+    profiles: &[GameProfile],
+    steam_app_id: Option<u32>,
+    program: Option<&str>,
+    case: ExecutableCaseSensitivity,
+) -> Option<Uuid> {
+    if let Some(app) = steam_app_id {
+        return profiles
+            .iter()
+            .find(|profile| profile.game.steam_app_id == Some(app))
+            .map(|game| game.id);
+    }
+    program_conflict(profiles, None, program?, case).map(|game| game.id)
+}
+
+/// The profile that already covers a Steam game or a program on Windows.
 pub fn added_profile(
     profiles: &[GameProfile],
     steam_app_id: Option<u32>,
     program: Option<&str>,
 ) -> Option<Uuid> {
-    profiles
-        .iter()
-        .find(|profile| {
-            (steam_app_id.is_some() && profile.game.steam_app_id == steam_app_id)
-                || program.is_some_and(|program| {
-                    profile
-                        .game
-                        .executable_matchers
-                        .iter()
-                        .any(|matcher| same_program(&matcher.executable_name, program))
-                })
-        })
-        .map(|profile| profile.id)
+    added_profile_with_case(
+        profiles,
+        steam_app_id,
+        program,
+        ExecutableCaseSensitivity::Insensitive,
+    )
 }

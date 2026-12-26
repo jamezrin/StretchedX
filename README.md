@@ -94,6 +94,8 @@ Opening the preview leaves the desktop alone. Choose **Close** or press Escape t
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
+**If two games use the same program name**, Stretched X can’t tell which game started. It [shows the other game](docs/design/program-conflict.png) and asks you to choose a different program before saving a new match. For example, remove a shared launcher and choose the game’s own program. Existing matches stay in place until you change them. Windows ignores letter case when comparing names. Linux distinguishes it.
+
 **Your games show the icon of their program.** With several programs, it is the first one that has an icon. Stretched X takes it from the file you choose or from the Steam game's folder, and otherwise asks Windows once where the program is when it switches for the game. So a program whose name you typed gets its icon the first time you play. A Steam game whose program has no icon shows the one from Steam's list, and without any icon there is a tile with the first letter of the name.
 
 **For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
