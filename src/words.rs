@@ -396,9 +396,13 @@ pub fn vendor_name(vendor: GpuVendor) -> &'static str {
     }
 }
 
+pub const SHORTCUT_UNAVAILABLE: &str =
+    "This shortcut isn’t available. Choose another one or turn it off.";
+
 /// What to tell someone about a problem. The full message stays in the log and the diagnostics.
 pub fn explain(error: &AppError) -> String {
     match error.code() {
+        "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
         "profile_in_use" => "Close the game or restore your desktop to change these settings.",
         "display_change_active" => "Restore your desktop first, then try again.",
         "windows_refused_display_mode" | "unsupported_display_mode" => {

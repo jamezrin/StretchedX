@@ -617,3 +617,75 @@ async fn a_failed_restore_is_told_once(cx: &mut TestAppContext) {
         assert_eq!(model.problems()[0].code(), "fake_restore_failed");
     });
 }
+
+#[gpui::test]
+async fn a_failed_settings_write_reinstates_the_previous_shortcut(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    use stretchedx_lib::settings::RestoreShortcut::{CtrlAltHome, CtrlAltR};
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let registered = keys.clone();
+    let system = System {
+        register_shortcut: Some(Rc::new(move |key, _| {
+            registered.borrow_mut().push(key);
+            Ok(Box::new(()))
+        })),
+        ..support::system()
+    };
+    let folder = tempfile::TempDir::new().unwrap();
+    let path = folder.path().join("settings.json");
+    let app = app_in(folder, FakeBackend::default(), vec![], system, cx);
+    app.ready(cx).await;
+    app.model
+        .update(cx, |m, cx| m.set_restore_shortcut(Some(CtrlAltR), cx));
+    app.until(cx, |m| !m.saving()).await;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    app.model
+        .update(cx, |m, cx| m.set_restore_shortcut(Some(CtrlAltHome), cx));
+    app.until(cx, |m| !m.saving()).await;
+    assert_eq!(*keys.borrow(), [CtrlAltR, CtrlAltHome, CtrlAltR]);
+    assert_eq!(
+        app.model
+            .read_with(cx, |m, _| m.settings().restore_shortcut),
+        Some(CtrlAltR)
+    );
+}
+
+#[gpui::test]
+async fn a_shortcut_stays_registered_until_replaced_or_turned_off(cx: &mut TestAppContext) {
+    use std::rc::Rc;
+    use stretchedx_lib::settings::RestoreShortcut::{CtrlAltHome, CtrlAltR, CtrlShiftF11};
+    let first = Rc::new(());
+    let second = Rc::new(());
+    let (a, b) = (Rc::downgrade(&first), Rc::downgrade(&second));
+    let system = System {
+        register_shortcut: Some(Rc::new(move |key, _| match key {
+            CtrlAltR => Ok(Box::new(a.upgrade().unwrap())),
+            CtrlAltHome => Ok(Box::new(b.upgrade().unwrap())),
+            CtrlShiftF11 => Err(AppError::backend("shortcut_unavailable", "Busy", None)),
+        })),
+        ..support::system()
+    };
+    let app = app_in(
+        tempfile::TempDir::new().unwrap(),
+        FakeBackend::default(),
+        vec![],
+        system,
+        cx,
+    );
+    app.ready(cx).await;
+    let mut choose = |choice| {
+        app.model
+            .update(cx, |m, cx| m.set_restore_shortcut(choice, cx))
+    };
+    choose(Some(CtrlAltR));
+    assert_eq!(Rc::strong_count(&first), 2);
+    choose(Some(CtrlShiftF11));
+    assert_eq!(Rc::strong_count(&first), 2);
+    choose(Some(CtrlAltHome));
+    assert_eq!(Rc::strong_count(&first), 1);
+    assert_eq!(Rc::strong_count(&second), 2);
+    choose(None);
+    assert_eq!(Rc::strong_count(&second), 1);
+    app.until(cx, |m| !m.saving()).await;
+}

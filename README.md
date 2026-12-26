@@ -76,6 +76,8 @@ The screen changes when any of those programs starts and changes back when the l
 
 **For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
 
+**To restore the desktop from a game**, open **Settings → Restore desktop shortcut** and choose **Ctrl+Alt+R**, **Ctrl+Shift+F11** or **Ctrl+Alt+Home**. The shortcut is off by default. It works while Stretched X runs, even with its window closed. If another app already uses a combination, your previous choice stays in place. Choose **Off** to release it.
+
 **Stretch needs full-screen scaling in your graphics driver.** Windows treats scaling as a wish, and the driver's own setting wins. On a game's page you can:
 
 - switch on **Turn on full-screen scaling**, and let Stretched X change the driver's setting while that game's settings are on. It is off until you ask for it, and the old setting comes back with your desktop. If the driver is on full-screen already, nothing is changed there. If the driver refuses, the game is still switched for.

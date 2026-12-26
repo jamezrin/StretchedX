@@ -102,6 +102,9 @@ async fn a_damaged_recovery_file_offers_to_start_watching_again(cx: &mut TestApp
             .contains(&"Start watching again".into())
     );
 
+    screen.send(Command::RestoreShortcut, cx);
+    assert!(recovery.recovery_path().exists());
+    assert!(screen.window(cx).has("restore"));
     window.press("restore");
 
     let mut window = screen.see(cx, |window| !window.has("restore")).await;
@@ -380,4 +383,44 @@ async fn the_system_ending_the_app_still_saves_and_restores(cx: &mut TestAppCont
     assert_eq!(screen.on_disk()[1].game.name, "Quake II");
     let settings = std::fs::read_to_string(screen.folder.path().join("settings.json")).unwrap();
     assert!(settings.contains(r#""closeToTray": false"#), "{settings}");
+}
+
+#[gpui::test]
+async fn the_saved_shortcut_restores_without_opening_a_window(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    use stretchedx_lib::{settings::RestoreShortcut, ui::model::System};
+    let folder = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(folder.path());
+    std::fs::write(
+        paths.settings_path(),
+        r#"{"restoreShortcut":"ctrlAltR","watcherPollIntervalMs":100}"#,
+    )
+    .unwrap();
+    let key = Rc::new(RefCell::new(None));
+    let pressed = key.clone();
+    let system = System {
+        register_shortcut: Some(Rc::new(move |shortcut, restore| {
+            assert_eq!(shortcut, RestoreShortcut::CtrlAltR);
+            pressed.replace(Some(restore));
+            Ok(Box::new(()))
+        })),
+        ..support::system()
+    };
+    let backend = FakeBackend::default();
+    let screen =
+        support::screen::open_app(folder, system, backend.clone(), vec![game("Rust")], 0, cx).await;
+    screen.watch();
+    screen.programs.start("game.exe");
+    screen.see(cx, |view| view.has("restore")).await;
+    screen.send(Command::CloseWindow, cx);
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    key.borrow().as_ref().unwrap()();
+    screen
+        .until(cx, |model| {
+            model.status().unwrap().active_profile_ids.is_empty()
+        })
+        .await;
+    assert!(cx.windows().is_empty());
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
+    assert!(!paths.recovery_path().exists());
 }

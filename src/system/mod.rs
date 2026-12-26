@@ -4,6 +4,8 @@
 pub mod autostart;
 #[cfg(windows)]
 pub mod installation;
+#[cfg(windows)]
+pub mod shortcut;
 pub mod single_instance;
 #[cfg(windows)]
 pub mod tray;

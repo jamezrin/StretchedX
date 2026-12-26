@@ -28,7 +28,7 @@ use crate::{
     integrations::steam::SteamGame,
     programs::Program,
     rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
-    settings::AppSettings,
+    settings::{AppSettings, RestoreShortcut},
     update::{Release, Update},
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
 };
@@ -47,6 +47,7 @@ pub enum Command {
     /// Someone closed the window, which hides it or quits.
     CloseWindow,
     Restore,
+    RestoreShortcut,
     Quit,
     /// Quits and starts again, as the new version if there is one.
     Restart,
@@ -78,6 +79,10 @@ enum Origin {
     Driver,
 }
 
+/// Dropping the returned guard releases the shortcut on the window thread.
+pub type RegisterShortcut =
+    Rc<dyn Fn(RestoreShortcut, Box<dyn Fn()>) -> Result<Box<dyn std::any::Any>, AppError>>;
+
 pub type ChooseProgram =
     Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
 
@@ -103,6 +108,7 @@ pub struct System {
     pub set_autostart: fn(bool) -> Result<(), AppError>,
     /// Whether an icon next to the clock shows that the app is there without its window.
     pub has_tray: bool,
+    pub register_shortcut: Option<RegisterShortcut>,
     /// Whether every program is an `.exe` file, so that a typed name may leave that out.
     pub exe_only: bool,
     /// Lets someone pick a program's file, starting in the folder of this Steam game. `None` where
@@ -126,6 +132,7 @@ impl Default for System {
                 ))
             },
             has_tray: true,
+            register_shortcut: None,
             exe_only: true,
             choose_program: None,
             find_games: Arc::new(FoundGames::default),
@@ -160,6 +167,7 @@ pub struct Model {
     saved_profiles: Vec<GameProfile>,
     settings: AppSettings,
     saved_settings: AppSettings,
+    shortcut: Option<Box<dyn std::any::Any>>,
     saving: Option<Saving>,
     displays: Vec<Display>,
     looking_for_displays: bool,
@@ -194,6 +202,7 @@ impl Model {
             saved_profiles: Vec::new(),
             settings: AppSettings::default(),
             saved_settings: AppSettings::default(),
+            shortcut: None,
             saving: None,
             displays: Vec::new(),
             looking_for_displays: false,
@@ -224,6 +233,7 @@ impl Model {
                 model.status.get_or_insert(status);
                 model.settings = settings.clone();
                 model.saved_settings = settings;
+                model.restore_registration(cx);
                 match profiles {
                     Ok(profiles) => {
                         model.selected = profiles.first().map(|profile| profile.id);
@@ -459,6 +469,62 @@ impl Model {
         cx.notify();
     }
 
+    pub fn supports_restore_shortcut(&self) -> bool {
+        self.system.register_shortcut.is_some()
+    }
+
+    pub fn shortcut_unavailable(&self) -> bool {
+        self.settings.restore_shortcut.is_some()
+            && self.shortcut.is_none()
+            && self.supports_restore_shortcut()
+    }
+
+    fn register(
+        &self,
+        choice: Option<RestoreShortcut>,
+    ) -> Result<Option<Box<dyn std::any::Any>>, AppError> {
+        let (Some(key), Some(register)) = (choice, &self.system.register_shortcut) else {
+            return Ok(None);
+        };
+        let commands = self.commands.clone();
+        register(
+            key,
+            Box::new(move || {
+                let _ = commands.unbounded_send(Command::RestoreShortcut);
+            }),
+        )
+        .map(Some)
+    }
+
+    fn restore_registration(&mut self, cx: &mut Context<Self>) {
+        self.shortcut = None;
+        match self.register(self.settings.restore_shortcut) {
+            Ok(guard) => self.shortcut = guard,
+            Err(error) => self.report(error, Origin::Action, cx),
+        }
+    }
+
+    pub fn set_restore_shortcut(
+        &mut self,
+        choice: Option<RestoreShortcut>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.supports_restore_shortcut()
+            || (choice == self.settings.restore_shortcut && !self.shortcut_unavailable())
+        {
+            return;
+        }
+        // Keep the working shortcut until the system accepts its replacement.
+        match self.register(choice) {
+            Ok(guard) => {
+                self.shortcut = guard;
+                self.over(Origin::Action);
+                self.change_settings(|settings| settings.restore_shortcut = choice, cx);
+            }
+            Err(error) => self.report(error, Origin::Action, cx),
+        }
+    }
+
     pub fn change_settings(
         &mut self,
         change: impl FnOnce(&mut AppSettings),
@@ -566,7 +632,12 @@ impl Model {
             }
             (Err(_), Unsaved::Settings(refused)) => {
                 if self.settings == refused {
+                    let changed =
+                        self.settings.restore_shortcut != self.saved_settings.restore_shortcut;
                     self.settings = self.saved_settings.clone();
+                    if changed {
+                        self.restore_registration(cx);
+                    }
                 }
             }
         }

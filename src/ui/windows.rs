@@ -127,6 +127,7 @@ pub fn system() -> System {
     System {
         set_autostart: crate::system::autostart::set,
         has_tray: true,
+        register_shortcut: Some(Rc::new(crate::system::shortcut::register)),
         exe_only: true,
         choose_program: Some(Rc::new(|window, steam_app_id| {
             let owner = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
@@ -282,6 +283,19 @@ impl Windows {
                 cx.update(|cx| {
                     self.notify(&event, cx);
                     self.model.update(cx, |model, cx| model.handle(event, cx));
+                });
+                false
+            }
+            Command::RestoreShortcut => {
+                // A key press must never confirm discarding an unreadable recovery file.
+                cx.update(|cx| {
+                    self.model.update(cx, |model, cx| {
+                        if model.status().and_then(restore_action)
+                            == Some(crate::words::RestoreAction::Restore)
+                        {
+                            model.restore(cx);
+                        }
+                    })
                 });
                 false
             }
