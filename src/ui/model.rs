@@ -56,6 +56,7 @@ pub enum Command {
     Restore,
     RestoreShortcut,
     Pause(Option<PauseChoice>),
+    Preset(Uuid, String),
     Quit,
     /// Quits and starts again, as the new version if there is one.
     Restart,
@@ -205,6 +206,7 @@ pub struct Model {
     /// The icons of programs that someone chose since the app started, by their names in lower case.
     icons: BTreeMap<String, Arc<Vec<u8>>>,
     running: BTreeSet<Uuid>,
+    removing: BTreeSet<Uuid>,
     selected: Option<Uuid>,
     problem: Option<Problem>,
     problems: Vec<AppError>,
@@ -243,6 +245,7 @@ impl Model {
             looks: BTreeMap::new(),
             icons: BTreeMap::new(),
             running: BTreeSet::new(),
+            removing: BTreeSet::new(),
             selected: None,
             problem: None,
             problems: Vec::new(),
@@ -500,10 +503,36 @@ impl Model {
         change: PresetChange,
         cx: &mut Context<Self>,
     ) -> Result<(), AppError> {
-        let missing =
-            || AppError::validation("preset_not_found", "That preset is no longer available.");
-        let id = self.selected.ok_or_else(missing)?;
-        if self.locked(id) {
+        let id = self.selected.ok_or_else(|| {
+            AppError::validation("preset_not_found", "That preset is no longer available.")
+        })?;
+        self.change_game_preset(id, change, cx)
+    }
+
+    pub(super) fn preset_locked(&self, id: Uuid) -> bool {
+        self.busy || self.locked(id) || self.removing.contains(&id)
+    }
+
+    pub(super) fn choose_from_tray(&mut self, id: Uuid, name: String, cx: &mut Context<Self>) {
+        // A click can arrive after the game started or the menu was replaced.
+        if self.preset_locked(id)
+            || !find(&self.profiles, id)
+                .is_some_and(|game| game.presets.iter().any(|preset| preset.name == name))
+        {
+            return;
+        }
+        if let Err(error) = self.change_game_preset(id, PresetChange::Select(name), cx) {
+            self.complain(error, cx);
+        }
+    }
+
+    fn change_game_preset(
+        &mut self,
+        id: Uuid,
+        change: PresetChange,
+        cx: &mut Context<Self>,
+    ) -> Result<(), AppError> {
+        if self.locked(id) || self.removing.contains(&id) {
             return Err(AppError::validation(
                 "profile_in_use",
                 "The game’s settings are in use.",
@@ -513,7 +542,9 @@ impl Model {
             .profiles
             .iter_mut()
             .find(|game| game.id == id)
-            .ok_or_else(missing)?;
+            .ok_or_else(|| {
+                AppError::validation("preset_not_found", "That preset is no longer available.")
+            })?;
         presets::change(game, change)?;
         self.over(Origin::Action);
         drop(self.save(cx));
@@ -776,6 +807,8 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: Uuid, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        self.removing.insert(id);
+        cx.notify();
         let saves = self.save(cx);
         let service = self.service.clone();
         let runtime = self.runtime.clone();
@@ -784,6 +817,7 @@ impl Model {
             let _ = saves.await;
             let removed = ask(&runtime, async move { service.delete_profile(id).await }).await;
             this.update(cx, |model, cx| {
+                model.removing.remove(&id);
                 if removed.is_ok() {
                     model.forget(id, cx);
                 }

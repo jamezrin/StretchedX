@@ -34,7 +34,7 @@ use crate::{
     error::AppError,
     notice,
     programs::find_picture,
-    system::single_instance::Listener,
+    system::{TrayGame, single_instance::Listener},
     update::Updater,
     words::{restore_action, status_line},
 };
@@ -49,10 +49,15 @@ const SMALLEST: (f32, f32) = (760., 520.);
 /// The icon next to the clock.
 pub trait StatusIcon {
     fn update(&self, status: &str, can_restore: bool, paused: bool);
+    fn update_presets(&self, games: &[TrayGame]);
 }
 
 #[cfg(windows)]
 impl StatusIcon for crate::system::tray::Tray {
+    fn update_presets(&self, games: &[TrayGame]) {
+        Self::update_presets(self, games);
+    }
+
     fn update(&self, status: &str, can_restore: bool, paused: bool) {
         Self::update(self, status, can_restore, paused);
     }
@@ -179,6 +184,7 @@ fn system_tray(commands: &mpsc::UnboundedSender<Command>) -> Option<AddTray> {
                 TrayAction::Show => Command::Show(None),
                 TrayAction::Restore => Command::Restore,
                 TrayAction::Pause(choice) => Command::Pause(choice),
+                TrayAction::Preset(id, name) => Command::Preset(id, name),
                 TrayAction::Quit => Command::Quit,
             });
         })?;
@@ -266,8 +272,29 @@ impl Windows {
                 return Some(cx.background_executor().timer(TRY_TRAY_AGAIN));
             }
         };
-        let say = move |model: &Model| {
+        let mut previous = Vec::new();
+        let mut say = move |model: &Model| {
             let Some(status) = model.status() else { return };
+            let games: Vec<_> = model
+                .profiles()
+                .iter()
+                .filter(|game| !game.presets.is_empty())
+                .map(|game| TrayGame {
+                    id: game.id,
+                    name: game.game.name.clone(),
+                    active: game.preset_name.clone(),
+                    others: game
+                        .presets
+                        .iter()
+                        .map(|preset| preset.name.clone())
+                        .collect(),
+                    locked: model.preset_locked(game.id),
+                })
+                .collect();
+            if previous != games {
+                icon.update_presets(&games);
+                previous = games;
+            }
             let line = status_line(status, model.profiles(), model.running());
             let text = line.map_or_else(|| NAME.to_owned(), |line| line.text);
             icon.update(
@@ -291,6 +318,13 @@ impl Windows {
                 cx.update(|cx| {
                     self.notify(&event, cx);
                     self.model.update(cx, |model, cx| model.handle(event, cx));
+                });
+                false
+            }
+            Command::Preset(id, name) => {
+                cx.update(|cx| {
+                    self.model
+                        .update(cx, |model, cx| model.choose_from_tray(id, name, cx))
                 });
                 false
             }

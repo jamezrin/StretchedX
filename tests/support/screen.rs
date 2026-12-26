@@ -6,6 +6,7 @@ use gpui::{
     AnyWindowHandle, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
     VisualTestContext,
 };
+use stretchedx_lib::system::TrayGame;
 use stretchedx_lib::ui::windows::{AddTray, StatusIcon, Windows};
 
 use super::*;
@@ -13,9 +14,15 @@ use super::*;
 /// What the icon next to the clock says, and whether it offers to restore the desktop.
 pub type TrayText = Rc<RefCell<(String, bool)>>;
 
-struct FakeTray(TrayText);
+type TrayPresets = Rc<RefCell<Vec<TrayGame>>>;
+
+struct FakeTray(TrayText, TrayPresets);
 
 impl StatusIcon for FakeTray {
+    fn update_presets(&self, games: &[TrayGame]) {
+        self.1.replace(games.to_vec());
+    }
+
     fn update(&self, status: &str, can_restore: bool, _paused: bool) {
         *self.0.borrow_mut() = (status.into(), can_restore);
     }
@@ -24,6 +31,7 @@ impl StatusIcon for FakeTray {
 pub struct Screen {
     app: TestApp,
     pub tray: TrayText,
+    pub tray_presets: TrayPresets,
 }
 
 impl Deref for Screen {
@@ -75,17 +83,23 @@ pub async fn open_app(
     let (app, commands) = start(folder, backend, profiles, system, cx);
     let tray = TrayText::default();
     let text = tray.clone();
+    let tray_presets = TrayPresets::default();
+    let presets = tray_presets.clone();
     let add_tray: AddTray = Box::new(move || {
         if late > 0 {
             late -= 1;
             return Err(AppError::backend("tray_failed", "No taskbar yet.", None));
         }
-        Ok(Box::new(FakeTray(text.clone())))
+        Ok(Box::new(FakeTray(text.clone(), presets.clone())))
     });
     let windows = Windows::new(app.model.clone(), app.service.clone(), Some(add_tray));
     cx.spawn(async move |mut cx| windows.run(commands, &mut cx).await)
         .detach();
-    let screen = Screen { app, tray };
+    let screen = Screen {
+        app,
+        tray,
+        tray_presets,
+    };
     screen.send(Command::Show(None), cx);
     screen.wait(cx, |cx| !cx.windows().is_empty()).await;
     screen.ready(cx).await;

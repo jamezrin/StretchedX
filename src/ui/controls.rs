@@ -425,7 +425,7 @@ pub fn select(
 }
 
 impl Select {
-    /// Close an open list when a row would start selecting a different device.
+    /// Close an open list when the choices or the preset being edited change.
     pub fn keys(mut self, keys: Vec<String>) -> Self {
         self.keys = keys;
         self
