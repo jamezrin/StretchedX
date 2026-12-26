@@ -30,7 +30,7 @@ use crate::{
     observability,
     process::{ProcessSnapshot, ProcessSource, ProcessWatcher},
     programs::{self, Program},
-    settings::{AppSettings, SettingsStore},
+    settings::{AppSettings, Pause, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal, load_or_reset},
     switching::{NotSwitched, switch},
 };
@@ -209,6 +209,8 @@ pub struct AppStatus {
     pub has_alternative: bool,
     /// Automation is waiting, because the desktop has to be restored first.
     pub automation_paused: bool,
+    /// Separate from recovery and tests. Resuming must never clear either safety stop.
+    pub user_pause: Option<Pause>,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
     /// Putting the desktop back was tried and did not work, so the screen may still be changed.
@@ -326,6 +328,7 @@ enum RestoreReason {
     /// The user wants their desktop now, so running games are left alone until they start again.
     User,
     TestEnded,
+    Pause,
     Shutdown,
 }
 
@@ -478,9 +481,10 @@ impl AppService {
             load_or_reset(|| store.load(), |empty| store.save(empty)).await;
         startup_errors.extend(errors);
         let store = SettingsStore::new(paths.settings_path());
-        let (settings, errors): (AppSettings, _) =
+        let (mut settings, errors): (AppSettings, _) =
             load_or_reset(|| store.load(), |standard| store.save(standard)).await;
         startup_errors.extend(errors);
+        settings.user_pause = settings.user_pause.filter(|pause| pause.active());
         let close_to_tray = settings.close_to_tray;
         backend.use_alternative(settings.switch_desktop);
         let engine = AutomationEngine::new(
@@ -531,8 +535,10 @@ impl AppService {
     }
 
     pub async fn get_status(&self) -> AppStatus {
+        let user_pause = self.inner.settings.read().await.user_pause;
         let status = self.inner.status.read().await;
         AppStatus {
+            user_pause,
             backend: self.inner.backend.descriptor().clone(),
             capabilities: self.inner.backend.can().clone(),
             has_alternative: self.inner.backend.has_alternative(),
@@ -921,6 +927,11 @@ impl AppService {
         if reason != RestoreReason::Shutdown {
             self.ensure_running()?;
         }
+        self.restore_locked(reason).await
+    }
+
+    /// The caller holds the display gate.
+    async fn restore_locked(&self, reason: RestoreReason) -> Result<(), AppError> {
         let active = self.inner.active_change.lock().await.take();
         if let Some(change) = active {
             if let Some(cancel) = &change.cancel {
@@ -1078,11 +1089,12 @@ impl AppService {
                 if inner.shutting_down.load(Ordering::Acquire) {
                     return;
                 }
-                let paused = inner.status.read().await.automation_paused;
-                drop(inner);
-                if paused {
+                let service = AppService { inner };
+                if service.skip_poll().await {
                     continue;
                 }
+                let before = service.inner.automation_epoch.load(Ordering::Acquire);
+                drop(service);
                 let processes = match source.snapshot().await {
                     Ok(processes) => {
                         failed_polls = 0;
@@ -1105,11 +1117,12 @@ impl AppService {
                 let _display_gate = service.inner.display_gate.lock().await;
                 if service.inner.shutting_down.load(Ordering::Acquire)
                     || service.inner.status.read().await.automation_paused
+                    || service.inner.settings.read().await.user_pause.is_some()
+                    || service.inner.automation_epoch.load(Ordering::Acquire) != before
                 {
                     continue;
                 }
-                let epoch = service.inner.automation_epoch.load(Ordering::Acquire);
-                if watched_epoch.replace(epoch) != Some(epoch) {
+                if watched_epoch.replace(before) != Some(before) {
                     watcher = ProcessWatcher::default();
                 }
                 let change = {
@@ -1181,6 +1194,63 @@ impl AppService {
         Ok(())
     }
 
+    /// Pause and any restoration are one operation as far as the watcher is concerned.
+    pub async fn set_pause(&self, pause: Option<Pause>) -> Result<(), AppError> {
+        let _display_gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
+        let pause = pause.filter(|p| p.active());
+        {
+            let mut current = self.inner.settings.write().await;
+            if current.user_pause == pause {
+                return Ok(());
+            }
+            let mut settings = current.clone();
+            settings.user_pause = pause;
+            SettingsStore::new(self.inner.paths.settings_path()).save(&settings)?;
+            *current = settings;
+        }
+        if pause.is_none() {
+            self.resume_watching().await;
+        } else if matches!(
+            self.inner.status.read().await.recovery,
+            RecoveryState::Active { .. }
+        ) {
+            // A failed restore needs a separate stop that outlives even a timed pause.
+            self.set_paused(true).await;
+            return self.restore_locked(RestoreReason::Pause).await;
+        }
+        self.emit_status().await;
+        Ok(())
+    }
+
+    /// On resume the next process list counts as a fresh start, including games already open.
+    async fn resume_watching(&self) {
+        if let Some(engine) = self.inner.engine.lock().await.as_mut() {
+            engine.resume_watching();
+        }
+        self.inner.automation_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    async fn skip_poll(&self) -> bool {
+        let pause = self.inner.settings.read().await.user_pause;
+        if let Some(pause) = pause {
+            if pause.active() {
+                return true;
+            }
+            let _display_gate = self.inner.display_gate.lock().await;
+            let mut settings = self.inner.settings.write().await;
+            if settings.user_pause != Some(pause) {
+                return true;
+            }
+            // The saved deadline already expires on its own, even across a restart.
+            settings.user_pause = None;
+            drop(settings);
+            self.resume_watching().await;
+            self.emit_status().await;
+        }
+        self.inner.status.read().await.automation_paused
+    }
+
     pub async fn get_settings(&self) -> AppSettings {
         self.inner.settings.read().await.clone()
     }
@@ -1207,12 +1277,15 @@ impl AppService {
         saved
     }
 
-    async fn store_settings(&self, settings: AppSettings) -> Result<(), AppError> {
+    async fn store_settings(&self, mut settings: AppSettings) -> Result<(), AppError> {
+        // A settings form may have been opened before the tray changed the pause.
+        let mut current = self.inner.settings.write().await;
+        settings.user_pause = current.user_pause;
         SettingsStore::new(self.inner.paths.settings_path()).save(&settings)?;
         self.inner
             .close_to_tray
             .store(settings.close_to_tray, Ordering::Release);
-        *self.inner.settings.write().await = settings;
+        *current = settings;
         Ok(())
     }
 

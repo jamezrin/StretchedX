@@ -47,13 +47,13 @@ const SMALLEST: (f32, f32) = (760., 520.);
 
 /// The icon next to the clock.
 pub trait StatusIcon {
-    fn update(&self, status: &str, can_restore: bool);
+    fn update(&self, status: &str, can_restore: bool, paused: bool);
 }
 
 #[cfg(windows)]
 impl StatusIcon for crate::system::tray::Tray {
-    fn update(&self, status: &str, can_restore: bool) {
-        Self::update(self, status, can_restore);
+    fn update(&self, status: &str, can_restore: bool, paused: bool) {
+        Self::update(self, status, can_restore, paused);
     }
 }
 
@@ -175,6 +175,7 @@ fn system_tray(commands: &mpsc::UnboundedSender<Command>) -> Option<AddTray> {
             let _ = commands.unbounded_send(match action {
                 TrayAction::Show => Command::Show(None),
                 TrayAction::Restore => Command::Restore,
+                TrayAction::Pause(choice) => Command::Pause(choice),
                 TrayAction::Quit => Command::Quit,
             });
         })?;
@@ -266,7 +267,11 @@ impl Windows {
             let Some(status) = model.status() else { return };
             let line = status_line(status, model.profiles(), model.running());
             let text = line.map_or_else(|| NAME.to_owned(), |line| line.text);
-            icon.update(&text, restore_action(status).is_some());
+            icon.update(
+                &text,
+                restore_action(status).is_some(),
+                status.user_pause.is_some(),
+            );
         };
         cx.update(|cx| {
             say(self.model.read(cx));
@@ -283,6 +288,13 @@ impl Windows {
                 cx.update(|cx| {
                     self.notify(&event, cx);
                     self.model.update(cx, |model, cx| model.handle(event, cx));
+                });
+                false
+            }
+            Command::Pause(choice) => {
+                cx.update(|cx| {
+                    self.model
+                        .update(cx, |model, cx| model.set_pause(choice, cx))
                 });
                 false
             }

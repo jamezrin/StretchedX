@@ -19,7 +19,10 @@ use super::{
     theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
 };
-use crate::words::{RestoreAction, pause_label, restore_action};
+use crate::{
+    settings::PauseChoice,
+    words::{RestoreAction, pause_label, pause_label_for, restore_action},
+};
 
 actions!(stretchedx, [Quit, OpenSettings]);
 
@@ -255,9 +258,21 @@ impl Shell {
     }
 
     fn app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let status = self.model.read(cx).status();
+        let model = self.model.read(cx);
+        let status = model.status();
         let restore = status.and_then(restore_action);
-        let can_switch = status.is_some_and(|status| status.capabilities.physical_switching);
+        let can_switch = model.watches();
+        let can_pause = !model.busy();
+        let pauses: &[(&str, Option<PauseChoice>)] =
+            if status.is_some_and(|status| status.user_pause.is_some()) {
+                &[("menu-resume", None)]
+            } else {
+                &[
+                    ("menu-pause-quarter", Some(PauseChoice::QuarterHour)),
+                    ("menu-pause-hour", Some(PauseChoice::Hour)),
+                    ("menu-pause-indefinite", Some(PauseChoice::Indefinite)),
+                ]
+            };
         let item = |id: &'static str, text: &'static str, keys: &'static str| {
             menu_item(id, text)
                 .aria_keyshortcuts(keys)
@@ -277,6 +292,18 @@ impl Shell {
                         shell.restore(window, cx);
                     }),
                 ))
+                .child(rule())
+                .children(pauses.iter().map(|&(id, choice)| {
+                    menu_item(id, pause_label_for(choice)).press(
+                        can_pause,
+                        cx.listener(move |shell, _, window, cx| {
+                            shell.close_menu(window, cx);
+                            shell
+                                .model
+                                .update(cx, |model, cx| model.set_pause(choice, cx));
+                        }),
+                    )
+                }))
                 .child(rule())
             })
             .child(item("menu-settings", "Settings", "Ctrl+,").press(

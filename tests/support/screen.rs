@@ -16,7 +16,7 @@ pub type TrayText = Rc<RefCell<(String, bool)>>;
 struct FakeTray(TrayText);
 
 impl StatusIcon for FakeTray {
-    fn update(&self, status: &str, can_restore: bool) {
+    fn update(&self, status: &str, can_restore: bool, _paused: bool) {
         *self.0.borrow_mut() = (status.into(), can_restore);
     }
 }

@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,6 +11,39 @@ use crate::{
     error::AppError,
     storage::{atomic_write, preserve_invalid},
 };
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pause {
+    Until(DateTime<Utc>),
+    Indefinite,
+}
+
+impl Pause {
+    pub fn active(self) -> bool {
+        match self {
+            Self::Indefinite => true,
+            Self::Until(end) => end > Utc::now(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseChoice {
+    QuarterHour,
+    Hour,
+    Indefinite,
+}
+
+impl PauseChoice {
+    pub fn starting_now(self) -> Pause {
+        match self {
+            Self::QuarterHour => Pause::Until(Utc::now() + TimeDelta::minutes(15)),
+            Self::Hour => Pause::Until(Utc::now() + TimeDelta::hours(1)),
+            Self::Indefinite => Pause::Indefinite,
+        }
+    }
+}
 
 pub const MIN_WATCHER_POLL_INTERVAL_MS: u64 = 100;
 pub const MAX_WATCHER_POLL_INTERVAL_MS: u64 = 60_000;
@@ -47,6 +81,8 @@ pub struct AppSettings {
     pub look_for_updates: bool,
     #[serde(default)]
     pub restore_shortcut: Option<RestoreShortcut>,
+    #[serde(default)]
+    pub user_pause: Option<Pause>,
 }
 
 impl AppSettings {
@@ -78,6 +114,7 @@ impl Default for AppSettings {
             run_unseen: false,
             look_for_updates: false,
             restore_shortcut: None,
+            user_pause: None,
         }
     }
 }

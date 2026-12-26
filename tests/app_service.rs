@@ -22,7 +22,7 @@ use stretchedx_lib::{
     },
     error::AppError,
     process::{ProcessInfo, ProcessSnapshot, ProcessSource},
-    settings::{AppSettings, SettingsStore},
+    settings::{AppSettings, Pause, SettingsStore},
     storage::{AppConfigV1, ProfileStore, RecoveryJournal},
 };
 use tempfile::TempDir;
@@ -1191,6 +1191,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         run_unseen: true,
         look_for_updates: true,
         restore_shortcut: Some(stretchedx_lib::settings::RestoreShortcut::CtrlAltR),
+        user_pause: None,
     };
     service.save_settings(settings.clone()).await.unwrap();
     assert_eq!(service.get_settings().await, settings);
@@ -1766,5 +1767,110 @@ async fn a_game_that_waits_keeps_its_settings_until_another_window_stays_in_fron
     assert_eq!(backend.count(&applied), 1);
     let_watcher_poll(20).await;
     assert_eq!(backend.count(&applied), 2);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_puts_the_desktop_back_and_resuming_includes_running_games() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, _, id) = watching(&temp, &backend, &["game.exe"]).await;
+    let before = service.list_profiles().await.unwrap();
+    let mut stale = service.get_settings().await;
+    service.set_pause(Some(Pause::Indefinite)).await.unwrap();
+    stale.start_minimised = true;
+    service.save_settings(stale).await.unwrap();
+    let_watcher_poll(5).await;
+    let paused = service.get_status().await;
+    assert_eq!(paused.user_pause, Some(Pause::Indefinite));
+    assert!(paused.active_profile_ids.is_empty());
+    assert_eq!(paused.recovery, RecoveryState::None);
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
+    let saved = SettingsStore::new(temp.path().join("settings.json"))
+        .load()
+        .unwrap();
+    assert!(saved.start_minimised);
+    assert_eq!(saved.user_pause, Some(Pause::Indefinite));
+    service.set_pause(None).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    assert_eq!(service.list_profiles().await.unwrap(), before);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resuming_never_bypasses_a_failed_restore() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, _) = watching(&temp, &backend, &["game.exe"]).await;
+    backend.fail_restore();
+    assert!(service.set_pause(Some(Pause::Indefinite)).await.is_err());
+    service.set_pause(None).await.unwrap();
+    source.stop("game.exe");
+    let_watcher_poll(5).await;
+    let status = service.get_status().await;
+    assert!(status.automation_paused && status.restore_failed);
+    assert!(temp.path().join("recovery.json").exists());
+    backend.allow_restore();
+    service.restore_desktop().await.unwrap();
+    assert!(!service.get_status().await.automation_paused);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_ends_a_test_and_stays_in_effect_after_a_restart() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (app, _, id) = watching(&temp, &backend, &[]).await;
+    app.test_profile(id).await.unwrap();
+    app.set_pause(Some(Pause::Indefinite)).await.unwrap();
+    assert!(app.get_status().await.test_seconds_remaining.is_none());
+    assert!(!temp.path().join("recovery.json").exists());
+    app.shutdown().await.unwrap();
+
+    let app = service(&temp, backend, Arc::default()).await;
+    let source = Arc::new(CountingSource(AtomicUsize::new(0)));
+    app.start_automation(source.clone()).await.unwrap();
+    let_watcher_poll(5).await;
+    assert_eq!(source.0.load(Ordering::Acquire), 0);
+    app.set_pause(None).await.unwrap();
+    let_watcher_poll(4).await;
+    assert!(source.0.load(Ordering::Acquire) > 0);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_timed_pause_expires_without_a_window_or_a_settings_change() {
+    let temp = TempDir::new().unwrap();
+    let app = service(&temp, FakeBackend::default(), Arc::default()).await;
+    let source = Arc::new(CountingSource(AtomicUsize::new(0)));
+    let until = chrono::Utc::now() + chrono::Duration::milliseconds(100);
+    app.set_pause(Some(Pause::Until(until))).await.unwrap();
+    app.start_automation(source.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.get_status().await.user_pause.is_some() || source.0.load(Ordering::Acquire) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resuming_does_not_reapply_a_mode_the_player_explicitly_restored() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &["game.exe"]).await;
+    service.restore_desktop().await.unwrap();
+    service.set_pause(Some(Pause::Indefinite)).await.unwrap();
+    service.set_pause(None).await.unwrap();
+    let_watcher_poll(5).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    source.stop("game.exe");
+    let_watcher_poll(4).await;
+    source.start("game.exe");
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
     service.shutdown().await.unwrap();
 }

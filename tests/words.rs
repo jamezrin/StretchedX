@@ -74,6 +74,7 @@ fn windows() -> AppStatus {
         },
         has_alternative: false,
         automation_paused: false,
+        user_pause: None,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
@@ -674,4 +675,30 @@ fn picture_and_diagnostics_mention_color_vibrance_when_present() {
     monitor.vibrance_driver = Some(GpuVendor::Nvidia);
     let report = diagnostics(&windows(), &[monitor], &[]);
     assert!(report.contains("vibrance by NVIDIA"));
+}
+
+#[test]
+fn the_pause_deadline_is_local_and_never_hides_a_failed_restore() {
+    use stretchedx_lib::settings::Pause;
+    let end = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+    let status = AppStatus {
+        user_pause: Some(Pause::Until(end)),
+        ..windows()
+    };
+    let line = |s: &AppStatus| status_line(s, &[], &BTreeSet::new()).unwrap().text;
+    assert_eq!(
+        line(&status),
+        format!(
+            "Paused until {}",
+            end.with_timezone(&chrono::Local).format("%H:%M")
+        )
+    );
+    assert_eq!(restore_action(&status), None);
+    assert_eq!(
+        line(&AppStatus {
+            restore_failed: true,
+            ..status
+        }),
+        "Desktop not restored"
+    );
 }

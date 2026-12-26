@@ -11,7 +11,7 @@ The app answers one question: *what will this game look like on my screen?* The 
 1. **Extremely light.** At most 15 MB of private memory hidden and 30 MB open on the Windows test PC. Nothing is drawn or asked for while nobody looks.
 2. **Its own title bar**, which moves, snaps, maximises on double click, and shows the Windows 11 layout picker.
 3. **A control never moves because text beside it changed.** Text that comes and goes keeps its place, and long names are cut off.
-4. **No Save, and no Pause for the whole app.** While the app runs, it works. Only a single game can be paused. Every change saves itself, and only the game puts its settings on. A test shows them and always goes back, so nobody has to find out how to undo it.
+4. **Changes save themselves.** A player can [pause automatic switching](pause-all.png) from the app menu or the Windows tray. The title bar shows when switching will resume. Pausing all games leaves individual pauses alone. Only the game puts its settings on. A test shows them and always goes back, so nobody has to find out how to undo it.
 5. **What a computer cannot do is not shown**, rather than shown and disabled.
 6. **Plain words.** Sentence case. No error codes, backend names or device paths; those go to the log and to **Copy diagnostics**. Every problem gets one sentence and, where there is one, the action that helps.
 7. **Everything works with the keyboard and a screen reader.** Each control has a name, a role and an action, and shows when it has the focus.
