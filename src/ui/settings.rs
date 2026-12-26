@@ -106,19 +106,6 @@ impl Shell {
             parts.push(self.restore_shortcut(cx).into_any_element());
             parts.push(rule().into_any_element());
         }
-        if can_show_on_discord {
-            parts.push(setting(
-                switch(
-                    "show-on-discord",
-                    "Show my game on Discord",
-                    show_on_discord,
-                ),
-                SHOWS_ON_DISCORD,
-                |settings| settings.show_on_discord = !settings.show_on_discord,
-                cx,
-            ));
-            parts.push(rule().into_any_element());
-        }
         parts.push(self.help(cx).into_any_element());
         parts.push(rule().into_any_element());
         if self.model.read(cx).can_update() {
@@ -131,6 +118,19 @@ impl Shell {
                 ),
                 LOOKS,
                 |settings| settings.look_for_updates = !settings.look_for_updates,
+                cx,
+            ));
+            parts.push(rule().into_any_element());
+        }
+        if can_show_on_discord {
+            parts.push(setting(
+                switch(
+                    "show-on-discord",
+                    "Show my game on Discord",
+                    show_on_discord,
+                ),
+                SHOWS_ON_DISCORD,
+                |settings| settings.show_on_discord = !settings.show_on_discord,
                 cx,
             ));
             parts.push(rule().into_any_element());

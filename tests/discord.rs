@@ -6,7 +6,7 @@ use std::{
     cell::RefCell,
     io::{Read, Write},
     rc::Rc,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -16,7 +16,7 @@ use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 use serde_json::{Value, json};
 use stretchedx_lib::{
     integrations::discord::Discord,
-    ui::model::{Model, System},
+    ui::model::{Model, System, Updates},
     words::Presence,
 };
 use support::{FakeBackend, TestApp, app_in, gamescope, profile, screen, system};
@@ -114,6 +114,26 @@ async fn the_setting_is_off_at_first_and_is_saved(cx: &mut TestAppContext) {
     let file = std::fs::read(screen.folder.path().join("settings.json")).unwrap();
     let saved: Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(saved["showOnDiscord"], true);
+}
+
+/// A message at the bottom of the window can cover what is further down.
+#[gpui::test]
+async fn the_setting_does_not_push_the_updates_down(cx: &mut TestAppContext) {
+    let (system, _) = with_discord();
+    let system = System {
+        updates: Some(Updates {
+            look: Arc::new(|| Ok(None)),
+            download: Arc::new(|_| Ok(())),
+        }),
+        ..system
+    };
+    let screen = screen::open_with(system, FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = screen.window(cx);
+    view.press("settings");
+
+    let updates = view.place("check-updates").unwrap();
+    let discord = view.place("show-on-discord").unwrap();
+    assert!(updates.bottom() < discord.top());
 }
 
 #[gpui::test]
