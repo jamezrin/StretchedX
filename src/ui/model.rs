@@ -28,7 +28,7 @@ use crate::{
     integrations::steam::SteamGame,
     programs::Program,
     rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
-    settings::{AppSettings, RestoreShortcut},
+    settings::{AppSettings, PauseChoice, RestoreShortcut},
     switching::DESKTOP_NOT_BACK,
     update::{Release, Update},
     words::{RestoreAction, desktop_not_restored, explain, restore_action},
@@ -49,6 +49,7 @@ pub enum Command {
     CloseWindow,
     Restore,
     RestoreShortcut,
+    Pause(Option<PauseChoice>),
     Quit,
     /// Quits and starts again, as the new version if there is one.
     Restart,
@@ -720,6 +721,14 @@ impl Model {
                 .or(self.profiles.first())
                 .map(|profile| profile.id);
         }
+    }
+
+    pub fn set_pause(&mut self, choice: Option<PauseChoice>, cx: &mut Context<Self>) {
+        self.change_screen(cx, move |service| async move {
+            service
+                .set_pause(choice.map(PauseChoice::starting_now))
+                .await
+        });
     }
 
     pub fn test(&mut self, cx: &mut Context<Self>) {

@@ -19,6 +19,7 @@ use crate::{
     rules::choices::{
         LARGEST_SIZE, SMALLEST_SIZE, SizeProblem, VibranceProblem, screen_for, target_display,
     },
+    settings::{Pause, PauseChoice},
     storage::RecoveryJournal,
     switching::DESKTOP_NOT_BACK,
     update::{ChangeKind, Update},
@@ -134,6 +135,18 @@ pub fn status_line(
     if stopped_watching(status) {
         return Some(StatusLine::new(Tone::Bad, "Not watching for games"));
     }
+    if status.active_profile_ids.is_empty()
+        && let Some(pause) = status.user_pause
+    {
+        let text = match pause {
+            Pause::Indefinite => "All games paused".to_owned(),
+            Pause::Until(end) => format!(
+                "Paused until {}",
+                end.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+        };
+        return Some(StatusLine::new(Tone::Quiet, text));
+    }
     let active: Vec<&GameProfile> = profiles
         .iter()
         .filter(|profile| status.active_profile_ids.contains(&profile.id))
@@ -156,6 +169,15 @@ pub fn status_line(
         ),
         _ => StatusLine::new(Tone::Live, format!("{} games are running", active.len())),
     })
+}
+
+pub fn pause_label_for(choice: Option<PauseChoice>) -> &'static str {
+    match choice {
+        Some(PauseChoice::QuarterHour) => "Pause for 15 minutes",
+        Some(PauseChoice::Hour) => "Pause for 1 hour",
+        Some(PauseChoice::Indefinite) => "Pause until resumed",
+        None => "Resume all games",
+    }
 }
 
 fn switches_on_start(profile: &GameProfile) -> bool {

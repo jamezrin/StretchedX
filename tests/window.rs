@@ -120,7 +120,14 @@ async fn the_menu_opens_settings_and_quits(cx: &mut TestAppContext) {
     window.press("app-menu");
     assert_eq!(
         window.all("MenuItem"),
-        ["Restore desktop", "Settings", "Quit"]
+        [
+            "Restore desktop",
+            "Pause for 15 minutes",
+            "Pause for 1 hour",
+            "Pause until resumed",
+            "Settings",
+            "Quit"
+        ]
     );
     window.press("menu-settings");
     assert_eq!(window.the("Heading"), "Settings");
@@ -140,13 +147,19 @@ async fn the_menu_works_with_the_keyboard(cx: &mut TestAppContext) {
 
     window.keys("tab");
     assert_eq!(window.focus(), "Stretched X");
-    // Nothing is there to restore, so the first item that can be chosen is Settings.
+    // Skip Restore desktop when there is nothing to restore.
     window.keys("enter down");
+    assert_eq!(window.focus(), "Pause for 15 minutes");
+    window.keys("down");
+    assert_eq!(window.focus(), "Pause for 1 hour");
+    window.keys("down");
+    assert_eq!(window.focus(), "Pause until resumed");
+    window.keys("down");
     assert_eq!(window.focus(), "Settings");
     window.keys("down");
     assert_eq!(window.focus(), "Quit");
     window.keys("down");
-    assert_eq!(window.focus(), "Settings");
+    assert_eq!(window.focus(), "Pause for 15 minutes");
     window.keys("up");
     assert_eq!(window.focus(), "Quit");
 
@@ -154,7 +167,7 @@ async fn the_menu_works_with_the_keyboard(cx: &mut TestAppContext) {
     assert!(window.all("MenuItem").is_empty());
     assert_eq!(window.focus(), "Stretched X");
 
-    window.keys("enter down enter");
+    window.keys("enter up up enter");
     assert_eq!(window.the("Heading"), "Settings");
 }
 
@@ -187,22 +200,51 @@ async fn shortcuts_work_wherever_the_focus_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn nothing_offers_to_pause_the_whole_app(cx: &mut TestAppContext) {
+async fn pausing_all_games_restores_the_desktop_and_keeps_each_games_preferences(
+    cx: &mut TestAppContext,
+) {
     let screen = open_playing("Rust", cx).await;
+    let before = screen.on_disk();
     let mut window = screen.window(cx);
     window.press("app-menu");
-
-    let texts: Vec<String> = window.nodes().into_iter().map(|node| node.text).collect();
-
-    assert!(texts.contains(&"Restore desktop".into()));
-    assert!(
-        !texts
-            .iter()
-            // One game can be paused on its page.
-            .filter(|text| *text != "Pause game")
-            .any(|text| text.contains("Pause") || text.contains("Resume")),
-        "{texts:?}"
+    window.press("menu-pause-indefinite");
+    let mut window = screen
+        .see(cx, |window| window.the("Status") == "All games paused")
+        .await;
+    assert!(!window.has("restore"));
+    assert!(window.all("MenuItem").is_empty());
+    assert_eq!(screen.on_disk(), before);
+    window.press("app-menu");
+    assert_eq!(
+        window.all("MenuItem"),
+        ["Restore desktop", "Resume all games", "Settings", "Quit"]
     );
+    window.press("menu-resume");
+    screen
+        .see(cx, |window| window.the("Status") != "All games paused")
+        .await;
+    assert_eq!(screen.on_disk(), before);
+}
+
+#[gpui::test]
+async fn a_timed_pause_shows_when_it_ends_and_can_be_ended_early_by_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let screen = open(FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut window = screen.window(cx);
+    window.keys("tab enter down enter");
+    let mut window = screen
+        .see(cx, |window| {
+            window.the("Status").starts_with("Paused until ")
+        })
+        .await;
+    assert_eq!(window.focus(), "Stretched X");
+    window.keys("enter down");
+    assert_eq!(window.focus(), "Resume all games");
+    window.keys("enter");
+    screen
+        .see(cx, |window| window.the("Status") == "Watching for 1 game")
+        .await;
 }
 
 #[gpui::test]
@@ -423,4 +465,22 @@ async fn the_saved_shortcut_restores_without_opening_a_window(cx: &mut TestAppCo
     assert!(cx.windows().is_empty());
     assert_eq!(backend.count("restore:Desktop before Stretched X"), 1);
     assert!(!paths.recovery_path().exists());
+}
+
+#[gpui::test]
+async fn the_tray_can_pause_and_resume_without_showing_the_window(cx: &mut TestAppContext) {
+    use stretchedx_lib::settings::PauseChoice;
+    let screen = open_playing("Rust", cx).await;
+    screen.send(Command::CloseWindow, cx);
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    screen.send(Command::Pause(Some(PauseChoice::Hour)), cx);
+    screen
+        .wait(cx, |_| screen.tray.borrow().0.starts_with("Paused until "))
+        .await;
+    assert!(!screen.tray.borrow().1);
+    screen.send(Command::Pause(None), cx);
+    screen
+        .wait(cx, |_| screen.tray.borrow().0 == "Rust is running")
+        .await;
+    assert!(cx.windows().is_empty());
 }

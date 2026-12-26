@@ -165,6 +165,7 @@ fn status(capabilities: BackendCapabilities) -> AppStatus {
         capabilities,
         has_alternative: false,
         automation_paused: false,
+        user_pause: None,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,

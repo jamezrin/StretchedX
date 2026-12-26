@@ -655,6 +655,7 @@ impl AddGame {
         let mut running = running.map(|program| program.executable_name.as_str());
         status.capabilities.physical_switching
             && !status.automation_paused
+            && status.user_pause.is_none()
             && draft.switch_on_start
             && running.any(|running| {
                 let mut programs = draft.programs.iter();

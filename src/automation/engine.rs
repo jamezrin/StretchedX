@@ -167,6 +167,14 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         self.update_profiles(profiles);
     }
 
+    /// Look again at games open during a pause, except those explicitly restored
+    /// or left alone after a failed switch.
+    pub fn resume_watching(&mut self) {
+        self.previous_matches
+            .retain(|id, _| self.left_alone.contains(id));
+        self.changed_programs.clear();
+    }
+
     /// Leaves the games in `running` alone until they start again.
     pub fn leave_running(&mut self, running: &ProcessSnapshot) {
         self.previous_matches = self.profile_matches(running);

@@ -803,3 +803,20 @@ async fn a_new_game_can_borrow_another_games_display_settings(cx: &mut TestAppCo
     assert!(!game.automation_rules.apply_on_process_start);
     assert_eq!(game.display_settings, source.display_settings);
 }
+
+#[gpui::test]
+async fn adding_a_running_game_during_a_pause_does_not_warn_of_an_immediate_change(
+    cx: &mut TestAppContext,
+) {
+    let (_, screen) = first_start(cx).await;
+    screen.watch();
+    screen.model.update(cx, |model, cx| {
+        model.set_pause(Some(stretchedx_lib::settings::PauseChoice::Indefinite), cx)
+    });
+    screen
+        .until(cx, |model| model.status().unwrap().user_pause.is_some())
+        .await;
+    let mut view = add_game(&screen, cx).await;
+    view.press("found-Diablo IV.exe");
+    assert!(!view.has("changes-now"));
+}
