@@ -15,6 +15,7 @@ use super::{
     },
     dialogs::{About, Question, problem, veil},
     model::{Command, Model},
+    presets::{PresetEvent, Presets},
     text_field,
     theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
@@ -60,12 +61,14 @@ pub(super) enum Menu {
 /// What has to be answered or closed before anything else.
 enum Dialog {
     Add(Entity<AddGame>),
+    Presets(Entity<Presets>),
     Question(Question),
 }
 
 impl Dialog {
     fn focus(&self, cx: &App) -> FocusHandle {
         match self {
+            Self::Presets(presets) => presets.read(cx).frame.clone(),
             Self::Add(add) => add.read(cx).focus().clone(),
             Self::Question(question) => question.frame.clone(),
         }
@@ -328,6 +331,29 @@ impl Shell {
             ))
     }
 
+    pub(super) fn open_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, Model::dismiss_problem);
+        self.opener = window.focused(cx);
+        let model = self.model.clone();
+        let presets = cx.new(|cx| Presets::new(model, window, cx));
+        cx.subscribe_in(
+            &presets,
+            window,
+            |shell, _, event, window, cx| match event {
+                PresetEvent::Closed => shell.close_dialog(window, cx),
+                PresetEvent::Changed => {
+                    shell.custom = false;
+                    shell.custom_vibrance = false;
+                    shell.copied = None;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.dialog = Some(Dialog::Presets(presets));
+        cx.notify();
+    }
+
     pub(super) fn open_add_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Whoever goes on has seen the last problem.
         self.model.update(cx, Model::dismiss_problem);
@@ -485,6 +511,7 @@ impl Render for Shell {
         };
         let games = self.game_list(window, cx).into_any_element();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
+            Dialog::Presets(presets) => veil(presets.clone(), window),
             Dialog::Add(add) => veil(add.clone(), window),
             Dialog::Question(question) => veil(self.question(question, cx), window),
         });

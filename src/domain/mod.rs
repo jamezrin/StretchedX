@@ -24,6 +24,6 @@ pub use display::{
     GpuVendor, Resolution, ScalingMode,
 };
 pub use profile::{
-    ActiveProfileLayer, ActiveProfileStatus, AutomationRules, DisplaySettings, ExecutableMatcher,
-    Game, GameProfile, MAX_VIBRANCE, MIN_VIBRANCE, NEUTRAL_VIBRANCE,
+    ActiveProfileLayer, ActiveProfileStatus, AutomationRules, DisplayPreset, DisplaySettings,
+    ExecutableMatcher, Game, GameProfile, MAX_VIBRANCE, MIN_VIBRANCE, NEUTRAL_VIBRANCE,
 };

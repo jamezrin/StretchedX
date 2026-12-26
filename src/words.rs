@@ -434,6 +434,13 @@ pub fn explain(error: &AppError) -> String {
 fn known_problem(error: &AppError) -> Option<&'static str> {
     Some(match error.code() {
         "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
+        "preset_name_empty" => "Enter a name for the preset.",
+        "preset_name_too_long" => "Use a preset name of 40 characters or fewer.",
+        "preset_name_taken" => {
+            "This game already has a preset with that name. Choose another name."
+        }
+        "preset_not_found" => "That preset is no longer available.",
+        "last_preset" => "Keep at least one preset for this game.",
         "profile_in_use" => "Close the game or restore your desktop to change these settings.",
         "display_change_active" => "Restore your desktop first, then try again.",
         "windows_refused_display_mode" | "unsupported_display_mode" => {

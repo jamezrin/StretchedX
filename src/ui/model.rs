@@ -27,7 +27,10 @@ use crate::{
     error::{AppError, ErrorCategory},
     integrations::steam::SteamGame,
     programs::{Picture, Program},
-    rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
+    rules::{
+        new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
+        presets::{self, PresetChange},
+    },
     settings::{AppSettings, PauseChoice, RestoreShortcut},
     storage::PictureStore,
     switching::DESKTOP_NOT_BACK,
@@ -490,6 +493,32 @@ impl Model {
         if let Some(id) = self.selected {
             self.edit_game(id, change, cx);
         }
+    }
+
+    pub fn change_preset(
+        &mut self,
+        change: PresetChange,
+        cx: &mut Context<Self>,
+    ) -> Result<(), AppError> {
+        let missing =
+            || AppError::validation("preset_not_found", "That preset is no longer available.");
+        let id = self.selected.ok_or_else(missing)?;
+        if self.locked(id) {
+            return Err(AppError::validation(
+                "profile_in_use",
+                "The game’s settings are in use.",
+            ));
+        }
+        let game = self
+            .profiles
+            .iter_mut()
+            .find(|game| game.id == id)
+            .ok_or_else(missing)?;
+        presets::change(game, change)?;
+        self.over(Origin::Action);
+        drop(self.save(cx));
+        cx.notify();
+        Ok(())
     }
 
     /// Whether games are watched here, so that one can be paused.

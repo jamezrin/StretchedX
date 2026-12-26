@@ -16,6 +16,7 @@ use stretchedx_lib::{
             typed_vibrance,
         },
         new_game::{NewGame, added_profile, new_game_problem, new_game_profile, new_game_shapes},
+        presets::{PresetChange, change},
         shapes::{
             AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
@@ -200,6 +201,8 @@ fn quad_hd_display(id: &str, hertz: u32) -> Display {
 
 fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id: Uuid::new_v4(),
         game: Game {
@@ -999,4 +1002,72 @@ fn vibrance_choice_distinguishes_unchanged_presets_and_custom_levels() {
     assert_eq!(derive_vibrance_choice(None), VibranceChoice::Unchanged);
     assert_eq!(derive_vibrance_choice(Some(75)), VibranceChoice::Preset(75));
     assert_eq!(derive_vibrance_choice(Some(82)), VibranceChoice::Custom);
+}
+
+#[test]
+fn switching_presets_restores_each_monitor_and_its_settings_but_keeps_game_rules() {
+    let mut game = profile("Rust", Some(252_490), &["RustClient.exe"]);
+    let original = game.clone();
+    change(&mut game, PresetChange::Create("  Wide  ".into())).unwrap();
+    assert_eq!(game.preset_name, "Wide");
+    assert_eq!(game.display_settings, original.display_settings);
+    assert_eq!(game.target_display_id, original.target_display_id);
+
+    game.target_display_id = "side".into();
+    game.display_settings.game_resolution = size("1280x960");
+    game.display_settings.color_vibrance = Some(80);
+    game.display_settings.turn_off_other_monitors = true;
+    game.automation_rules.only_in_front = true;
+    change(&mut game, PresetChange::Rename("WIDE".into())).unwrap();
+    let wide = game.clone();
+
+    change(&mut game, PresetChange::Select("Default".into())).unwrap();
+    assert_eq!(game.display_settings, original.display_settings);
+    assert_eq!(game.target_display_id, original.target_display_id);
+    assert!(game.automation_rules.only_in_front);
+    change(&mut game, PresetChange::Select("WIDE".into())).unwrap();
+    assert_eq!(game, wide);
+}
+
+#[test]
+fn removing_a_preset_activates_the_first_remaining_one_and_keeps_at_least_one() {
+    let mut game = profile("Rust", None, &[]);
+    let original = game.clone();
+    change(&mut game, PresetChange::Create("Side".into())).unwrap();
+    game.target_display_id = "side".into();
+    change(&mut game, PresetChange::Create("Third".into())).unwrap();
+    change(&mut game, PresetChange::Remove).unwrap();
+    assert_eq!(game.preset_name, "Default");
+    assert_eq!(game.target_display_id, original.target_display_id);
+    change(&mut game, PresetChange::Remove).unwrap();
+    assert_eq!(game.preset_name, "Side");
+    assert_eq!(game.target_display_id, "side");
+    let last = game.clone();
+    assert_eq!(
+        change(&mut game, PresetChange::Remove).unwrap_err().code(),
+        "last_preset"
+    );
+    assert_eq!(game, last);
+}
+
+#[test]
+fn invalid_preset_choices_leave_the_game_untouched() {
+    let mut game = profile("Rust", None, &[]);
+    change(&mut game, PresetChange::Create("Écran".into())).unwrap();
+    let before = game.clone();
+    for (action, code) in [
+        (PresetChange::Create(" écran ".into()), "preset_name_taken"),
+        (PresetChange::Create("default".into()), "preset_name_taken"),
+        (PresetChange::Rename("DEFAULT".into()), "preset_name_taken"),
+        (PresetChange::Rename(" \t".into()), "preset_name_empty"),
+        (
+            PresetChange::Create("界".repeat(41)),
+            "preset_name_too_long",
+        ),
+        (PresetChange::Select("Missing".into()), "preset_not_found"),
+    ] {
+        assert_eq!(change(&mut game, action).unwrap_err().code(), code);
+        assert_eq!(game, before);
+    }
+    change(&mut game, PresetChange::Rename("界".repeat(40))).unwrap();
 }

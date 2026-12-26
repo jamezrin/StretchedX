@@ -331,3 +331,29 @@ async fn an_old_gamescope_is_not_called_missing(cx: &mut TestAppContext) {
     assert_eq!(view.the("Heading"), "Gamescope is too old");
     assert!(view.says_exactly("Yours can’t change a game’s shape. Update it with your package manager, then open Stretched X again."));
 }
+
+#[gpui::test]
+async fn choosing_a_preset_updates_the_options_without_replacing_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Fit");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("scaling-Fit");
+    view.press("copy-launch-options");
+    assert_eq!(clipboard(cx), Some(RUST.replace("stretch", "fit")));
+
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-choice");
+    view.press("preset-choice-1");
+    view.press("preset-done");
+    assert!(view.says_exactly(RUST));
+    assert_eq!(clipboard(cx), Some(RUST.replace("stretch", "fit")));
+    screen.window(cx).press("copy-launch-options");
+    assert_eq!(clipboard(cx).as_deref(), Some(RUST));
+}
