@@ -13,7 +13,7 @@ use super::{
     text_field::{TextField, TextFieldEvent},
     theme::{INK, RAIL, RAISE, SOFT},
 };
-use crate::programs::{same_program, typed_program_name};
+use crate::programs::typed_program_name;
 
 type Change = Rc<dyn Fn(Vec<String>, &mut Window, &mut App)>;
 
@@ -112,7 +112,13 @@ impl Adding {
     fn add(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.typed.update(cx, |typed, cx| typed.set_text("", cx));
         self.open = false;
-        if !self.programs.iter().any(|known| same_program(known, &name)) {
+        if !self.programs.iter().any(|known| {
+            if self.exe_only {
+                crate::programs::same_program(known, &name)
+            } else {
+                known == &name
+            }
+        }) {
             self.programs.push(name);
             (self.change)(self.programs.clone(), window, cx);
         }

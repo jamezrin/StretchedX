@@ -25,8 +25,8 @@ use super::{
 use crate::{
     app::AppStatus,
     domain::{
-        BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, GameProfile, GpuVendor,
-        Resolution, ScalingMode,
+        BackendCapabilities, Display, DisplaySettings, GameProfile, GpuVendor, Resolution,
+        ScalingMode,
     },
     error::AppError,
     rules::{
@@ -677,6 +677,9 @@ impl Shell {
             .collect();
         let id = game.id;
         let model = self.model.clone();
+        let conflict = programs
+            .iter()
+            .find_map(|program| model.read(cx).conflict(Some(id), program));
         let in_front = page.can.follows_front && rules.only_in_front;
         let on_start = if in_front {
             format!("Switch when {} is in front", game.game.name)
@@ -759,9 +762,17 @@ impl Shell {
                     programs,
                     game.game.steam_app_id,
                     page.usable,
-                    move |programs, _, cx| set_programs(&model, id, programs, cx),
+                    move |programs, _, cx| {
+                        model.update(cx, |model, cx| model.set_programs(id, programs, cx))
+                    },
                 ))),
             )
+            .children(conflict.map(|message| {
+                strip("program-conflict", rgb(BAD))
+                    .role(Role::Note)
+                    .aria_label(message.clone())
+                    .child(message)
+            }))
     }
 
     fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut GameProfile)) {
@@ -845,31 +856,7 @@ fn choose_target(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>
     cx.spawn(async move |_, cx| {
         let result = choice.await;
         model.update(cx, |model, cx| match result {
-            Ok(Some(program)) => {
-                if let Some(path) = program.picked_path {
-                    model.edit_game(
-                        id,
-                        |profile| {
-                            let game = &mut profile.game;
-                            if game.executable_matchers.is_empty() {
-                                game.executable_matchers.push(ExecutableMatcher {
-                                    executable_name: program.executable_name,
-                                });
-                            }
-                            let arguments = game
-                                .launch
-                                .take()
-                                .map(|target| target.arguments)
-                                .unwrap_or_default();
-                            game.launch = Some(Box::new(crate::domain::profile::LaunchProgram {
-                                path,
-                                arguments,
-                            }));
-                        },
-                        cx,
-                    );
-                }
-            }
+            Ok(Some(program)) => model.set_launch_program(id, program, cx),
             Ok(None) => {}
             Err(error) => model.complain(error, cx),
         });
@@ -1045,21 +1032,6 @@ fn launch_options(
             })
         }))
         .child(command)
-}
-
-fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx: &mut gpui::App) {
-    model.update(cx, |model, cx| {
-        // The answer may be about a game that is no longer the chosen one.
-        if model.selected().is_none_or(|game| game.id != id) {
-            return;
-        }
-        let programs = programs.into_iter();
-        let programs = programs.map(|executable_name| ExecutableMatcher { executable_name });
-        model.edit(
-            |game| game.game.executable_matchers = programs.collect(),
-            cx,
-        );
-    });
 }
 
 fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {

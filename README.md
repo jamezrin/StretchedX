@@ -100,6 +100,8 @@ Opening the preview leaves the desktop alone. Choose **Close** or press Escape t
 
 The screen changes when any of those programs starts and changes back when the last one closes. If the game is already running, that happens as soon as you add it, and the dialog says so. Windows' own programs and Stretched X are left out of the list. To build it, Stretched X reads the file path of each program that has a window, plus the name and icon stored in that file. It does not read or change a program's memory.
 
+**If two games use the same program name**, Stretched X can’t tell which game started. It [shows the other game](docs/design/program-conflict.png) and asks you to choose a different program before saving a new match. For example, remove a shared launcher and choose the game’s own program. Existing matches stay in place until you change them. Windows ignores letter case when comparing names. Linux distinguishes it.
+
 **Your games show the icon of their program.** With several programs, it is the first one that has an icon. Stretched X takes it from the file you choose or from the Steam game's folder, and otherwise asks Windows once where the program is when it switches for the game. So a program whose name you typed gets its icon the first time you play. A Steam game whose program has no icon shows the one from Steam's list, and without any icon there is a tile with the first letter of the name.
 
 **For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
@@ -158,12 +160,14 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 - **Opening it again** shows the window that is already there. There is never a second copy.
 - **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
 - **Settings → Switching history** shows the last 50 events while Stretched X runs, newest first. When you use monitor switching, you can see which games it detected, when it changed the screen or put it back, and what happened with the graphics driver. **Clear history** removes the entries. They also disappear when you quit.
+- **Settings → Show my game on Discord** lets others see, for example, `Rust with Stretched X` and the size you play at, while a game's settings are on. It is an entry of its own, so what Discord shows about the game itself stays. Discord decides which of them comes first. It is off by default, and is only there where Stretched X switches the monitor.
 - **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
 
 ## Privacy
 
 - There is no account, no cloud service and no telemetry.
 - Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
+- If you turn on **Show my game on Discord**, Stretched X tells the Discord app on your PC the name and size of the game that is on. Discord then shows that to others over the network, as your Discord privacy settings allow. Without it, Discord is told nothing.
 - An update is only used if it has this project's signature.
 - Games, their icons, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
 - Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
@@ -206,6 +210,7 @@ Each backend reports what it can do, and the window only offers that.
 - Games from other launchers than Steam are not listed until they are running.
 - On Linux, a game that is not from Steam shows a letter instead of an icon.
 - The Windows program and its installer are not signed for Windows.
+- Showing a game on Discord has only been tried with a pretend Discord.
 - There are no programs for ARM.
 
 ## Licence

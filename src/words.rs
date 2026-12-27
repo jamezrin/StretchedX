@@ -505,6 +505,14 @@ pub fn monitor_label(display: &Display, displays: &[Display]) -> String {
     format!("{label} {number} · {}", display.name)
 }
 
+/// Use only the file name, even for an older profile containing a full path.
+pub fn program_conflict(program: &str, other: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).trim();
+    format!(
+        "“{other}” also uses {name}. Choose a different program or remove {name} from one game."
+    )
+}
+
 pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bool) -> String {
     let settings = &profile.display_settings;
     let mut detail = size(settings.game_resolution);
@@ -814,4 +822,33 @@ pub fn activity(
         | AppEvent::Status(_)
         | AppEvent::TestCountdown { .. } => return None,
     })
+}
+
+/// What others see on Discord while a game's settings are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub details: String,
+    pub state: String,
+}
+
+pub fn presence(profile: &GameProfile) -> Presence {
+    // Discord refuses more than 128 characters.
+    const LONGEST_NAME: usize = 100;
+    let name: String = profile
+        .game
+        .name
+        .trim()
+        .chars()
+        .take(LONGEST_NAME)
+        .collect();
+    let settings = &profile.display_settings;
+    let shown = size(settings.game_resolution);
+    Presence {
+        details: format!("{name} with Stretched X"),
+        state: if settings.stretches() {
+            format!("{shown}, stretched to {}", size(settings.output_resolution))
+        } else {
+            shown
+        },
+    }
 }

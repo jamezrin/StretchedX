@@ -840,3 +840,40 @@ async fn choosing_a_standalone_program_keeps_the_path_separate_from_the_watched_
     assert_eq!(game.executable_matchers[0].executable_name, "example");
     assert_eq!(game.steam_app_id, None);
 }
+
+#[gpui::test]
+async fn two_steam_games_sharing_a_program_need_distinct_matchers(cx: &mut TestAppContext) {
+    let computer = Computer::new(vec![program("Second", "SHARED.exe", Some(42))]);
+    let mut first = profile(Uuid::new_v4(), "shared.exe");
+    first.game.name = "First".into();
+    let screen = open_with(computer.system(), backend(vec![monitor()]), vec![first], cx).await;
+    let mut view = add_game(&screen, cx).await;
+    view.press("found-SHARED.exe");
+    assert_eq!(view.value("Name"), "Second");
+    assert!(view.says("“First” also uses SHARED.exe"));
+    assert!(!can_add(&mut view));
+    view.press("add-checked-game");
+    assert_eq!(screen.on_disk().len(), 1);
+    view.press("remove-SHARED.exe");
+    view.cx.simulate_input("second");
+    view.keys("enter");
+    assert!(!view.says("also uses"));
+    assert!(can_add(&mut view));
+    view.press("add-checked-game");
+    screen.see(cx, |v| !v.has("dialog")).await;
+    assert_eq!(programs(&screen.on_disk()[1]), ["second.exe"]);
+}
+
+#[gpui::test]
+async fn a_running_steam_game_cannot_open_an_unrelated_manual_profile(cx: &mut TestAppContext) {
+    let computer = Computer::new(vec![program("Second", "shared.exe", Some(730))]);
+    let mut first = profile(Uuid::new_v4(), "shared.exe");
+    first.game.steam_app_id = None;
+    first.game.name = "Manual game".into();
+    let screen = open_with(computer.system(), backend(vec![monitor()]), vec![first], cx).await;
+    screen.window(cx).press("add-game");
+    let mut view = screen.see(cx, |view| view.has("found-shared.exe")).await;
+    view.press("found-shared.exe");
+    assert!(view.says("“Manual game” also uses shared.exe"));
+    assert!(!can_add(&mut view));
+}
