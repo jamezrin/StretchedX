@@ -281,4 +281,6 @@ fn gog_info(dir: &Path, id: &str) -> Option<(String, Option<String>)> {
     };
     Some((info["name"].as_str()?.into(), program))
 }
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod windows;
