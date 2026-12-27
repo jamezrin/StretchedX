@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     settings::{AppSettings, RestoreShortcut},
-    update::{ChangeKind, Release, Update},
+    update::{ChangeKind, Release, Update, running_version},
     words::{SHORTCUT_UNAVAILABLE, change_heading, diagnostics, update_line},
 };
 
@@ -24,6 +24,7 @@ const WATCHES_UNSEEN: &str = "Stretched X then watches for your games without a 
 const RUNS_UNSEEN: &str = "Stretched X goes on watching for your games without a window or an icon. Open it again to see the window, and quit in its menu.";
 const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching for your games.";
 const LOOKS: &str = "Stretched X asks GitHub for a new version while its window is open. It sends nothing about you or your games. Without this it only looks when you tell it to.";
+const PRERELEASES: &str = "Offers new versions before they are finished, so you can try them early. They can have more problems. You also get every finished version.";
 const SHOWS_ON_DISCORD: &str = "While a game’s settings are on, others see its name and size and that you use Stretched X. It appears next to what Discord shows about the game itself.";
 
 impl Shell {
@@ -37,6 +38,7 @@ impl Shell {
         );
         let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
         let look_for_updates = settings.look_for_updates;
+        let prereleases = settings.prereleases;
         let show_on_discord = settings.show_on_discord;
         let can_show_on_discord = model.can_show_on_discord();
         let supports_shortcut = model.supports_restore_shortcut();
@@ -110,6 +112,17 @@ impl Shell {
         parts.push(rule().into_any_element());
         if self.model.read(cx).can_update() {
             parts.push(self.updates(cx).into_any_element());
+            parts.push(described(
+                switch("prereleases", "Include pre-releases", prereleases).press(
+                    true,
+                    cx.listener(move |shell, _, _, cx| {
+                        shell.model.update(cx, |model, cx| {
+                            model.set_prereleases(!prereleases, cx);
+                        });
+                    }),
+                ),
+                PRERELEASES,
+            ));
             parts.push(setting(
                 switch(
                     "look-for-updates",
@@ -445,13 +458,13 @@ fn said(id: impl Into<ElementId>, words: &str) -> Stateful<Div> {
 }
 
 fn about(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
-    const VERSION: &str = concat!("Stretched X ", env!("CARGO_PKG_VERSION"));
+    let version = format!("Stretched X {}", running_version());
     div()
         .flex()
         .flex_wrap()
         .gap(px(14.))
         .text_color(rgb(SOFT))
-        .child(text!(VERSION))
+        .child(said("version", &version))
         .child(link("licences", "Third-party licences", INK).press(
             true,
             cx.listener(|shell, _, window, cx| shell.ask(About::Licences, window, cx)),
@@ -465,7 +478,7 @@ fn setting(
     change: fn(&mut AppSettings),
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let switch = switch.aria_description(meaning).press(
+    let switch = switch.press(
         true,
         cx.listener(move |shell, _, _, cx| {
             shell
@@ -473,12 +486,17 @@ fn setting(
                 .update(cx, |model, cx| model.change_settings(change, cx));
         }),
     );
+    described(switch, meaning)
+}
+
+/// A switch with what it means below its name.
+fn described(switch: Stateful<Div>, meaning: &'static str) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .items_start()
         .gap(px(2.))
-        .child(switch)
+        .child(switch.aria_description(meaning))
         .child(
             div()
                 .ml(px(48.))

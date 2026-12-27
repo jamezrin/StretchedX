@@ -2,7 +2,8 @@
 //!
 //! A release has a small file that names its version and its programs. That file is signed, and the
 //! public key for it is part of this program, so nobody else can offer an update, whoever controls
-//! the connection or the release page. Nothing here runs unless someone asked for it.
+//! the connection or the release page. Pre-releases have a file and a key of their own, which counts
+//! only for those who asked for pre-releases. Nothing here runs unless someone asked for it.
 //!
 //! The new program is put next to the running one and takes its place when the app ends, because
 //! until then the running one may be needed to restore the desktop.
@@ -26,9 +27,27 @@ pub use feed::{Change, ChangeKind, Notes, Program, Release};
 
 const FEED: &str = "https://github.com/jamezrin/StretchedX/releases/latest/download/latest.json";
 const KEY: &str = include_str!("public-key.txt");
-/// Far more than the notes of a release need.
-const LONGEST_FEED: u64 = 1024 * 1024;
+/// The address of the newest release never leads to a pre-release, so those have to be listed.
+const LIST: &str = "https://api.github.com/repos/jamezrin/StretchedX/releases?per_page=20";
+const PRERELEASE_KEY: &str = include_str!("prerelease-public-key.txt");
+/// Far more than the notes of a release or a list of releases need.
+const LONGEST_ANSWER: u64 = 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// When this program was built for a release, as a number that only grows. `None` for a program that
+/// someone built, which is not one of the project's.
+pub fn build() -> Option<u64> {
+    option_env!("STRETCHEDX_BUILD")?.parse().ok()
+}
+
+/// The version that runs, and the build where there is one.
+pub fn running_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    build().map_or_else(
+        || version.into(),
+        |build| format!("{version} (build {build})"),
+    )
+}
 
 /// Which of a release's programs belongs here. `None` where none is built.
 const fn platform() -> Option<&'static str> {
@@ -72,8 +91,12 @@ pub struct Updater {
     pub feed: String,
     /// The public key, in Base64.
     pub key: String,
+    /// GitHub's list of releases, for pre-releases.
+    pub list: String,
+    pub prerelease_key: String,
     pub platform: &'static str,
     pub version: &'static str,
+    pub build: Option<u64>,
     pub program: PathBuf,
 }
 
@@ -86,20 +109,59 @@ impl Updater {
         Some(Self {
             feed: FEED.into(),
             key: KEY.trim().into(),
+            list: LIST.into(),
+            prerelease_key: PRERELEASE_KEY.trim().into(),
             platform: platform()?,
             version: env!("CARGO_PKG_VERSION"),
+            build: build(),
             program: std::env::current_exe().ok()?,
         })
     }
 
-    /// The newest release, if it is newer than this program.
-    pub fn look(&self) -> Result<Option<Release>, AppError> {
+    /// The newest release, or also pre-release, if it is newer than this program.
+    pub fn look(&self, prereleases: bool) -> Result<Option<Release>, AppError> {
+        let released = self.read(&self.feed, false);
+        if !prereleases {
+            return released;
+        }
+        match (released, self.look_for_prerelease()) {
+            (Ok(released), Ok(prerelease)) => Ok(feed::newest(released, prerelease)),
+            // One of them is still better than nothing.
+            (Ok(Some(found)), Err(error)) | (Err(error), Ok(Some(found))) => {
+                tracing::warn!(code = error.code(), message = %error.message, "could not look for every update");
+                Ok(Some(found))
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    }
+
+    fn look_for_prerelease(&self) -> Result<Option<Release>, AppError> {
+        match feed::find_prerelease(&self.answer(&self.list)?)? {
+            Some(file) => self.read(&file, true),
+            None => Ok(None),
+        }
+    }
+
+    fn read(&self, file: &str, prerelease: bool) -> Result<Option<Release>, AppError> {
+        let key = if prerelease {
+            &self.prerelease_key
+        } else {
+            &self.key
+        };
+        let running = feed::Running {
+            version: self.version,
+            build: self.build,
+        };
+        feed::read(&self.answer(file)?, key, self.platform, running, prerelease)
+    }
+
+    fn answer(&self, url: &str) -> Result<Vec<u8>, AppError> {
         let mut answer = Vec::new();
-        self.get(&self.feed)?
-            .take(LONGEST_FEED)
+        self.get(url)?
+            .take(LONGEST_ANSWER)
             .read_to_end(&mut answer)
             .map_err(interrupted)?;
-        feed::read(&answer, &self.key, self.platform, self.version)
+        Ok(answer)
     }
 
     /// Downloads a release's program and makes it ready to take the place of the running one.
@@ -111,7 +173,16 @@ impl Updater {
         if done.is_err() {
             let _ = fs::remove_file(&partial);
         }
-        done
+        done.map_err(|error| match error.code() {
+            // The next build of a pre-release has the same address, so this one is gone.
+            "update_damaged" | "update_not_published" if release.prerelease => {
+                AppError::validation(
+                    "update_replaced",
+                    "The pre-release is not the one that was offered any more.",
+                )
+            }
+            _ => error,
+        })
     }
 
     fn fetch(&self, release: &Release, partial: &PathBuf) -> Result<(), AppError> {

@@ -79,6 +79,9 @@ pub struct AppSettings {
     /// Ask GitHub for a new version once a day. Without this the app only does so when told to.
     #[serde(default)]
     pub look_for_updates: bool,
+    /// Offer pre-releases too, whenever the app looks for a new version.
+    #[serde(default)]
+    pub prereleases: bool,
     /// Let Discord show which game is played with Stretched X. Others see that, so it is only for
     /// someone who asked.
     #[serde(default)]
@@ -117,6 +120,7 @@ impl Default for AppSettings {
             switch_desktop: false,
             run_unseen: false,
             look_for_updates: false,
+            prereleases: false,
             show_on_discord: false,
             restore_shortcut: None,
             user_pause: None,

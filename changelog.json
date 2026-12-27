@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.3.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Turn on Include pre-releases in Settings to try new versions before they are finished. You get each newer pre-release, and the finished version when it is out."
+      }
+    ]
+  },
+  {
     "version": "1.2.0",
     "date": "2026-12-27",
     "changes": [

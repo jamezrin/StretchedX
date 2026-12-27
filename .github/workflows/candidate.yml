@@ -18,18 +18,34 @@ permissions:
   contents: read
 
 jobs:
+  # Every candidate of a version is called the same, so the app compares this. The time only grows,
+  # also when an older run is started again.
+  number:
+    name: Number the build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.number.outputs.build }}
+    steps:
+      - id: number
+        run: echo "build=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build
+    needs: number
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ inputs.ref }}
       version: ${{ inputs.version }}
+      build: ${{ needs.number.outputs.build }}
 
   publish:
     name: Publish the candidate
-    needs: build
+    needs: [number, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Holds the key for pre-releases. Unlike production, it waits for nobody.
+    environment: prerelease
     permissions:
       contents: write
       statuses: write
@@ -40,6 +56,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REF: ${{ inputs.ref }}
       VERSION: ${{ inputs.version }}
+      BUILD: ${{ needs.number.outputs.build }}
       PR: ${{ inputs.pr }}
     steps:
       # The default branch, never the candidate: this job can write. From the candidate it only reads
@@ -75,6 +92,19 @@ jobs:
           node scripts/release/cli.mjs notes --version "$VERSION" --pending \
             --changelog candidate-changelog.json > notes.md
 
+      - name: Sign the pre-release for the app
+        env:
+          PRERELEASE_SIGNING_KEY: ${{ secrets.PRERELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$PRERELEASE_SIGNING_KEY" ]; then
+            echo "::warning::PRERELEASE_SIGNING_KEY is not set, so the app does not offer this candidate. RELEASING.md tells how to set it."
+            exit
+          fi
+          mkdir signed
+          node scripts/release/cli.mjs feed --prerelease --version "$VERSION" --build "$BUILD" \
+            --assets programs --repository "$GITHUB_REPOSITORY" \
+            --changelog candidate-changelog.json --out signed/prerelease.json
+
       - name: Replace the prerelease
         run: |
           tag=v$VERSION
@@ -90,7 +120,8 @@ jobs:
             echo "::error::The tag $tag exists without a release. Find out why before deleting it."
             exit 1
           fi
-          gh release create "$tag" programs/* SHA256SUMS --prerelease --latest=false \
+          shopt -s nullglob
+          gh release create "$tag" programs/* SHA256SUMS signed/* --prerelease --latest=false \
             --target "$REF" --title "$tag" --notes-file notes.md
 
       # What the Release workflow publishes has to match this.
@@ -100,7 +131,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/statuses/$REF" --silent \
             -f state=success -f context="release candidate / ready" \
             -f description="v$VERSION can be tried" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION#sums=$sums"
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION#sums=$sums&build=$BUILD"
 
       - name: Say so in the pull request
         run: |

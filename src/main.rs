@@ -61,7 +61,7 @@ fn start() -> Result<(), String> {
         Claim::AlreadyRunning => return Ok(()),
     };
     let _log = observability::initialize(&folder).map_err(|error| error.message)?;
-    tracing::info!(folder = %folder.display(), version = env!("CARGO_PKG_VERSION"), "starting Stretched X");
+    tracing::info!(folder = %folder.display(), version = update::running_version(), "starting Stretched X");
     #[cfg(windows)]
     stretchedx_lib::system::installation::announce();
     // Asked now, because Linux has no good answer any more once the file was replaced.

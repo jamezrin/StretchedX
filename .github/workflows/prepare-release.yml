@@ -105,6 +105,8 @@ jobs:
       id-token: write
       attestations: write
     uses: ./.github/workflows/candidate.yml
+    # Without this the job there does not get the secret of its environment.
+    secrets: inherit
     with:
       ref: ${{ github.event.pull_request.head.sha }}
       version: ${{ needs.plan.outputs.version }}
@@ -182,6 +184,8 @@ jobs:
       cancel-in-progress: true
     permissions: *candidate-permissions
     uses: ./.github/workflows/candidate.yml
+    # Without this the job there does not get the secret of its environment.
+    secrets: inherit
     with:
       ref: ${{ needs.cut.outputs.sha }}
       version: ${{ needs.cut.outputs.version }}

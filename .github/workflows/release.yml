@@ -84,6 +84,7 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       - name: Get the candidate and check that it is the one that was tried
+        id: candidate
         if: steps.state.outputs.prerelease == 'true'
         run: |
           # Fails unless the pull request was merged with a merge commit.
@@ -93,13 +94,15 @@ jobs:
             echo "::error::v$VERSION is at $tagged, but $tried was merged."
             exit 1
           fi
-          sums=$(gh api "repos/$GH_REPO/commits/$tried/statuses?per_page=100" --jq '
+          recorded=$(gh api "repos/$GH_REPO/commits/$tried/statuses?per_page=100" --jq '
             [.[] | select(.context == "release candidate / ready" and .creator.login == "github-actions[bot]")][0]
             | select(.state == "success") | .target_url | split("#sums=")[1]')
-          if ! [[ "$sums" =~ ^[0-9a-f]{64}$ ]]; then
+          if ! [[ "$recorded" =~ ^([0-9a-f]{64})\&build=([0-9]{12})$ ]]; then
             echo "::error::There is no finished candidate for $tried. Rerun its build in Prepare release, then this."
             exit 1
           fi
+          sums=${BASH_REMATCH[1]}
+          echo "build=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
           gh release download "v$VERSION" --pattern SHA256SUMS
           gh release download "v$VERSION" --pattern 'stretchedx-*' --dir programs
           echo "$sums  SHA256SUMS" | sha256sum --check
@@ -112,8 +115,9 @@ jobs:
         if: steps.state.outputs.prerelease == 'true'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          BUILD: ${{ steps.candidate.outputs.build }}
         run: |
-          node scripts/release/cli.mjs feed --version "$VERSION" --assets programs \
+          node scripts/release/cli.mjs feed --version "$VERSION" --build "$BUILD" --assets programs \
             --repository "$GH_REPO" --out latest.json
           gh release upload "v$VERSION" latest.json --clobber
 

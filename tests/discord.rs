@@ -122,7 +122,7 @@ async fn the_setting_does_not_push_the_updates_down(cx: &mut TestAppContext) {
     let (system, _) = with_discord();
     let system = System {
         updates: Some(Updates {
-            look: Arc::new(|| Ok(None)),
+            look: Arc::new(|_| Ok(None)),
             download: Arc::new(|_| Ok(())),
         }),
         ..system
