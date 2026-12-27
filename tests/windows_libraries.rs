@@ -3,8 +3,15 @@ use std::{fs, path::Path};
 use stretchedx_lib::integrations::launchers::{Launcher, windows::scan};
 
 fn field(n: u8, data: &[u8]) -> Vec<u8> {
-    assert!(data.len() < 128);
-    [vec![8 * n + 2, data.len() as u8], data.to_vec()].concat()
+    let mut bytes = vec![8 * n + 2];
+    let mut len = data.len();
+    while len >= 128 {
+        bytes.push((len as u8) | 128);
+        len >>= 7;
+    }
+    bytes.push(len as u8);
+    bytes.extend(data);
+    bytes
 }
 fn product(code: &str, dir: &Path, installed: u8) -> Vec<u8> {
     field(
@@ -64,6 +71,7 @@ fn the_three_libraries_are_independent_and_only_installed_games_are_listed() {
             &[("42".into(), dir.into()), ("42".into(), dir.into())],
             &db,
         )
+        .games
     };
     let games = look();
     assert_eq!(games.len(), 3);
@@ -73,7 +81,8 @@ fn the_three_libraries_are_independent_and_only_installed_games_are_listed() {
             (game.target.provider() != Launcher::BattleNet).then_some("Été.exe")
         );
     }
-    let tasks = gog["playTasks"].as_array_mut().unwrap(); tasks.push(tasks[0].clone());
+    let tasks = gog["playTasks"].as_array_mut().unwrap();
+    tasks.push(tasks[0].clone());
     fs::write(&info, gog.to_string()).unwrap();
     assert!(
         look()
@@ -93,4 +102,21 @@ fn the_three_libraries_are_independent_and_only_installed_games_are_listed() {
         .set_len(10_000_000)
         .unwrap();
     assert_eq!(look().len(), 1);
+}
+
+#[test]
+fn an_id_in_two_folders_is_reported_instead_of_picking_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let other = dir.join("other");
+    fs::create_dir(&other).unwrap();
+    let db = dir.join("product.db");
+    fs::write(
+        &db,
+        [product("pro", dir, 1), product("pro", &other, 1)].concat(),
+    )
+    .unwrap();
+    let result = scan(dir, &[], &db);
+    assert!(result.ambiguous);
+    assert!(result.games.is_empty());
 }

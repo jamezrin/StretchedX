@@ -25,7 +25,7 @@ use support::{
 };
 use uuid::Uuid;
 
-const SEARCH: &str = "Search running programs and Steam games";
+const SEARCH: &str = "Search running programs and installed games";
 
 /// What there is to find on this computer, and what someone picks when asked for a file.
 #[derive(Clone)]
@@ -615,11 +615,11 @@ async fn only_offers_steam_games_where_programs_cannot_be_watched(cx: &mut TestA
     };
     let screen = open_with(system, gamescope(vec![monitor()]), Vec::new(), cx).await;
     let mut view = add_game(&screen, cx).await;
-    assert_eq!(view.focus(), "Search Steam games");
+    assert_eq!(view.focus(), "Search installed games");
     assert!(view.has("browse-for-game"));
 
     view.cx.simulate_input("zelda");
-    assert!(view.says("Nothing matches. Check that the game is installed with Steam."));
+    assert!(view.says("Nothing matches. Check that the game is installed."));
     view.keys("ctrl-a backspace");
     view.press("steam-730");
 
@@ -876,4 +876,45 @@ async fn a_running_steam_game_cannot_open_an_unrelated_manual_profile(cx: &mut T
     view.press("found-shared.exe");
     assert!(view.says("“Manual game” also uses shared.exe"));
     assert!(!can_add(&mut view));
+}
+
+#[gpui::test]
+async fn keyboard_selection_keeps_the_launcher_when_correcting_a_conflict(cx: &mut TestAppContext) {
+    use stretchedx_lib::integrations::launchers::{InstalledGame, Launcher, Target};
+    let computer = Computer::new(vec![]);
+    let target = Target::new(Launcher::Epic, "ns:item:game").unwrap();
+    computer
+        .found
+        .lock()
+        .unwrap()
+        .installed
+        .push(InstalledGame {
+            name: "Summer".into(),
+            program: Some("SHARED.exe".into()),
+            directory: "unused".into(),
+            target: target.clone(),
+        });
+    let mut first = profile(Uuid::new_v4(), "shared.exe");
+    first.game.name = "First".into();
+    let screen = open_with(computer.system(), backend(vec![monitor()]), vec![first], cx).await;
+    let mut view = add_game(&screen, cx).await;
+    view.cx.simulate_input("epic");
+    assert_eq!(
+        listed(&mut view, "Other launchers"),
+        ["Summer | Epic Games"]
+    );
+    view.keys("down enter");
+    assert_eq!(view.value("Name"), "Summer");
+    assert!(!can_add(&mut view));
+    assert!(view.says("“First” also uses SHARED.exe"));
+    view.press("remove-SHARED.exe");
+    view.cx.simulate_input("summer");
+    view.keys("enter");
+    view.press("add-checked-game");
+    screen.see(cx, |v| !v.has("dialog")).await;
+    let profiles = screen.on_disk();
+    let game = profiles.iter().find(|p| p.game.name == "Summer").unwrap();
+    assert_eq!(programs(game), ["summer.exe"]);
+    assert_eq!(game.game.launcher.as_deref(), Some(&target));
+    assert!(game.game.launch.is_none());
 }

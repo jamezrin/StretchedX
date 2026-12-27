@@ -115,6 +115,7 @@ pub fn new_game_profile(
                     executable_name: program.clone(),
                 })
                 .collect(),
+            launcher: None,
             launch: None,
             artwork: None,
         },

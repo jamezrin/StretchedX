@@ -878,6 +878,8 @@ done
     let mut profile = game("Example");
     let id = profile.id;
     profile.game.steam_app_id = None;
+    use stretchedx_lib::integrations::launchers::{Launcher, Target};
+    profile.game.launcher = Target::new(Launcher::HeroicEpic, "Quail").map(Box::new);
     profile.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
         path,
         arguments: vec!["wait-for-exit".into()],

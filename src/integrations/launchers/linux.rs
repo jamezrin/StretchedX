@@ -2,16 +2,16 @@ use super::*;
 use rusqlite::{Connection, OpenFlags, limits::Limit};
 use std::time::Duration;
 
-pub fn standard() -> Vec<InstalledGame> {
+pub fn standard() -> Library {
     let (Some(home), Some(config), Some(data)) =
         (dirs::home_dir(), dirs::config_dir(), dirs::data_dir())
     else {
-        return vec![];
+        return Library::default();
     };
     scan(&home, &config, &data)
 }
 
-pub fn scan(home: &Path, config: &Path, data: &Path) -> Vec<InstalledGame> {
+pub fn scan(home: &Path, config: &Path, data: &Path) -> Library {
     let sandbox = home.join(".var/app");
     let mut games = Vec::new();
     heroic(&config.join("heroic"), HeroicEpic, HeroicGog, &mut games);
@@ -98,8 +98,9 @@ fn incomplete(record: &Value) -> bool {
 }
 
 fn watched(file: String) -> Option<String> {
-    (!file.to_ascii_lowercase().ends_with(".exe") || crate::integrations::steam_program::is_game_program(&file))
-        .then_some(file)
+    (!file.to_ascii_lowercase().ends_with(".exe")
+        || crate::integrations::steam_program::is_game_program(&file))
+    .then_some(file)
 }
 
 fn lutris(path: &Path, provider: Launcher) -> Option<Vec<InstalledGame>> {
@@ -139,7 +140,14 @@ fn lutris(path: &Path, provider: Launcher) -> Option<Vec<InstalledGame>> {
     .ok()?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; BEGIN")
         .ok()?;
-    let table:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name='games' AND type='table')",[],|row|row.get(0)).ok()?;
+    let table: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_list
+        WHERE schema='main' AND name='games' AND type='table')",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
     if !table {
         return None;
     }

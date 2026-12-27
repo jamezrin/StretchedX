@@ -238,7 +238,14 @@ fn candidate(
     })
 }
 
-fn unique(mut games: Vec<InstalledGame>) -> Vec<InstalledGame> {
+#[derive(Default)]
+pub struct Library {
+    pub games: Vec<InstalledGame>,
+    pub ambiguous: bool,
+}
+
+fn unique(mut games: Vec<InstalledGame>) -> Library {
+    let mut ambiguous = false;
     games.sort_by(|a, b| a.target.cmp(&b.target));
     let mut result = Vec::new();
     for group in games.chunk_by(|a, b| a.target == b.target) {
@@ -249,10 +256,15 @@ fn unique(mut games: Vec<InstalledGame>) -> Vec<InstalledGame> {
                 game.program = None
             }
             result.push(game);
+        } else {
+            ambiguous = true;
         }
     }
     result.sort_by(|a, b| a.name.cmp(&b.name));
-    result
+    Library {
+        games: result,
+        ambiguous,
+    }
 }
 
 fn gog_info(dir: &Path, id: &str) -> Option<(String, Option<String>)> {
@@ -270,8 +282,10 @@ fn gog_info(dir: &Path, id: &str) -> Option<(String, Option<String>)> {
         .as_array()?
         .iter()
         .filter(|task| task["isPrimary"] == true);
-    let primary = tasks.next()?;
-    let program = if tasks.next().is_none() && primary["type"] == "FileTask" {
+    let program = if let Some(primary) = tasks.next()
+        && tasks.next().is_none()
+        && primary["type"] == "FileTask"
+    {
         primary["path"]
             .as_str()
             .and_then(|path| verified(dir, path))
@@ -284,3 +298,72 @@ fn gog_info(dir: &Path, id: &str) -> Option<(String, Option<String>)> {
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod windows;
+
+#[cfg(target_os = "linux")]
+pub use linux::standard;
+#[cfg(windows)]
+pub use windows::standard;
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn standard() -> Library {
+    Library::default()
+}
+
+pub fn unavailable() -> crate::error::AppError {
+    crate::error::AppError::validation(
+        "launcher_unavailable",
+        "The launcher could not start this game.",
+    )
+}
+
+pub fn open(target: &Target) -> Result<(), crate::error::AppError> {
+    #[cfg(windows)]
+    let (program, args) = match windows::resolve(target).ok_or_else(unavailable)? {
+        Dispatch::Uri(uri) => {
+            use ::windows::{
+                Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+                core::{HSTRING, w},
+            };
+            // The URI has a fixed scheme and three validated ID components.
+            let result = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    &HSTRING::from(uri),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
+            return if result.0 as isize > 32 {
+                Ok(())
+            } else {
+                Err(unavailable())
+            };
+        }
+        Dispatch::Command(name, args) => (windows::client(name).ok_or_else(unavailable)?, args),
+    };
+    #[cfg(not(windows))]
+    let (program, args) = match target.dispatch(None) {
+        Some(Dispatch::Command(name @ ("heroic" | "lutris" | "flatpak"), args)) => {
+            if name == "flatpak"
+                && !std::process::Command::new("flatpak")
+                    .args(["info", &args[1]])
+                    .output()
+                    .is_ok_and(|r| r.status.success())
+            {
+                return Err(unavailable());
+            }
+            (name, args)
+        }
+        _ => return Err(unavailable()),
+    };
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map_err(|_| unavailable())?;
+    // The launcher may stay open long after the game ends.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}

@@ -604,6 +604,12 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         }
         "preset_not_found" => "That preset is no longer available.",
         "last_preset" => "Keep at least one preset for this game.",
+        "ambiguous_launcher_id" => {
+            "A launcher lists the same game in different folders. Remove the old entry there or add the game manually."
+        }
+        "launcher_unavailable" => {
+            "Open the launcher and check that this game is installed, or choose another program."
+        }
         "launch_failed" => {
             "The game couldn’t start. Choose its program again and check that it can run."
         }
@@ -892,5 +898,17 @@ pub fn presence(profile: &GameProfile) -> Presence {
             shown
         },
         steam_app_id: profile.game.steam_app_id,
+    }
+}
+
+pub fn launcher_setup(provider: crate::integrations::launchers::Launcher) -> &'static str {
+    use crate::integrations::launchers::Launcher::*;
+    match provider {
+        Lutris | LutrisFlatpak => {
+            "Paste this into the game’s Command prefix under System options in Lutris after each change, or choose a native program or script."
+        }
+        _ => {
+            "In Heroic’s game settings, add gamescope as a wrapper and enter the remaining arguments after each change, or choose a native program or script."
+        }
     }
 }

@@ -96,7 +96,7 @@ fn battle(product: Product) -> Option<InstalledGame> {
     )
 }
 
-pub fn scan(manifests: &Path, gog_games: &[(String, PathBuf)], db: &Path) -> Vec<InstalledGame> {
+pub fn scan(manifests: &Path, gog_games: &[(String, PathBuf)], db: &Path) -> Library {
     let items = fs::read_dir(manifests)
         .into_iter()
         .flatten()
@@ -147,7 +147,7 @@ mod native {
         games
     }
 
-    pub fn standard() -> Vec<InstalledGame> {
+    pub fn standard() -> Library {
         let root = std::env::var_os("ProgramData")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
@@ -168,7 +168,7 @@ mod native {
                         .filter_map(|(id, path)| gog(&id, &path))
                         .collect(),
                 );
-                let [game] = games.as_slice() else {
+                let [game] = games.games.as_slice() else {
                     return None;
                 };
                 target.dispatch(game.directory.to_str())

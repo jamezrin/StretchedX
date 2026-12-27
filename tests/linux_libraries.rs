@@ -52,7 +52,7 @@ fn local_and_flatpak_libraries_keep_wine_case_and_never_repair_a_database() {
     }
     fs::copy(&db, flat.join("pga.db")).unwrap();
     let before = fs::read(&db).unwrap();
-    let look = || scan(home, &config, &data);
+    let look = || scan(home, &config, &data).games;
     let list = look();
     assert_eq!(list.len(), 4, "{list:?}");
     assert!(

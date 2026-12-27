@@ -392,3 +392,31 @@ async fn standalone_arguments_are_edited_one_at_a_time(cx: &mut TestAppContext) 
         ["two words"]
     );
 }
+
+#[gpui::test]
+async fn the_launcher_gets_the_saved_id_and_a_missing_handler_leaves_the_program_alone(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::{Arc, Mutex};
+    use stretchedx_lib::integrations::launchers::{Launcher, Target, unavailable};
+    let mut game = rust();
+    game.game.steam_app_id = None;
+    let target = Target::new(Launcher::LutrisFlatpak, "123").unwrap();
+    game.game.launcher = Some(Box::new(target.clone()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let mut system = support::system();
+    system.open_launcher = Arc::new(move |game| {
+        seen.lock().unwrap().push(game.clone());
+        Err(unavailable())
+    });
+    let screen = support::screen::open_with(system, on_a_known_monitor(), vec![game], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("Launch with Lutris (Flatpak)"));
+    view.press("copy-prefix");
+    assert_eq!(clipboard(cx).unwrap(), RUST.trim_end_matches(" %command%"));
+    view.press("launch-game");
+    screen.see(cx, |v| v.says("Open the launcher")).await;
+    assert_eq!(*calls.lock().unwrap(), [target]);
+    assert!(saved(&screen, cx).await.game.launch.is_none());
+}

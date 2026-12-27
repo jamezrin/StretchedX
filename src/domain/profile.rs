@@ -22,6 +22,8 @@ pub struct Game {
     pub executable_matchers: Vec<ExecutableMatcher>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<Box<LaunchProgram>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<Box<crate::integrations::launchers::Target>>,
     pub artwork: Option<String>,
 }
 
@@ -344,6 +346,7 @@ mod tests {
                     executable_matchers: vec![ExecutableMatcher {
                         executable_name: "RustClient.exe".into(),
                     }],
+                    launcher: None,
                     launch: None,
                     artwork: None,
                 },

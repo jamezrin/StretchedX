@@ -7,6 +7,7 @@ use std::{
 
 pub enum Request {
     Steam(String),
+    Launcher(crate::integrations::launchers::Target),
     Standalone {
         profile: Box<GameProfile>,
         wrapped: bool,
@@ -18,7 +19,14 @@ impl Request {
         if let Some(id) = profile.game.steam_app_id {
             return crate::integrations::steam::launch_url(id).map(Self::Steam);
         }
-        profile.game.launch.as_ref()?;
+        if profile.game.launch.is_none() {
+            return profile
+                .game
+                .launcher
+                .as_deref()
+                .cloned()
+                .map(Self::Launcher);
+        }
         Some(Self::Standalone {
             profile: Box::new(profile.clone()),
             wrapped: status.launch_only(),

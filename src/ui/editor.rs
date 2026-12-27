@@ -335,7 +335,13 @@ impl Shell {
         parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
         parts.push(self.fields(&page, window, cx).into_any_element());
         let steam = page.game.game.steam_app_id;
-        let target = steam.is_some() || page.game.game.launch.is_some();
+        let launcher = page
+            .game
+            .game
+            .launcher
+            .as_ref()
+            .filter(|_| page.game.game.launch.is_none());
+        let target = steam.is_some() || page.game.game.launch.is_some() || launcher.is_some();
         let mut actions = div();
         if let Some(options) = &launch {
             if steam.is_some() {
@@ -368,7 +374,34 @@ impl Shell {
             parts.push(self.automatic(&page, window, cx).into_any_element());
             actions = for_the_screen(page.game.id, can_test, cx);
         }
-        if steam.is_none() && target {
+        if let Some(launcher) = launcher {
+            let label = launcher.provider().label();
+            let mut setup = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(text!(format!("Launch with {label}")))
+                .child(
+                    foot_outlined("change-program", "Change program")
+                        .press(page.usable, cx.listener(choose_click)),
+                );
+            if let Some(options) = &launch {
+                setup = setup.child(text!(crate::words::launcher_setup(launcher.provider())));
+                match options {
+                    Ok(options) => {
+                        let prefix = options.trim_end_matches(" %command%").to_owned();
+                        setup = setup.child(text!(prefix.clone())).child(copy_button(
+                            "copy-prefix",
+                            "Copy Gamescope command",
+                            Some(prefix),
+                            cx,
+                        ));
+                    }
+                    Err(error) => setup = setup.child(text!(explain(error))),
+                }
+            }
+            parts.push(setup.into_any_element());
+        } else if steam.is_none() && target {
             parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
         }
         let label = if playing {
@@ -1557,7 +1590,7 @@ fn in_the_middle(title: &'static str, about: &'static str) -> Div {
 
 fn no_games(launch_only: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let invitation = if launch_only {
-        "Choose a Steam game or a program to run with Gamescope."
+        "Choose an installed game or a program to run with Gamescope."
     } else {
         "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
     };
