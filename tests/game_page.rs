@@ -456,6 +456,7 @@ async fn a_game_is_paused_and_resumed_on_its_page(cx: &mut TestAppContext) {
 
 fn program(name: &str) -> Program {
     Program {
+        picked_path: None,
         name: name.into(),
         executable_name: name.into(),
         icon: None,
@@ -1147,6 +1148,19 @@ async fn each_preset_can_turn_hdr_on_off_or_leave_it_alone(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn launching_through_steam_waits_for_the_saved_shape(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Example")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Native");
+    view.press("launch-game");
+    assert!(view.says_exactly("Launching…"));
+    let profile = saved(&screen, cx).await;
+    assert_eq!(profile.display_settings.game_resolution, size(2560, 1440));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
+}
+
+#[gpui::test]
 async fn identical_monitors_stay_distinct_across_presets_and_reconnects(cx: &mut TestAppContext) {
     let mut main = main_monitor();
     main.position = Some((0, 0));
@@ -1245,4 +1259,32 @@ async fn case_sensitive_programs_can_differ_only_in_capitalization(cx: &mut Test
     screen.until(cx, |model| !model.saving()).await;
     assert!(!screen.window(cx).says("also uses"));
     assert_eq!(programs(&screen.on_disk()[0]), ["game.exe", "Quake"]);
+}
+
+#[gpui::test]
+async fn choosing_a_launch_target_cannot_claim_another_games_watched_program(
+    cx: &mut TestAppContext,
+) {
+    let mut first = game("Example");
+    first.game.steam_app_id = None;
+    first.game.executable_matchers.clear();
+    first.enabled = false;
+    let games = vec![first, game("Quake")];
+    let system = System {
+        choose_program: Some(std::rc::Rc::new(|_, _| {
+            async {
+                let mut picked = program("game.exe");
+                picked.picked_path = Some(std::env::temp_dir().join("game.exe"));
+                Ok(Some(picked))
+            }
+            .boxed()
+        })),
+        ..System::default()
+    };
+    let screen = open_with(system, backend(vec![main_monitor()]), games.clone(), cx).await;
+    screen.window(cx).press("launch-game");
+    cx.run_until_parked();
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(screen.on_disk(), games);
+    assert!(screen.window(cx).says("“Quake” also uses game.exe"));
 }

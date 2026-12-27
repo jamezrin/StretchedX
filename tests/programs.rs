@@ -171,6 +171,7 @@ fn an_icon_whose_pixels_do_not_match_its_size_is_dropped() {
 #[test]
 fn a_steam_failure_does_not_hide_the_running_programs() {
     let program = Program {
+        picked_path: None,
         name: "Diablo IV".into(),
         executable_name: "Diablo IV.exe".into(),
         icon: None,

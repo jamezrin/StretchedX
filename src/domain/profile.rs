@@ -20,7 +20,17 @@ pub struct Game {
     pub name: String,
     pub steam_app_id: Option<u32>,
     pub executable_matchers: Vec<ExecutableMatcher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Box<LaunchProgram>>,
     pub artwork: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchProgram {
+    pub path: std::path::PathBuf,
+    #[serde(default)]
+    pub arguments: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -334,6 +344,7 @@ mod tests {
                     executable_matchers: vec![ExecutableMatcher {
                         executable_name: "RustClient.exe".into(),
                     }],
+                    launch: None,
                     artwork: None,
                 },
                 target_display_id: "display-1".into(),

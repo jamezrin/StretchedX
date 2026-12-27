@@ -114,7 +114,12 @@ pub fn choose(
                     .find(|game| Some(game.app_id) == steam_app_id)
                     .map(|game| game.install_dir.as_path());
                 let chosen = pick_file(HWND(owner as *mut c_void), start_folder)
-                    .map(|path| path.map(|path| describe(&path, &steam_games)))
+                    .map(|path| {
+                        path.map(|path| Program {
+                            picked_path: Some(path.clone().into()),
+                            ..describe(&path, &steam_games)
+                        })
+                    })
                     .map_err(|error| {
                         backend_error(PICKER_FAILED, "Could not open the file picker", &error)
                     });

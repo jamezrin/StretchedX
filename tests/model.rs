@@ -839,3 +839,61 @@ async fn a_running_game_cannot_have_its_preset_replaced(cx: &mut TestAppContext)
     });
     assert_eq!(app.on_disk(), [rust]);
 }
+
+#[gpui::test]
+async fn steam_stays_closed_if_the_pending_edit_cannot_be_saved(cx: &mut TestAppContext) {
+    let profile = game("Example");
+    let id = profile.id;
+    let app = app(FakeBackend::default(), vec![profile], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model.edit(|profile| profile.game.name.clear(), cx);
+        model.launch(cx);
+        assert!(model.launching(id));
+    });
+    app.until(cx, |model| !model.saving() && !model.launching(id))
+        .await;
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(app.on_disk()[0].game.name, "Example");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn a_direct_launch_tracks_the_child_and_ignores_a_second_press(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game");
+    std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+    std::fs::write(
+        dir.path().join("wait-for-exit"),
+        r#"
+echo started >> starts
+for i in 1 2 3 4 5; do
+    [ -f done ] && exit 0
+    /bin/sleep 1
+done
+"#,
+    )
+    .unwrap();
+    let mut profile = game("Example");
+    let id = profile.id;
+    profile.game.steam_app_id = None;
+    profile.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path,
+        arguments: vec!["wait-for-exit".into()],
+    }));
+    let app = app(FakeBackend::default(), vec![profile], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model.launch(cx);
+        model.launch(cx);
+    });
+    app.until(cx, |model| model.playing(id)).await;
+    app.model.update(cx, Model::launch);
+    std::fs::write(dir.path().join("done"), "").unwrap();
+    app.until(cx, |model| !model.playing(id) && !model.launching(id))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("starts")).unwrap(),
+        "started\n"
+    );
+}

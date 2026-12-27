@@ -113,6 +113,7 @@ pub fn new_game_profile(
                     executable_name: program.clone(),
                 })
                 .collect(),
+            launch: None,
             artwork: None,
         },
         target_display_id: display.map_or_else(String::new, |display| display.id.clone()),

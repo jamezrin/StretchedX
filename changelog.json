@@ -29,6 +29,14 @@
       {
         "kind": "new",
         "text": "Save several display presets for one game and choose which one to use before you play. Each preset remembers its monitor and display settings."
+      },
+      {
+        "kind": "new",
+        "text": "Select Launch game to start a Steam game or a program you choose. You can save launch arguments for standalone games."
+      },
+      {
+        "kind": "new",
+        "text": "On Linux, paste the new launch options into Steam once per game. Gamescope picks up your latest settings even when Stretched X is closed."
       }
     ]
   },

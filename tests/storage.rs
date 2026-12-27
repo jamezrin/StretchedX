@@ -27,6 +27,7 @@ fn profile() -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: "RustClient.exe".into(),
             }],
+            launch: None,
             artwork: None,
         },
         target_display_id: "display-1".into(),

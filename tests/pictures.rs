@@ -53,6 +53,7 @@ fn matcher(program: &str) -> ExecutableMatcher {
 
 fn program(name: &str, icon: Option<Vec<u8>>) -> Program {
     Program {
+        picked_path: None,
         name: name.into(),
         executable_name: format!("{name}.exe"),
         icon: icon.map(Arc::new),

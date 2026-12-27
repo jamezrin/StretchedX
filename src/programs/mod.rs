@@ -86,6 +86,7 @@ fn unix_path(path: &str, steam_games: &[SteamGame]) -> String {
 /// A program a profile can watch for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
+    pub picked_path: Option<std::path::PathBuf>,
     pub name: String,
     pub executable_name: String,
     /// A PNG file's bytes.
@@ -102,6 +103,7 @@ impl Program {
     ) -> Self {
         let steam_game = installed_steam_game(path, steam_games);
         Self {
+            picked_path: None,
             name: steam_game.map_or_else(
                 || program_name(path, description, product),
                 |game| game.name.clone(),

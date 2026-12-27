@@ -222,6 +222,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
                     executable_name: name.into(),
                 })
                 .collect(),
+            launch: None,
             artwork: None,
         },
         target_display_id: "main".into(),

@@ -4,6 +4,7 @@ pub mod backend;
 pub mod domain;
 pub mod error;
 pub mod integrations;
+pub mod launch;
 pub mod notice;
 pub mod observability;
 pub mod process;
