@@ -229,6 +229,9 @@ group or change either display. v0.1 does not synthesize a new source or restruc
    empty desktop, and move the pointer back over the game without clicking. Stay five seconds each
    time. Then click a window on the game's monitor. Close the game once while you are in a window on
    the second monitor.
+8. From the game, take a screenshot of a region with Win+Shift+S, with ShareX and with Game Bar. Stay in
+   each for five seconds. Then add another program under **Settings → Programs to ignore**, go there from the
+   game for five seconds and back.
 
 Pass for steps 1 to 5: the desktop is back exactly each time another window is in front on the game's monitor, and
 the game's settings are on each time the game is in front. Alt+Tab, the Start menu and the taskbar switch
@@ -240,6 +243,8 @@ about three seconds, and closing the game brings the desktop back without that w
 
 Pass for step 7: nothing on the second monitor switches the game's screen, the window on the game's own
 monitor brings the desktop back, and so does closing the game.
+
+Pass for step 8: nothing switches the screen, and the screenshots show the game at its own size.
 
 ## Result record
 

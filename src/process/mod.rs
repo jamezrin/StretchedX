@@ -50,7 +50,7 @@ pub enum InFront {
     #[default]
     NotTold,
     /// No program's for a moment, as while windows change places, someone picks one with Alt+Tab or
-    /// the screen is locked.
+    /// takes a screenshot, or the screen is locked.
     Unclear,
     /// A program that nobody asked about.
     Other,
@@ -185,9 +185,31 @@ pub fn normalize_executable_name(
     }
 }
 
-/// Whether a window is a part of Windows that lies over the programs for a moment, such as the
-/// Alt+Tab switcher, the taskbar or the Start menu. Nobody has gone to another program yet then, and
-/// the game is still there to see. `class` is the kind of window, as Windows names it.
+/// Tools that take a picture of what is on the screen, so the screen has to stay as it is for them.
+/// People can name others in the settings.
+const SCREENSHOT_TOOLS: [&str; 15] = [
+    // Those that come with Windows.
+    "snippingtool.exe",
+    "screenclippinghost.exe",
+    "screensketch.exe",
+    "gamebar.exe",
+    // Those that come with a graphics driver.
+    "nvidia overlay.exe",
+    "nvidia share.exe",
+    "sharex.exe",
+    "greenshot.exe",
+    "lightshot.exe",
+    "flameshot.exe",
+    "snipaste.exe",
+    "picpick.exe",
+    "snagitcapture.exe",
+    "snagit32.exe",
+    "gyazowin.exe",
+];
+
+/// Whether a window lies over the programs for a moment: a part of Windows such as the Alt+Tab
+/// switcher, the taskbar or the Start menu, or a screenshot tool. Nobody has gone to another program
+/// yet then, and the game is still there to see. `class` is the kind of window, as Windows names it.
 pub fn is_passing_window(program: &str, class: &str) -> bool {
     match normalize_executable_name(program, ExecutableCaseSensitivity::Insensitive).as_str() {
         // The switcher has another name in every version of Windows, so what counts are the few
@@ -201,7 +223,7 @@ pub fn is_passing_window(program: &str, class: &str) -> bool {
         | "searchui.exe"
         | "shellexperiencehost.exe"
         | "shellhost.exe" => true,
-        _ => false,
+        name => SCREENSHOT_TOOLS.contains(&name),
     }
 }
 
