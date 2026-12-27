@@ -4,19 +4,15 @@
     "changes": [
       {
         "kind": "new",
-        "text": "Turn on Show my game on Discord in Settings to let others see that you play with Stretched X, and at which size. It appears next to what Discord shows about the game itself. It is off by default."
+        "text": "Save several display presets for one game and choose which one to use before you play. Each preset remembers its monitor and display settings."
       },
       {
         "kind": "new",
-        "text": "Stretched X warns you when two games use the same program name and helps you choose a different one before saving."
+        "text": "Select Launch game to start a Steam game or a program you choose. You can save launch arguments for standalone games."
       },
       {
         "kind": "new",
-        "text": "On Windows, right-click the icon next to the clock to choose a game’s preset without opening the window."
-      },
-      {
-        "kind": "improved",
-        "text": "Monitors with the same name now show their desktop positions or numbers. If you unplug a monitor while choosing one, the list closes to prevent an accidental switch."
+        "text": "On Linux, paste the new launch options into Steam once per game. Gamescope picks up your latest settings even when Stretched X is closed."
       },
       {
         "kind": "new",
@@ -28,15 +24,19 @@
       },
       {
         "kind": "new",
-        "text": "Save several display presets for one game and choose which one to use before you play. Each preset remembers its monitor and display settings."
+        "text": "On Windows, right-click the icon next to the clock to choose a game’s preset without opening the window."
       },
       {
         "kind": "new",
-        "text": "Select Launch game to start a Steam game or a program you choose. You can save launch arguments for standalone games."
+        "text": "Stretched X warns you when two games use the same program name and helps you choose a different one before saving."
       },
       {
         "kind": "new",
-        "text": "On Linux, paste the new launch options into Steam once per game. Gamescope picks up your latest settings even when Stretched X is closed."
+        "text": "Turn on Show my game on Discord in Settings to let others see that you play with Stretched X, and at which size. It appears next to what Discord shows about the game itself. It is off by default."
+      },
+      {
+        "kind": "improved",
+        "text": "Monitors with the same name now show their desktop positions or numbers. If you unplug a monitor while choosing one, the list closes to prevent an accidental switch."
       }
     ]
   },
