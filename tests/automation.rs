@@ -783,6 +783,38 @@ fn the_alt_tab_switcher_the_taskbar_and_the_start_menu_are_not_another_program()
     }
 }
 
+#[test]
+fn screenshot_tools_are_not_another_program() {
+    for program in [
+        "SnippingTool.exe",
+        "ScreenClippingHost.exe",
+        "GameBar.exe",
+        "ShareX.exe",
+        "Greenshot.exe",
+    ] {
+        assert!(is_passing_window(program, "AnyWindow"), "{program}");
+    }
+}
+
+#[test]
+fn going_to_an_ignored_program_is_not_leaving_a_game() {
+    let directory = tempdir().unwrap();
+    let (_, engine) = in_front_only(directory.path());
+    let ignored = ["tool.exe".to_owned(), "game-a.exe".to_owned()];
+    let watched = |running: &[(u32, &str)], pid| {
+        let snapshot = processes(running).with_in_front(InFront::Process(pid));
+        engine.watched_processes(snapshot, &ignored).in_front
+    };
+    let running = [(1, "game-a.exe"), (7, "tool.exe"), (8, "other.exe")];
+
+    assert_eq!(watched(&running, 7), InFront::Unclear);
+    assert_eq!(watched(&running, 8), InFront::Other);
+    // A game counts as one even if someone names it here too.
+    assert_eq!(watched(&running, 1), InFront::Process(1));
+    // While no game runs, nobody has to know.
+    assert_eq!(watched(&[(7, "tool.exe")], 7), InFront::Other);
+}
+
 #[tokio::test]
 async fn picking_a_window_switches_only_for_one_on_the_monitor_of_the_game() {
     let directory = tempdir().unwrap();
@@ -806,7 +838,8 @@ async fn picking_a_window_switches_only_for_one_on_the_monitor_of_the_game() {
 fn watcher_reports_a_change_of_monitor_between_two_other_windows() {
     let directory = tempdir().unwrap();
     let (_, engine) = in_front_only(directory.path());
-    let window = |display| engine.watched_processes(both_running_on(InFront::Process(77), display));
+    let window =
+        |display| engine.watched_processes(both_running_on(InFront::Process(77), display), &[]);
     let mut watcher = ProcessWatcher::debouncer();
     watcher.observe(window("display-2"));
     assert!(watcher.observe(window("display-2")).is_some());
@@ -821,7 +854,7 @@ fn watcher_reports_a_change_of_monitor_between_two_other_windows() {
     let nothing = processes(&[(77, "explorer.exe")])
         .with_in_front(InFront::Process(77))
         .with_front_displays(["display-1".to_owned()].into());
-    let watched = engine.watched_processes(nothing);
+    let watched = engine.watched_processes(nothing, &[]);
     assert_eq!(
         watched,
         ProcessSnapshot::empty().with_in_front(InFront::Other)
@@ -901,7 +934,7 @@ fn what_is_in_front_only_matters_for_a_game_that_follows_it() {
     let (_, mut engine) = in_front_only(directory.path());
     let watched = |engine: &AutomationEngine<FakeBackend>, pid| {
         engine
-            .watched_processes(both_running(InFront::Process(pid)))
+            .watched_processes(both_running(InFront::Process(pid)), &[])
             .in_front
     };
     assert_eq!(watched(&engine, 1), InFront::Process(1));

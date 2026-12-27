@@ -108,6 +108,26 @@ async fn keep_running_when_closed_is_saved(cx: &mut TestAppContext) {
     assert!(!screen.service.close_to_tray());
 }
 
+#[gpui::test]
+async fn programs_to_ignore_can_be_added_and_removed(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    assert!(view.says("well-known screenshot tools"));
+
+    view.press("Program name");
+    view.cx.simulate_input("snap");
+    view.keys("enter");
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(
+        saved(&screen)["ignoredPrograms"],
+        serde_json::json!(["snap.exe"])
+    );
+
+    view.press("remove-snap.exe");
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(saved(&screen)["ignoredPrograms"], serde_json::json!([]));
+}
+
 fn with_shortcuts() -> System {
     System {
         register_shortcut: Some(Rc::new(|shortcut, _| {
@@ -281,6 +301,7 @@ async fn linux_shows_only_what_works_there(cx: &mut TestAppContext) {
     assert_eq!(view.all("Switch"), [""; 0]);
     assert!(!view.says("Opens in the background"));
     assert!(!view.has("restore-shortcut"));
+    assert!(!view.has("ignored-programs"));
     assert!(!view.has("switching-history"));
     assert!(view.says_exactly("If something goes wrong"));
     assert!(view.has("copy-diagnostics") && view.has("licences"));
@@ -344,4 +365,56 @@ async fn a_full_history_keeps_its_controls_in_reach_in_a_small_window(cx: &mut T
     }
     view.press("history-back");
     assert_eq!(view.the("Heading"), "Settings");
+}
+
+async fn long_history(cx: &mut TestAppContext) -> View {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    screen.model.update(cx, |model, cx| {
+        for _ in 0..50 {
+            model.handle(AppEvent::DesktopRecovered, cx);
+        }
+    });
+    let mut view = settings(&screen, cx);
+    view.press("switching-history");
+    view
+}
+
+#[gpui::test]
+async fn the_wheel_scrolls_the_history_with_the_pointer_on_an_entry(cx: &mut TestAppContext) {
+    let mut view = long_history(cx).await;
+    let before = view.place("history-entry-0").unwrap();
+    view.cx.simulate_event(gpui::ScrollEvent {
+        position: before.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-200.))),
+        ..Default::default()
+    });
+    let after = view.place("history-entry-0").unwrap();
+    assert_eq!(after.top(), before.top() - gpui::px(200.));
+}
+
+#[gpui::test]
+async fn dragging_the_scroll_bar_scrolls_the_history(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let mut view = long_history(cx).await;
+    let bar = view.place("history-entries-scroll-bar").unwrap();
+    let start = view.place("history-entry-0").unwrap().top();
+    let none = Modifiers::none();
+    let grab = point(bar.center().x, bar.top() + px(5.));
+
+    view.cx.simulate_mouse_down(grab, MouseButton::Left, none);
+    assert_eq!(view.place("history-entry-0").unwrap().top(), start);
+    // The pointer may leave the bar, also past its end.
+    let end = point(bar.left() - px(100.), bar.bottom() + px(50.));
+    view.cx.simulate_mouse_move(end, MouseButton::Left, none);
+    let last = view.place("history-entry-49").unwrap();
+    assert!(last.bottom() <= bar.bottom() + px(4.), "{last:?} {bar:?}");
+
+    // Once let go, it stays.
+    view.cx.simulate_mouse_up(end, MouseButton::Left, none);
+    view.cx.simulate_mouse_move(grab, None, none);
+    assert_eq!(view.place("history-entry-49").unwrap(), last);
+
+    // A press beside the mark goes there.
+    view.cx.simulate_click(grab, none);
+    assert_eq!(view.place("history-entry-0").unwrap().top(), start);
 }

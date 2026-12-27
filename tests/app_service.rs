@@ -1192,6 +1192,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         look_for_updates: true,
         prereleases: true,
         show_on_discord: true,
+        ignored_programs: vec!["tool.exe".into()],
         restore_shortcut: Some(stretchedx_lib::settings::RestoreShortcut::CtrlAltR),
         user_pause: None,
     };
@@ -1730,6 +1731,35 @@ async fn leaving_a_game_that_counts_in_front_brings_the_desktop_back_and_unlocks
         .map(|now| now.refresh_rate_millihertz)
         .collect();
     assert_eq!(rates, [Some(240_000), Some(60_000)]);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_ignored_in_the_settings_leaves_the_screen_as_it_is() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = watching(&temp, &backend, &["tool.exe"]).await;
+    let mut game = profile(id, "game.exe");
+    game.automation_rules.only_in_front = true;
+    service.save_profile(game).await.unwrap();
+    let mut settings = service.get_settings().await;
+    settings.ignored_programs = vec!["tool.exe".into()];
+    service.save_settings(settings.clone()).await.unwrap();
+    let restored = "restore:Desktop before Stretched X";
+
+    source.go_to("game.exe");
+    source.start("game.exe");
+    let_watcher_poll(6).await;
+    source.go_to("tool.exe");
+    let_watcher_poll(20).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    assert_eq!(backend.count(restored), 0);
+
+    // It counts again as soon as it is off the list.
+    settings.ignored_programs.clear();
+    service.save_settings(settings).await.unwrap();
+    let_watcher_poll(4).await;
+    assert_eq!(backend.count(restored), 1);
     service.shutdown().await.unwrap();
 }
 
