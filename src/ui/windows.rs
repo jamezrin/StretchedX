@@ -563,6 +563,7 @@ fn log(event: &AppEvent) {
         | AppEvent::Critical(_)
         | AppEvent::DriverScaling(_)
         | AppEvent::DriverSize(_)
+        | AppEvent::Vrr(_)
         | AppEvent::DriverVibrance(_)
         | AppEvent::Status(_)
         | AppEvent::TestCountdown { .. } => {}

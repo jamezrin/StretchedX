@@ -31,6 +31,7 @@ struct State {
     /// Happens right before the next change arrives.
     meanwhile: Option<Desktop>,
     ignores_changes: bool,
+    reject_variable: bool,
 }
 
 impl Gnome {
@@ -40,6 +41,7 @@ impl Gnome {
             applied: Vec::new(),
             meanwhile: None,
             ignores_changes: false,
+            reject_variable: false,
         })))
     }
 
@@ -73,6 +75,9 @@ impl DisplayConfig for Gnome {
         }
         if planned_for.serial != state.desktop.serial {
             return Err(AppError::backend("stale", "Stale information.", None));
+        }
+        if state.reject_variable && layout.areas[0].outputs[0].mode.variable {
+            return Err(AppError::backend("refused", "Variable mode refused", None));
         }
         state.applied.push(layout.clone());
         if !state.ignores_changes {
@@ -566,4 +571,85 @@ async fn monitors_keep_their_name_on_another_connector_unless_they_are_twins() {
         sizes.collect::<Vec<_>>(),
         [size(2560, 1440), size(1280, 960)]
     );
+}
+
+#[tokio::test]
+async fn the_requested_variant_comes_before_the_nearest_rate_and_a_missing_variant_only_warns() {
+    let mut main = monitor("DP-1", "main");
+    for index in [0, 3] {
+        let mut mode = main.modes[index].clone();
+        mode.id.variable = true;
+        mode.id.id += "+vrr";
+        main.modes.push(mode);
+    }
+    let gnome = Gnome::new(desktop(&[(main, 0, 0)]));
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let record = warnings.clone();
+    let backend = gnome
+        .backend()
+        .with_report(move |error| record.lock().unwrap().push(error.code().to_owned()));
+    let mut game = game(MAIN, size(1920, 1440), None);
+    game.display_settings.vrr = Some(true);
+    let before = backend.snapshot(&game).await.unwrap();
+    let before = serde_json::from_slice(&serde_json::to_vec(&before).unwrap()).unwrap();
+    backend.apply(&game, &before).await.unwrap();
+    assert_eq!(
+        gnome.layout().areas[0].outputs[0].mode.id,
+        "1920x1440@60000+vrr"
+    );
+    game.display_settings.refresh_rate_millihertz = Some(60_000);
+    game.display_settings.vrr = Some(false);
+    backend.apply(&game, &before).await.unwrap();
+    assert_eq!(
+        gnome.layout().areas[0].outputs[0].mode.id,
+        "1920x1440@60000"
+    );
+    {
+        let mut state = gnome.0.lock().unwrap();
+        let modes = &mut state.desktop.monitors[0].modes;
+        modes[0].id.id = "renamed".into();
+        modes.reverse();
+    }
+    backend.restore(&before).await.unwrap();
+    assert_eq!(gnome.layout().areas[0].outputs[0].mode.id, "renamed");
+    backend.apply(&game, &before).await.unwrap();
+    gnome.0.lock().unwrap().desktop.monitors[0].modes.pop();
+    backend.restore(&before).await.unwrap();
+    assert_eq!(
+        gnome.layout().areas[0].outputs[0].mode.id,
+        "2560x1440@239970+vrr"
+    );
+    assert_eq!(
+        *warnings.lock().unwrap(),
+        [stretchedx_lib::backend::vrr::NOT_PUT_BACK]
+    );
+    gnome.0.lock().unwrap().desktop.monitors[0]
+        .modes
+        .retain(|m| m.id.resolution != size(2560, 1440));
+    assert!(does_not_fit(&backend.restore(&before).await.unwrap_err()));
+}
+
+#[tokio::test]
+async fn a_refused_variable_mode_does_not_prevent_the_size_change() {
+    let mut main = monitor("DP-1", "main");
+    let mut variable = main.modes[2].clone();
+    variable.id.variable = true;
+    variable.id.id += "+vrr";
+    main.modes.push(variable);
+    let gnome = Gnome::new(desktop(&[(main, 0, 0)]));
+    gnome.0.lock().unwrap().reject_variable = true;
+    let mut game = four_to_three();
+    game.display_settings.vrr = Some(true);
+    let backend = gnome.backend();
+    let display = backend.list_displays().await.unwrap().remove(0);
+    let can = backend.capabilities().await.unwrap();
+    let rows = |game: &GameProfile| stretchedx_lib::words::preview_rows(game, &display, &can);
+    assert!(rows(&game).contains(&("Variable refresh rate", "Off".into(), "On".into())));
+    switch(&gnome, &game).await.unwrap();
+    assert_eq!(
+        gnome.layout().areas[0].outputs[0].mode.id,
+        "1920x1440@239970"
+    );
+    game.display_settings.refresh_rate_millihertz = Some(60_000);
+    assert!(rows(&game).iter().any(|row| row.2 == "On (unavailable)"));
 }

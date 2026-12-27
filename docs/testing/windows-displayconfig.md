@@ -305,3 +305,12 @@ still works. Quit Stretched X and check that it releases the keys.
 - Check **Unchanged** and an older profile. Neither should change HDR. A monitor without HDR or a system without the dedicated HDR control should have no HDR row.
 - With two monitors, verify that only the chosen one changes. Try overlapping games on different monitors and confirm both original settings return.
 - Interrupt a switch after HDR changes. Restart Stretched X and verify that recovery puts the original settings back. If a monitor is disconnected, reconnect it and retry recovery before checking that the recovery file is gone.
+
+## Variable refresh rate per preset
+
+**Not run on hardware.** Record the Windows version, card, AMD driver, connection, monitor and signal mode.
+
+- Check **Keep current** with FreeSync on and off in AMD Software. Repeat with an older profile. Neither should write the preference.
+- Choose the opposite setting. Check AMD Software during the test, after timeout, after manual restore, after game exit and after restarting following an interrupted switch. Repeat in both directions and with two presets on different monitors. Confirm each monitor gets its own original setting.
+- Separately, vary the game's frame rate within the FreeSync range and watch the monitor's live refresh counter. Record actual refresh behaviour separately from the driver preference.
+- Try identical monitor names, a disconnected monitor and an unsupported signal. Check that no other display changes. If only FreeSync fails to restore, check the warning and try another switch. A failed layout restore must keep recovery pending.

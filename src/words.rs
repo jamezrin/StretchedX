@@ -80,6 +80,23 @@ pub fn desktop_not_restored(status: &AppStatus) -> bool {
         )
 }
 
+pub fn vrr_note(
+    choices: crate::rules::choices::VrrChoices,
+    requested: Option<bool>,
+) -> Option<&'static str> {
+    match requested {
+        Some(on) if !choices.offers(on) => Some(if on {
+            "Variable refresh rate is unavailable here. This preset still asks for On."
+        } else {
+            "Variable refresh rate is unavailable here. This preset still asks for Off."
+        }),
+        _ if choices.preference => Some(
+            "Experimental FreeSync preference. Your game may still run at a fixed refresh rate.",
+        ),
+        _ => None,
+    }
+}
+
 /// What is known now and what the preset asks for. A dash means there is no
 /// desktop equivalent or the current value is not available from the display.
 pub fn preview_rows(
@@ -119,6 +136,20 @@ pub fn preview_rows(
         ScalingMode::Native => "Native",
     };
     rows.push(("Scaling", "—".into(), scaling.into()));
+    let vrr = crate::rules::choices::vrr_choices(Some(display), settings, can);
+    if can.physical_switching && (vrr.current.is_some() || settings.vrr.is_some()) {
+        let label = if vrr.preference {
+            "VRR preference"
+        } else {
+            "Variable refresh rate"
+        };
+        let request = match settings.vrr {
+            Some(on) if !vrr.offers(on) => format!("{} (unavailable)", on_off(on)),
+            Some(on) => on_off(on).into(),
+            None => "Keep current".into(),
+        };
+        rows.push((label, vrr.current.map_or("—", on_off).into(), request));
+    }
     if let Some(enabled) = display.hdr {
         rows.push((
             "HDR",
@@ -635,6 +666,12 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         SIZE_NOT_REMOVED => {
             "Your desktop is back, but Stretched X couldn’t remove the size it added to your graphics driver. You can delete it in NVIDIA Control Panel or AMD Software."
         }
+        crate::backend::vrr::NOT_APPLIED => {
+            "Couldn’t apply or verify variable refresh rate. Check your display settings."
+        }
+        crate::backend::vrr::NOT_PUT_BACK => {
+            "Couldn’t restore variable refresh rate. Check your display settings."
+        }
         VIBRANCE_DISCOVERY_FAILED => {
             "Stretched X couldn’t read color vibrance support from your graphics driver right now."
         }
@@ -838,6 +875,7 @@ pub fn activity(
         ),
         AppEvent::DriverScaling(error)
         | AppEvent::DriverSize(error)
+        | AppEvent::Vrr(error)
         | AppEvent::DriverVibrance(error) => known_problem(error)
             .unwrap_or("The graphics driver couldn’t change its settings.")
             .into(),

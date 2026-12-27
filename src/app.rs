@@ -188,12 +188,17 @@ fn launch_options() -> (Arc<dyn DisplayBackend>, BackendDescriptor) {
 
 /// Switching the monitor instead, where that is possible.
 #[cfg(target_os = "linux")]
-async fn desktop_switching() -> Option<(Arc<dyn DisplayBackend>, BackendDescriptor)> {
+async fn desktop_switching(
+    events: Arc<dyn EventSink>,
+) -> Option<(Arc<dyn DisplayBackend>, BackendDescriptor)> {
     use crate::backend::gnome::{GnomeBackend, SessionBus};
 
     SessionBus::is_there().await.then(|| {
         (
-            Arc::new(GnomeBackend::new(SessionBus)) as Arc<dyn DisplayBackend>,
+            Arc::new(
+                GnomeBackend::new(SessionBus)
+                    .with_report(move |error| events.emit(AppEvent::Vrr(error))),
+            ) as Arc<dyn DisplayBackend>,
             BackendDescriptor {
                 kind: BackendKind::Gnome,
                 name: "GNOME display settings".into(),
@@ -263,6 +268,7 @@ pub enum AppEvent {
     /// The graphics driver's color vibrance could not be changed. The screen is switched or put
     /// back all the same.
     DriverVibrance(AppError),
+    Vrr(AppError),
     /// A size could not be taken out of the graphics driver again. The screen is back all the same.
     DriverSize(AppError),
     /// A display change left behind by an unclean exit was undone while starting.
@@ -439,6 +445,11 @@ impl AppService {
             .with_outcomes(record);
             let backend =
                 crate::backend::hdr::HdrBackend::new(backend, crate::backend::windows::WindowsHdr);
+            let warnings = events.clone();
+            let backend =
+                crate::backend::vrr::VrrBackend::new(backend, drivers.vrr, move |error| {
+                    warnings.emit(AppEvent::Vrr(error))
+                });
             Self::new(
                 paths,
                 Arc::new(backend),
@@ -454,7 +465,7 @@ impl AppService {
         {
             let (backend, descriptor) = launch_options();
             let standard = Way::new(backend, descriptor).await?;
-            let alternative = match desktop_switching().await {
+            let alternative = match desktop_switching(events.clone()).await {
                 Some((backend, descriptor)) => Some(Way::new(backend, descriptor).await?),
                 None => None,
             };

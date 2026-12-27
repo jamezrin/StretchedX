@@ -135,6 +135,7 @@ impl DisplayBackend for WindowsDisplayBackend {
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
             hdr: Vec::new(),
+            vrr: Vec::new(),
             added_sizes: Vec::new(),
         })
     }
@@ -914,6 +915,7 @@ fn display_from_target(
         vibrance_driver: None,
         size_driver: None,
         hdr: None,
+        vrr: None,
     })
 }
 

@@ -1,0 +1,122 @@
+//! Reversible driver preferences. The driver reports a setting, not frame delivery.
+use super::DisplayBackend;
+use crate::{
+    domain::{BackendCapabilities, Display, DisplaySnapshot, GameProfile, Vrr, VrrState},
+    error::AppError,
+};
+use async_trait::async_trait;
+use std::sync::Arc;
+
+pub const NOT_APPLIED: &str = "vrr_not_applied";
+pub const NOT_PUT_BACK: &str = "vrr_not_put_back";
+
+pub trait VrrControl: Send + Sync {
+    /// None means that support or the exact monitor could not be established.
+    fn read(&self, id: &str) -> Result<Option<bool>, AppError>;
+    fn set(&self, id: &str, enabled: bool) -> Result<(), AppError>;
+}
+
+pub struct VrrBackend<B> {
+    screen: B,
+    control: Option<Arc<dyn VrrControl>>,
+    report: Box<dyn Fn(AppError) + Send + Sync>,
+}
+
+impl<B> VrrBackend<B> {
+    pub fn new(
+        screen: B,
+        control: Option<Arc<dyn VrrControl>>,
+        report: impl Fn(AppError) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            screen,
+            control,
+            report: Box::new(report),
+        }
+    }
+
+    fn read(&self, id: &str) -> Result<bool, AppError> {
+        if let Some(control) = &self.control
+            && let Some(enabled) = control.read(id)?
+        {
+            return Ok(enabled);
+        }
+        Err(AppError::unsupported(
+            "vrr_unavailable",
+            "Variable refresh rate is unavailable.",
+        ))
+    }
+
+    fn ensure(&self, id: &str, enabled: bool) -> Result<(), AppError> {
+        if self.read(id)? == enabled {
+            return Ok(());
+        }
+        if let Some(control) = &self.control {
+            control.set(id, enabled)?;
+            if self.read(id)? == enabled {
+                return Ok(());
+            }
+        }
+        Err(AppError::backend(
+            "vrr_mismatch",
+            "The driver did not confirm the requested preference.",
+            None,
+        ))
+    }
+
+    fn warn(&self, code: &str, error: AppError) {
+        (self.report)(AppError::backend(
+            code,
+            error.to_string(),
+            error.platform_code,
+        ));
+    }
+}
+
+#[async_trait]
+impl<B: DisplayBackend> DisplayBackend for VrrBackend<B> {
+    async fn capabilities(&self) -> Result<BackendCapabilities, AppError> {
+        self.screen.capabilities().await
+    }
+    async fn list_displays(&self) -> Result<Vec<Display>, AppError> {
+        let mut displays = self.screen.list_displays().await?;
+        for display in &mut displays {
+            display.vrr = self.read(&display.id).ok().map(Vrr::DriverPreference);
+        }
+        Ok(displays)
+    }
+    async fn snapshot(&self, profile: &GameProfile) -> Result<DisplaySnapshot, AppError> {
+        let mut before = self.screen.snapshot(profile).await?;
+        let id = &profile.target_display_id;
+        if profile.display_settings.vrr.is_some() {
+            match self.read(id) {
+                Ok(enabled) => before.vrr.push(VrrState {
+                    display_id: id.clone(),
+                    enabled,
+                }),
+                Err(error) => self.warn(NOT_APPLIED, error),
+            }
+        }
+        Ok(before)
+    }
+    async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError> {
+        self.screen.apply(profile, before).await?;
+        let id = &profile.target_display_id;
+        if let Some(enabled) = profile.display_settings.vrr
+            && before.vrr.iter().any(|entry| entry.display_id == *id)
+            && let Err(error) = self.ensure(id, enabled)
+        {
+            self.warn(NOT_APPLIED, error);
+        }
+        Ok(())
+    }
+    async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        self.screen.restore(snapshot).await?;
+        for entry in &snapshot.vrr {
+            if let Err(error) = self.ensure(&entry.display_id, entry.enabled) {
+                self.warn(NOT_PUT_BACK, error);
+            }
+        }
+        Ok(())
+    }
+}
