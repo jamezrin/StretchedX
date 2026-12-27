@@ -1,4 +1,4 @@
-use std::mem::size_of;
+use std::{mem::size_of, thread::sleep, time::Duration};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -49,8 +49,8 @@ use super::conversion::{
     PathRecord, Point, Rational, Rect, RefreshPrecision, RestorePreparation, Size, SourceMode,
     TargetKey, TargetMode, TargetRecord, WindowsDisplaySnapshot, applied_topology_difference,
     apply_mode_to_target, describe_topology, exact_topology_semantics_equal, millihertz,
-    native_scaling_sizes_valid, prepare_restore, refused_switch, scaling_for_sizes, select_mode,
-    undoing, with_exact_refresh,
+    native_scaling_sizes_valid, prepare_restore, refused_switch, refused_unlisted_size,
+    scaling_for_sizes, select_mode, undoing, with_exact_refresh,
 };
 use crate::{
     backend::{DisplayBackend, choice::SAVED_BY_ANOTHER},
@@ -66,6 +66,9 @@ const MAX_QUERY_ATTEMPTS: usize = 8;
 const PATH_SUPPORT_VIRTUAL_MODE: u32 = 0x0000_0008;
 const VIRTUAL_MODE_INDEX_INVALID: u32 = 0xffff;
 const MAX_ENUMERATED_MODES: u32 = 16_384;
+/// Windows takes a moment to list a size that was added to the driver.
+const LISTING_ATTEMPTS: u32 = 20;
+const LISTING_WAIT: Duration = Duration::from_millis(100);
 
 /// Native Windows 10/11 backend built on Connecting and Configuring Displays (CCD).
 #[derive(Clone, Copy, Debug, Default)]
@@ -132,6 +135,7 @@ impl DisplayBackend for WindowsDisplayBackend {
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
             hdr: Vec::new(),
+            added_sizes: Vec::new(),
         })
     }
 
@@ -193,6 +197,8 @@ fn does_not_fit(reason: ConversionError) -> AppError {
 struct Switch {
     stable_id: String,
     game_size: Size,
+    /// Whether Windows lists the game's size for this monitor.
+    listed: bool,
     output: ModeCandidate,
     desired: WindowsDisplaySnapshot,
     native: NativeConfiguration,
@@ -231,15 +237,8 @@ impl Switch {
             settings.game_resolution.height,
         );
 
-        if !enumerated_modes.iter().any(|mode| mode.size == game_size) {
-            return Err(AppError::validation(
-                "unlisted_game_size",
-                format!(
-                    "The game resolution {}x{} was not returned by Windows mode enumeration.",
-                    game_size.width, game_size.height
-                ),
-            ));
-        }
+        // Windows has the last word, in `check`: a size it does not list can still work.
+        let listed = enumerated_modes.iter().any(|mode| mode.size == game_size);
 
         let mut output = select_requested_output_mode(
             &enumerated_modes,
@@ -298,6 +297,7 @@ impl Switch {
         Ok(Self {
             stable_id: target.stable_id.clone(),
             game_size,
+            listed,
             output,
             native: native_from_snapshot(&desired, Awareness::Plain)?,
             desired,
@@ -317,7 +317,11 @@ impl Switch {
                 .iter()
                 .any(|refusal| i64::from(refusal.0) == code) =>
             {
-                refused_switch(self.game_size, self.output, code)
+                if self.listed {
+                    refused_switch(self.game_size, self.output, code)
+                } else {
+                    refused_unlisted_size(self.game_size, code)
+                }
             }
             _ => error,
         })
@@ -378,6 +382,21 @@ pub(super) fn active_target(id: &str) -> Result<(LUID, u32), AppError> {
         ));
     };
     Ok((luid(target.key.adapter_id), target.key.target_id))
+}
+
+/// Whether Windows lists a size for a monitor, soon after the driver was told about it.
+pub(super) fn lists_size_soon(monitor: &Monitor, size: Resolution) -> bool {
+    let size = Size::new(size.width, size.height);
+    for attempt in 0..LISTING_ATTEMPTS {
+        if attempt > 0 {
+            sleep(LISTING_WAIT);
+        }
+        let modes = enumerate_modes(&monitor.source_device_name);
+        if modes.iter().any(|mode| mode.size == size) {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn connected_monitor(id: &str) -> Result<Monitor, AppError> {
@@ -893,6 +912,7 @@ fn display_from_target(
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        size_driver: None,
         hdr: None,
     })
 }

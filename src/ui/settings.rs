@@ -8,6 +8,7 @@ use super::{
     controls::{Press, heading, link, outlined, primary, row, scroll_area, select, switch},
     dialogs::About,
     model::{Command, Model},
+    programs::programs_field,
     shell::{Page, Shell},
     theme::{BAD, INK, LINE, SOFT, STRONG},
 };
@@ -23,9 +24,10 @@ const SWITCHES: &str = "When a game starts, your monitor changes to its size, an
 const WATCHES_UNSEEN: &str = "Stretched X then watches for your games without a window or an icon. Open it to see the window.";
 const RUNS_UNSEEN: &str = "Stretched X goes on watching for your games without a window or an icon. Open it again to see the window, and quit in its menu.";
 const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching for your games.";
+const IGNORES: &str = "Going to one of these is not leaving a game, so the screen stays as it is. Alt+Tab, the Start menu and well-known screenshot tools, such as Snipping Tool and ShareX, never count.";
 const LOOKS: &str = "Stretched X asks GitHub for a new version while its window is open. It sends nothing about you or your games. Without this it only looks when you tell it to.";
 const PRERELEASES: &str = "Offers new versions before they are finished, so you can try them early. They can have more problems. You also get every finished version.";
-const SHOWS_ON_DISCORD: &str = "While a game’s settings are on, others see its name and size and that you use Stretched X. It appears next to what Discord shows about the game itself.";
+const SHOWS_ON_DISCORD: &str = "While a game’s settings are on, others see its name, picture and size and that you use Stretched X. It appears next to what Discord shows about the game itself.";
 
 impl Shell {
     pub(super) fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -43,6 +45,9 @@ impl Shell {
         let can_show_on_discord = model.can_show_on_discord();
         let supports_shortcut = model.supports_restore_shortcut();
         let has_alternative = model.status().is_some_and(|status| status.has_alternative);
+        let follows_front = model
+            .status()
+            .is_some_and(|status| status.capabilities.follows_front);
         let (can_hide, can_run_unseen) = (model.can_hide(), model.can_run_unseen());
         let mut parts = vec![heading("Settings").into_any_element()];
         // Elsewhere nothing happens while nobody is looking.
@@ -148,6 +153,10 @@ impl Shell {
             ));
             parts.push(rule().into_any_element());
         }
+        if follows_front {
+            parts.push(self.ignored_programs(cx).into_any_element());
+            parts.push(rule().into_any_element());
+        }
         parts.push(about(cx).into_any_element());
         let page = scroll_area(
             "settings-page",
@@ -203,6 +212,39 @@ impl Shell {
                 said("shortcut-hint", hint)
                     .text_size(px(12.))
                     .text_color(rgb(colour)),
+            )
+    }
+
+    fn ignored_programs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const LABEL: &str = "Programs to ignore";
+        let model = self.model.clone();
+        let programs = model.read(cx).settings().ignored_programs.clone();
+        div()
+            .id("ignored-programs")
+            .role(Role::Group)
+            .aria_label(LABEL)
+            .aria_description(IGNORES)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(div().font_weight(STRONG).child(text!(LABEL)))
+            .child(programs_field(
+                "ignored-programs-field",
+                model.clone(),
+                programs,
+                None,
+                true,
+                move |programs, _, cx| {
+                    model.update(cx, |model, cx| {
+                        model.change_settings(|settings| settings.ignored_programs = programs, cx);
+                    });
+                },
+            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(SOFT))
+                    .child(text!(IGNORES)),
             )
     }
 

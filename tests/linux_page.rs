@@ -192,7 +192,7 @@ async fn any_size_can_be_typed(cx: &mut TestAppContext) {
     let mut view = screen.window(cx);
     view.press("shape-Custom");
 
-    view.press("Type a game size");
+    view.press("Type a game size or shape");
     view.cx.simulate_input("1111x999");
     view.keys("enter");
 

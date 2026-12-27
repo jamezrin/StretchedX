@@ -3,11 +3,12 @@
 //! Every control has a name and a role for screen readers, can be reached with Tab, and shows when
 //! it has the focus.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle, Font,
-    FontWeight, KeyDownEvent, PathBuilder, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, DispatchPhase, Div, ElementId,
+    FocusHandle, Font, FontWeight, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Role, ScrollHandle, SharedString, Stateful,
     TextRun, Window, actions, anchored, canvas, deferred, div, fill, font, hsla, point, prelude::*,
     px, relative, rgb, size,
 };
@@ -42,7 +43,8 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .aria_label(label)
         .flex()
         .items_center()
-        .occlude()
+        // The wheel still has to reach the list a control is in.
+        .block_mouse_except_scroll()
         .tab_index(0)
         .focus_visible(|style| style.shadow(focus_ring()))
 }
@@ -264,7 +266,7 @@ pub fn scroll_area(
         .flex()
         .flex_col()
         .child(style(area))
-        .child(scroll_mark(scroll))
+        .child(scroll_bar(id, scroll, window, cx))
 }
 
 pub trait Press: Sized {
@@ -359,27 +361,98 @@ pub fn backdrop(close: impl Fn(&mut Window, &mut App) + 'static) -> Div {
         .on_any_mouse_down(move |_, window, cx| close(window, cx))
 }
 
-/// Shows how far something is scrolled. Belongs on top of what scrolls, in the same parent.
-pub fn scroll_mark(scroll: &ScrollHandle) -> impl IntoElement + use<> {
-    let scroll = scroll.clone();
-    canvas(
-        |_, _, _| (),
-        move |area, (), window, _| {
-            let (shown, hidden) = (area.size.height, scroll.max_offset().y);
-            if hidden <= px(0.) {
+/// Shows how far something is scrolled, and scrolls it when dragged or pressed. Belongs on top of
+/// what scrolls, in the same parent. `id` is that of what scrolls.
+fn scroll_bar(
+    id: &'static str,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    /// How far below the top of the mark it is held, while it is dragged.
+    #[derive(Default)]
+    struct Held(Rc<Cell<Option<Pixels>>>);
+    let held = window.use_keyed_state(id, cx, |_, _| Held::default());
+    let held = held.read(cx).0.clone();
+    let [scroll, measured] = [scroll.clone(), scroll.clone()];
+    let bar = canvas(
+        move |area, window, _| {
+            (measured.max_offset().y > px(0.))
+                .then(|| window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll))
+        },
+        move |area, hitbox, window, _| {
+            let Some(hitbox) = hitbox else {
+                held.set(None);
                 return;
-            }
-            let length = (shown * (shown / (shown + hidden))).max(px(24.));
-            let top = (shown - length) * (-scroll.offset().y / hidden).clamp(0., 1.);
-            let mark = Bounds::new(area.origin + point(px(0.), top), size(px(4.), length));
+            };
+            let (shown, hidden) = (area.size.height, scroll.max_offset().y);
+            let length = (shown * (shown / (shown + hidden))).max(px(24.)).min(shown);
+            let room = shown - length;
+            let top = area.top() + room * (-scroll.offset().y / hidden).clamp(0., 1.);
+            // The mark is thinner than what can be grabbed.
+            let mark = Bounds::new(point(area.right() - px(7.), top), size(px(4.), length));
             window.paint_quad(fill(mark, rgb(EDGE)).corner_radii(px(2.)));
+
+            let view = window.current_view();
+            let drag = move |to: Pixels, cx: &mut App| {
+                if room > px(0.) {
+                    let part = ((to - area.top()) / room).clamp(0., 1.);
+                    scroll.set_offset(point(scroll.offset().x, -hidden * part));
+                    cx.notify(view);
+                }
+            };
+            window.on_mouse_event({
+                let (held, drag) = (held.clone(), drag.clone());
+                move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    let y = event.position.y;
+                    // Beside the mark, its middle comes to the pointer.
+                    let on_mark = top <= y && y <= top + length;
+                    let hold = if on_mark { y - top } else { length / 2. };
+                    held.set(Some(hold));
+                    drag(y - hold, cx);
+                    // The focus stays where it is.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+            window.on_mouse_event({
+                let held = held.clone();
+                move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let Some(hold) = held.get() else { return };
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        drag(event.position.y - hold, cx);
+                        cx.stop_propagation();
+                    } else {
+                        // It was let go where the window could not see it.
+                        held.set(None);
+                    }
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    held.set(None);
+                }
+            });
         },
     )
-    .absolute()
-    .top(px(3.))
-    .bottom(px(3.))
-    .right(px(3.))
-    .w(px(4.))
+    .size_full();
+    div()
+        .debug_selector(|| format!("{id}-scroll-bar"))
+        .absolute()
+        .top(px(3.))
+        .bottom(px(3.))
+        .right_0()
+        .w(px(10.))
+        .child(bar)
 }
 
 type Choose = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -582,15 +655,17 @@ fn select_list(
     width: Pixels,
     state: &gpui::Entity<SelectState>,
     choose: Choose,
-    window: &Window,
-    cx: &App,
-) -> impl IntoElement {
-    let SelectState {
-        at, list, scroll, ..
-    } = state.read(cx);
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let (at, list, scroll) = {
+        let state = state.read(cx);
+        (state.at, state.list.clone(), state.scroll.clone())
+    };
+    let bar = scroll_bar(id, &scroll, window, cx);
     let last = options.len().saturating_sub(1);
     // A monitor can go while its list is open.
-    let at = (*at).min(last);
+    let at = at.min(last);
     let pick = {
         let state = state.clone();
         Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
@@ -637,14 +712,14 @@ fn select_list(
                 .id(SharedString::from(format!("{id}-list")))
                 .role(Role::ListBox)
                 .aria_label(label)
-                .track_focus(list)
+                .track_focus(&list)
                 .tab_index(0)
                 .tab_stop(false)
                 .flex()
                 .flex_col()
                 .max_h(height)
                 .overflow_y_scroll()
-                .track_scroll(scroll)
+                .track_scroll(&scroll)
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     let to = match event.keystroke.key.as_str() {
                         "down" => (at + 1).min(last),
@@ -666,7 +741,7 @@ fn select_list(
                 })
                 .children(rows),
         )
-        .child(scroll_mark(scroll))
+        .child(bar)
 }
 
 /// Moves the focus to the next or previous control inside `within`, and round at its ends.

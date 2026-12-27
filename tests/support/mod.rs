@@ -131,6 +131,7 @@ impl DisplayBackend for FakeBackend {
             scaling_driver: None,
             scaling_on: false,
             vibrance_driver: None,
+            size_driver: None,
             hdr: None,
         }])
     }
@@ -302,6 +303,7 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
         hdr: Vec::new(),
+        added_sizes: Vec::new(),
     }
 }
 
@@ -365,6 +367,7 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        size_driver: None,
         hdr: None,
     }
 }

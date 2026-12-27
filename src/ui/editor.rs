@@ -14,7 +14,7 @@ use super::{
         Press, Select, heading, link, outlined, primary, scroll_area, segment, select, strip,
         switch,
     },
-    dialogs::About,
+    dialogs::{About, Proposed},
     model::Model,
     programs::programs_field,
     shell::Shell,
@@ -31,8 +31,8 @@ use crate::{
     error::AppError,
     rules::{
         choices::{
-            VibranceChoice, derive_vibrance_choice, monitor_sizes, rate_choices, screen_for,
-            screen_of, size_choices, target_display,
+            VibranceChoice, derive_vibrance_choice, game_size_choices, monitor_sizes, rate_choices,
+            screen_for, screen_of, size_choices, target_display, typed_game_size, typed_size,
         },
         shapes::{
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
@@ -135,26 +135,92 @@ impl Shell {
         });
     }
 
-    fn choose_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
-        self.custom = shape == Shape::Custom;
-        cx.notify();
-        if shape != Shape::Custom {
-            self.change_settings(cx, |settings, screen, can| {
-                apply_shape(shape, settings, screen, can)
-            });
+    fn choose_shape(&mut self, shape: Shape, window: &mut Window, cx: &mut Context<Self>) {
+        if shape == Shape::Custom {
+            self.custom = true;
+            return cx.notify();
         }
+        self.propose(false, window, cx, |settings, screen, can| {
+            apply_shape(shape, settings, screen, can)
+        });
     }
 
-    fn choose_size(&mut self, side: Side, chosen: Resolution, cx: &mut Context<Self>) {
+    fn choose_size(
+        &mut self,
+        side: Side,
+        chosen: Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The sizes may make up a shape now, but someone is still choosing them here.
-        self.custom = true;
-        self.change_settings(cx, |settings, screen, can| {
+        self.propose(true, window, cx, |settings, screen, can| {
             let (game, output) = match side {
                 Side::Game => (chosen, settings.output_resolution),
                 Side::Screen => (settings.game_resolution, chosen),
             };
             with_sizes(settings, game, output, screen, can)
         });
+    }
+
+    /// Changes the sizes of the chosen game on its monitor. `custom` says that someone chooses them
+    /// one by one.
+    fn propose(
+        &mut self,
+        custom: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&DisplaySettings, &Screen, &BackendCapabilities) -> DisplaySettings,
+    ) {
+        let model = self.model.read(cx);
+        let (Some(game), Some(status)) = (model.selected(), model.status()) else {
+            return;
+        };
+        let screen = screen_for(game, model.displays(), &status.capabilities);
+        let proposed = Proposed {
+            game: game.id,
+            preset: game.preset_name.clone(),
+            display_id: game.target_display_id.clone(),
+            settings: change(&game.display_settings, &screen, &status.capabilities),
+            custom,
+        };
+        let size = proposed.settings.game_resolution;
+        // Nobody has to agree twice to the same size.
+        let ask = size != game.display_settings.game_resolution && screen.may_refuse(size);
+        self.ask_or_accept(proposed, ask, window, cx);
+    }
+
+    fn ask_or_accept(
+        &mut self,
+        proposed: Proposed,
+        ask: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.read(cx).locked(proposed.game) {
+            return;
+        }
+        if ask {
+            self.proposed = Some(proposed);
+            self.ask(About::UnlistedSize, window, cx);
+        } else {
+            self.accept(proposed, cx);
+        }
+    }
+
+    /// Uses what was proposed, unless another game was chosen since or it started. Says whether.
+    pub(super) fn accept(&mut self, proposed: Proposed, cx: &mut Context<Self>) -> bool {
+        if !self.is_chosen(proposed.game, &proposed.preset, cx)
+            || self.model.read(cx).locked(proposed.game)
+        {
+            return false;
+        }
+        self.custom = proposed.custom;
+        self.edit(cx, |game| {
+            game.target_display_id = proposed.display_id;
+            game.display_settings = proposed.settings;
+        });
+        cx.notify();
+        true
     }
 
     fn choose_vibrance(&mut self, choice: VibranceChoice, cx: &mut Context<Self>) {
@@ -188,29 +254,25 @@ impl Shell {
         chosen.is_some_and(|game| game.id == id && game.preset_name == preset)
     }
 
-    fn choose_display(&self, id: &str, cx: &mut Context<Self>) {
-        self.model.update(cx, |model, cx| {
-            let (Some(game), Some(status)) = (model.selected(), model.status()) else {
-                return;
-            };
-            let Some(display) = model.displays().iter().find(|display| display.id == id) else {
-                return;
-            };
-            let settings = self.moved(
-                model,
-                game,
-                status,
-                &screen_of(display, &status.capabilities),
-            );
-            let id = display.id.clone();
-            model.edit(
-                |game| {
-                    game.target_display_id = id;
-                    game.display_settings = settings;
-                },
-                cx,
-            );
-        });
+    fn choose_display(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let (Some(game), Some(status)) = (model.selected(), model.status()) else {
+            return;
+        };
+        let Some(display) = model.displays().iter().find(|display| display.id == id) else {
+            return;
+        };
+        let screen = screen_of(display, &status.capabilities);
+        let proposed = Proposed {
+            game: game.id,
+            preset: game.preset_name.clone(),
+            display_id: display.id.clone(),
+            settings: self.moved(model, game, status, &screen),
+            custom: self.custom,
+        };
+        let ask = display.id != game.target_display_id
+            && screen.may_refuse(proposed.settings.game_resolution);
+        self.ask_or_accept(proposed, ask, window, cx);
     }
 
     /// Says how large a monitor is that was not detected.
@@ -413,7 +475,7 @@ impl Shell {
             let chosen = shape == page.shape;
             segment("shape", shape.label(), chosen, page.usable, window).press(
                 page.usable,
-                cx.listener(move |shell, _, _, cx| shell.choose_shape(shape, cx)),
+                cx.listener(move |shell, _, window, cx| shell.choose_shape(shape, window, cx)),
             )
         });
         group("shapes", "Shape").child(div().flex().flex_wrap().gap(px(4.)).children(shapes))
@@ -422,11 +484,14 @@ impl Shell {
     fn sizes(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let settings = &page.game.display_settings;
         let list = |id, label, prefix, side, now| {
-            let choices = size_choices(now, &page.screen);
+            let choices = match side {
+                Side::Game => game_size_choices(now, &page.screen),
+                Side::Screen => size_choices(now, &page.screen),
+            };
             let chosen = choices.iter().position(|choice| *choice == now);
             let options = choices.iter().map(|choice| size(*choice).into()).collect();
-            let choose = cx.listener(move |shell, index: &usize, _, cx| {
-                shell.choose_size(side, choices[*index], cx);
+            let choose = cx.listener(move |shell, index: &usize, window, cx| {
+                shell.choose_size(side, choices[*index], window, cx);
             });
             select(id, label, options, chosen, px(168.), page.usable, choose)
                 .keys(vec![page.game.preset_name.clone()])
@@ -457,18 +522,20 @@ impl Shell {
         }
         let preset = page.game.preset_name.clone();
         let id = page.game.id;
+        let native = page.screen.native;
         let shell = cx.weak_entity();
         sizes.items_start().child(size_field(
             format!("typed-game-size-{id}-{preset}"),
-            "Type a game size",
+            ("Type a game size or shape", "1566 × 1080 or 1.45:1"),
             game,
             output,
             page.usable,
-            move |typed, _, cx| {
+            move |text| typed_game_size(text, native),
+            move |typed, window, cx| {
                 // The window may be gone by now, and then there is nothing to change.
                 let _ = shell.update(cx, |shell, cx| {
                     if shell.is_chosen(id, &preset, cx) {
-                        shell.choose_size(Side::Game, typed, cx);
+                        shell.choose_size(Side::Game, typed, window, cx);
                     }
                 });
             },
@@ -555,7 +622,9 @@ impl Shell {
             chosen,
             WIDTH,
             page.usable && !page.displays.is_empty(),
-            cx.listener(move |shell, index: &usize, _, cx| shell.choose_display(&ids[*index], cx)),
+            cx.listener(move |shell, index: &usize, window, cx| {
+                shell.choose_display(&ids[*index], window, cx);
+            }),
         )
         .keys(keys)
         .ask("Choose a monitor")
@@ -609,10 +678,11 @@ impl Shell {
         let shell = cx.weak_entity();
         monitor.items_start().child(size_field(
             format!("typed-screen-size-{id}-{preset}"),
-            "Type a screen size",
+            ("Type a screen size", "or type its size"),
             which,
             rates,
             page.usable,
+            typed_size,
             move |typed, _, cx| {
                 let _ = shell.update(cx, |shell, cx| {
                     if shell.is_chosen(id, &preset, cx) {

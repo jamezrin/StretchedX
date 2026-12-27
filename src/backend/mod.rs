@@ -12,6 +12,7 @@ pub mod hdr;
 #[cfg(target_os = "linux")]
 mod linux_displays;
 pub mod scaling;
+pub mod sizes;
 pub mod vibrance;
 pub mod windows;
 

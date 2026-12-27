@@ -143,12 +143,16 @@ position is exactly the baseline value.
 
 ### 3. Unsupported mode validation
 
+Use a graphics card that Stretched X cannot add sizes to, such as one from Intel. Section 10 is for
+the others.
+
 1. On the game's page choose **Custom** and type a game size that the monitor does not list.
-2. Confirm the game's page names the size that does not work, then select **Test for 15 seconds**.
+2. Confirm that a dialog says the size may not work, then select **Test for 15 seconds** there.
 3. Watch both displays, and look for the error in **Copy diagnostics**.
 
-Pass: Stretched X returns `unlisted_game_size`, never calls the applying configuration, produces
-no visible mode switch, and leaves every baseline value unchanged.
+Pass: Windows either shows the size, and the desktop comes back after 15 seconds, or Stretched X
+returns `unlisted_game_size`, produces no visible mode switch, and leaves every baseline value
+unchanged.
 
 ### 4. Game crash restoration
 
@@ -229,6 +233,9 @@ group or change either display. v0.1 does not synthesize a new source or restruc
    empty desktop, and move the pointer back over the game without clicking. Stay five seconds each
    time. Then click a window on the game's monitor. Close the game once while you are in a window on
    the second monitor.
+8. From the game, take a screenshot of a region with Win+Shift+S, with ShareX and with Game Bar. Stay in
+   each for five seconds. Then add another program under **Settings → Programs to ignore**, go there from the
+   game for five seconds and back.
 
 Pass for steps 1 to 5: the desktop is back exactly each time another window is in front on the game's monitor, and
 the game's settings are on each time the game is in front. Alt+Tab, the Start menu and the taskbar switch
@@ -240,6 +247,26 @@ about three seconds, and closing the game brings the desktop back without that w
 
 Pass for step 7: nothing on the second monitor switches the game's screen, the window on the game's own
 monitor brings the desktop back, and so does closing the game.
+
+Pass for step 8: nothing switches the screen, and the screenshots show the game at its own size.
+
+### 10. Sizes that the monitor does not list
+
+Do this on an NVIDIA card and on an AMD card. Note the custom sizes in the driver's settings first.
+
+1. Choose **1.45:1** for a game, or type `1566x1080`. Confirm that the dialog names your driver, then
+   select **Test for 15 seconds**.
+2. During the test, check the size in Windows' advanced display settings, and whether the picture is
+   stretched. Afterwards, check that the driver's list of custom sizes is as before.
+3. Repeat with the game itself, and note whether the game offers the size.
+4. Force-terminate Stretched X during the game, start it again, and check the driver's list.
+5. Add the same size yourself in the driver's settings and repeat step 1.
+6. With a second monitor connected, check that its size, position and refresh rate do not change.
+7. Type a size that the monitor cannot show, such as one larger than its own, and test it.
+
+Pass: the desktop comes back exactly each time. The size is gone from the driver after steps 1 to 4,
+and still there after step 5. Step 7 either works or explains that the size is not accepted, and
+leaves nothing behind.
 
 ## Result record
 
@@ -256,6 +283,8 @@ mark hardware validation complete from CI or conversion-test results alone.
 | Reboot recovery | Not run |  |
 | Clone-topology safety | Not run |  |
 | Settings only while the game is in front | Not run |  |
+| Sizes that the monitor does not list, NVIDIA | Not run |  |
+| Sizes that the monitor does not list, AMD | Not run |  |
 
 ## Restore desktop shortcut
 

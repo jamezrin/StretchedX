@@ -69,6 +69,20 @@ cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-ms
 XDG_CONFIG_HOME="$(mktemp -d)" cargo run
 ```
 
+## Website
+
+`website/` is the page at <https://stretchedx.jamezrin.com>. It is separate from the Rust program, and CI does not build it. [website/README.md](website/README.md) says how it works.
+
+```bash
+cd website
+npm ci
+npm run dev       # look at it while you work
+npm run deploy    # builds it and replaces the live site
+```
+
+- **Deploy only when your task asks for it.** `npm run deploy` publishes whatever is in your worktree, committed or not. Nothing deploys by itself, and a new release of the app needs no deploy.
+- The deploy signs in to Cloudflare with `~/.config/.wrangler/stretchedx.env` on the maintainer's computer. It holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Never print it, copy it into the repository or commit it. If it is missing or refused, ask the maintainer.
+
 ## Architecture Rules
 
 - **Platforms and vendors stay behind their seams.** Displays go through `DisplayBackend` in `src/backend/mod.rs`, graphics drivers through `ScalingDriver` in `src/backend/scaling.rs`. The service, the automation engine and the window ask for capabilities. They do not check for an operating system or a vendor to decide what a game's settings can do. Help texts may name a vendor.
@@ -112,3 +126,17 @@ Read [ui-direction.md](docs/design/ui-direction.md) before you change the window
 - Commit, push, open a pull request or merge only when your task asks for it. Otherwise leave the work in its worktree and give its path and branch.
 - A pull request says what changes for the player, how it works where that is not obvious, what was tested and on which system, and what was not. Add a picture when the window changes.
 - It is ready to merge when CI is green on its last commit and every review comment is fixed or answered. If a rerun was needed to turn CI green, say so.
+
+### Signing keys
+
+The maintainer's computer has the private keys for updates. When a release needs them, look here before you ask for them:
+
+| Key | File | Secret on GitHub |
+| --- | --- | --- |
+| Releases | `~/.config/stretchedx-release/update-signing-key.pem` | `UPDATE_SIGNING_KEY` in `production` |
+| Pre-releases | `~/stretchedx-prerelease-signing-key.pem` | `PRERELEASE_SIGNING_KEY` in `prerelease` |
+
+- Before a release, check that both secrets are there: `gh secret list --env production` and `gh secret list --env prerelease`. If one is missing and the release was asked for, store it yourself with `scripts/release/setup-repository.sh`, from a worktree at `origin/develop`. It checks both keys before it changes anything, and also sets the repository's settings again.
+- Never print, copy or commit a private key, and never make a new one because a file is missing. Ask instead.
+- Approving `production` is always left to the maintainer.
+- When a key moves, change this table.

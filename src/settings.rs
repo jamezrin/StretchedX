@@ -86,6 +86,10 @@ pub struct AppSettings {
     /// someone who asked.
     #[serde(default)]
     pub show_on_discord: bool,
+    /// Programs that someone only looks into for a moment, so going there is not leaving a game.
+    /// Well-known screenshot tools count without being named here.
+    #[serde(default)]
+    pub ignored_programs: Vec<String>,
     #[serde(default)]
     pub restore_shortcut: Option<RestoreShortcut>,
     #[serde(default)]
@@ -122,6 +126,7 @@ impl Default for AppSettings {
             look_for_updates: false,
             prereleases: false,
             show_on_discord: false,
+            ignored_programs: Vec::new(),
             restore_shortcut: None,
             user_pause: None,
         }

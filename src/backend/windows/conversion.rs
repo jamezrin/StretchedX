@@ -387,6 +387,18 @@ pub fn refused_switch(game_size: Size, output: ModeCandidate, platform_code: i64
     )
 }
 
+/// Windows refused a game size that it does not list for the monitor either.
+pub fn refused_unlisted_size(game_size: Size, platform_code: i64) -> AppError {
+    AppError::backend(
+        "unlisted_game_size",
+        format!(
+            "Windows does not list {} × {} for this monitor, and does not accept it. The screen was not changed.",
+            game_size.width, game_size.height,
+        ),
+        Some(platform_code),
+    )
+}
+
 fn rounded_hertz(millihertz: u32) -> u32 {
     millihertz.saturating_add(500) / 1_000
 }

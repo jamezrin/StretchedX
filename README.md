@@ -15,7 +15,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor on Linux, and editing Steam's `localconfig.vdf`.
 
 ## Install
 
@@ -106,7 +106,9 @@ The screen changes when any of those programs starts and changes back when the l
 
 **Your games show the icon of their program.** With several programs, it is the first one that has an icon. Stretched X takes it from the file you choose or from the Steam game's folder, and otherwise asks Windows once where the program is when it switches for the game. So a program whose name you typed gets its icon the first time you play. A Steam game whose program has no icon shows the one from Steam's list, and without any icon there is a tile with the first letter of the name.
 
-**For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
+**For another stretched size,** choose **Custom**. The list has the popular ones for your monitor, such as 1728 × 1080, 1566 × 1080 and 1440 × 1080 at 1080p. You can also type any size, such as `1600x1080`, or a shape, such as `1.45:1`. A shape becomes the largest size that fits your monitor.
+
+**Your monitor does not have to list the size.** Such a size may not work properly, so Stretched X asks first: **Cancel**, **Continue** or **Test for 15 seconds**. On NVIDIA and AMD cards it adds the size to the driver when the game's settings go on, and removes it when your desktop comes back. A size you added yourself stays. If the driver can't be reached, Stretched X asks Windows to try the size anyway.
 
 **To restore the desktop from a game**, open **Settings → Restore desktop shortcut** and choose **Ctrl+Alt+R**, **Ctrl+Shift+F11** or **Ctrl+Alt+Home**. The shortcut is off by default. It works while Stretched X runs, even with its window closed. If another app already uses a combination, your previous choice stays in place. Choose **Off** to release it.
 
@@ -121,14 +123,14 @@ The screen changes when any of those programs starts and changes back when the l
 
 **Color vibrance can change with the game.** On NVIDIA and AMD cards, **Vibrance** offers one-click presets (`50%` is neutral, `100%` is maximum boost) plus **Custom** for any percentage from `0%` to `100%`, and previews the change on the test card's color bars. Leave it on **Unchanged** to keep your desktop's vibrance, or leave **Shape** on **Native** if you only want vibrance for a game. Your own vibrance setting comes back with your desktop.
 
-**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window on the game's monitor, your desktop comes back after about a second, and the game's settings are on again when you return. A window on another monitor changes nothing: the game's screen stays as it is while you are there. Alt+Tab, the taskbar and the Start menu change nothing either, until you pick a window. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
+**A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window on the game's monitor, your desktop comes back after about a second, and the game's settings are on again when you return. A window on another monitor changes nothing: the game's screen stays as it is while you are there. Alt+Tab, the taskbar and the Start menu change nothing either, until you pick a window. The same goes for well-known screenshot tools, such as Snipping Tool, Game Bar, ShareX and Greenshot. Add any other program that should not count under **Settings → Programs to ignore**. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
 
 ## Linux: launch options for Steam
 
 You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `-H`, `-f` and `-S`; older versions without `-S` cannot do this.
 
 1. Select **Add game** and pick an installed Steam game.
-2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
+2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`, or type a shape, such as `1.45:1`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
 3. Select **Copy launch options**.
 4. In Steam, open the game's **Properties → General → Launch Options** and paste the text.
 5. Select **Launch game** or start it in Steam. Stretched X reads the latest saved settings each time, even with its window closed.
@@ -162,14 +164,14 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 - **Opening it again** shows the window that is already there. There is never a second copy.
 - **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
 - **Settings → Switching history** shows the last 50 events while Stretched X runs, newest first. When you use monitor switching, you can see which games it detected, when it changed the screen or put it back, and what happened with the graphics driver. **Clear history** removes the entries. They also disappear when you quit.
-- **Settings → Show my game on Discord** lets others see, for example, `Rust with Stretched X` and the size you play at, while a game's settings are on. It is an entry of its own, so what Discord shows about the game itself stays. Discord decides which of them comes first. It is off by default, and is only there where Stretched X switches the monitor.
+- **Settings → Show my game on Discord** lets others see, for example, `Rust with Stretched X`, the size you play at and the game's cover from Steam, while a game's settings are on. Other games get the Stretched X icon. It is an entry of its own, so what Discord shows about the game itself stays. Discord decides which of them comes first. It is off by default, and is only there where Stretched X switches the monitor.
 - **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
 
 ## Privacy
 
 - There is no account, no cloud service and no telemetry.
 - Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version, and for the list of releases if you turned on **Include pre-releases**. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
-- If you turn on **Show my game on Discord**, Stretched X tells the Discord app on your PC the name and size of the game that is on. Discord then shows that to others over the network, as your Discord privacy settings allow. Without it, Discord is told nothing.
+- If you turn on **Show my game on Discord**, Stretched X tells the Discord app on your PC the name and size of the game that is on, and the web address of its cover at Steam or of the Stretched X icon at GitHub. Stretched X does not load that picture, Discord does. Discord then shows that to others over the network, as your Discord privacy settings allow. Without it, Discord is told nothing.
 - An update is only used if it has this project's signature.
 - Games, their icons, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
 - Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.
@@ -187,6 +189,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   launch.rs        Steam wrapper and standalone game launches
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
+    sizes.rs       the seam for adding sizes to the driver, with an adapter each for NVIDIA and AMD
     hdr.rs         saves and restores the HDR setting for each monitor
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
@@ -205,6 +208,7 @@ Each backend reports what it can do, and the window only offers that.
 
 - On Windows, switching and restoring work on one tested PC. The [hardware checklist](docs/testing/windows-displayconfig.md) has not been run yet.
 - Scaling in the driver was tried on one NVIDIA card and on no AMD card. Two AMD monitors with the same name cannot be told apart, so they are left alone.
+- Adding a size to the driver has not been tried on a real NVIDIA or AMD card yet. The driver or the monitor may refuse a size.
 - Steam only names a launcher for some games. When Stretched X cannot tell which program is the game, start the game or choose its `.exe` once.
 - On GNOME, switching was tried on virtual monitors with Mutter 46 and the current one, not on a real monitor or with a real game. Whether the picture is stretched is up to the monitor and the graphics driver.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
@@ -231,4 +235,5 @@ Stretched X is free software: you can redistribute it and change it under the te
 - [Linux and Gamescope](docs/testing/linux-gamescope.md)
 - [Switching on GNOME](docs/testing/linux-gnome.md)
 - [Third-party licences](THIRD-PARTY-LICENCES.md)
+- [The website](website/README.md)
 - From v0.1, before the move to GPUI: [design](docs/superpowers/specs/2026-08-26-v0.1-design.md), [plan](docs/superpowers/plans/2026-08-26-v0.1.md) and [verification](docs/testing/v0.1-verification.md)

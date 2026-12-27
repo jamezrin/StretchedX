@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use stretchedx_lib::integrations::{steam::SteamGame, steam_program::find_program};
+use stretchedx_lib::integrations::{
+    steam::SteamGame, steam_icon::cover_address, steam_program::find_program,
+};
 use tempfile::{TempDir, tempdir};
 
 /// A value in Steam's cache.
@@ -16,7 +18,7 @@ enum Value {
 }
 use Value::{Number, Object, Text};
 
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 18] = [
     "appinfo",
     "config",
     "launch",
@@ -28,6 +30,13 @@ const NAMES: [&str; 11] = [
     "osarch",
     "betakey",
     "ownsdlc",
+    "common",
+    "library_assets_full",
+    "library_capsule",
+    "image",
+    "header_image",
+    "english",
+    "german",
 ];
 
 fn write_value(file: &mut Vec<u8>, value: &Value) {
@@ -52,15 +61,21 @@ fn write_value(file: &mut Vec<u8>, value: &Value) {
 
 /// Steam's cache with these launch options for each app.
 fn cache(apps: Vec<(u32, Vec<Value>)>) -> Vec<u8> {
+    let apps = apps.into_iter().map(|(app_id, options)| {
+        let launch = Object(["0", "1"].into_iter().zip(options).collect());
+        (app_id, vec![("config", Object(vec![("launch", launch)]))])
+    });
+    cache_of(apps.collect())
+}
+
+/// Steam's cache with this about each app.
+fn cache_of(apps: Vec<(u32, Vec<(&'static str, Value)>)>) -> Vec<u8> {
     let mut file = 0x0756_4429_u32.to_le_bytes().to_vec();
     file.extend(1_u32.to_le_bytes());
     file.extend([0; 8]);
-    for (app_id, options) in apps {
-        let launch = Object(["0", "1"].into_iter().zip(options).collect());
-        let config = Object(vec![("launch", launch)]);
+    for (app_id, info) in apps {
         let mut app = vec![0; 60];
-        let info = Object(vec![("config", config)]);
-        write_value(&mut app, &Object(vec![("appinfo", info)]));
+        write_value(&mut app, &Object(vec![("appinfo", Object(info))]));
         file.extend(app_id.to_le_bytes());
         file.extend((app.len() as u32).to_le_bytes());
         file.extend(app);
@@ -214,4 +229,51 @@ fn does_without_a_cache_it_cannot_read() {
         let steam = Steam::with(&["game.exe"]).cached(cache);
         assert_eq!(steam.program().as_deref(), Some("game.exe"));
     }
+}
+
+fn cover(common: Vec<(&'static str, Value)>) -> Option<String> {
+    let steam = Steam::with(&[]).cached(cache_of(vec![(7, vec![("common", Object(common))])]));
+    cover_address(&[PathBuf::from("nowhere"), steam.0.path().to_owned()], 7)
+}
+
+fn library(files: Vec<(&'static str, Value)>) -> (&'static str, Value) {
+    let capsule = Object(vec![("image", Object(files))]);
+    (
+        "library_assets_full",
+        Object(vec![("library_capsule", capsule)]),
+    )
+}
+
+fn header() -> (&'static str, Value) {
+    let files = vec![("english", Text("0a1b/header.jpg"))];
+    ("header_image", Object(files))
+}
+
+#[test]
+fn a_cover_is_where_steam_says_it_is() {
+    const FOLDER: &str = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/7";
+    let german = ("german", Text("2c3d/german.jpg"));
+    let english = ("english", Text("2c3d/library_capsule.jpg"));
+
+    assert_eq!(
+        cover(vec![header(), library(vec![german, english])]),
+        Some(format!("{FOLDER}/2c3d/library_capsule.jpg"))
+    );
+    let german = ("german", Text("2c3d/german.jpg"));
+    assert_eq!(
+        cover(vec![library(vec![german])]),
+        Some(format!("{FOLDER}/2c3d/german.jpg"))
+    );
+    assert_eq!(
+        cover(vec![header()]),
+        Some(format!("{FOLDER}/0a1b/header.jpg"))
+    );
+}
+
+#[test]
+fn a_game_without_a_usable_cover_has_no_address() {
+    assert_eq!(cover(Vec::new()), None);
+    assert_eq!(cover(vec![library(vec![("english", Text(""))])]), None);
+    assert_eq!(cover(vec![library(vec![("english", Text("a b?c"))])]), None);
+    assert_eq!(cover_address(&[PathBuf::from("nowhere")], 7), None);
 }
