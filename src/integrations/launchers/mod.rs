@@ -281,3 +281,4 @@ fn gog_info(dir: &Path, id: &str) -> Option<(String, Option<String>)> {
     };
     Some((info["name"].as_str()?.into(), program))
 }
+pub mod windows;
