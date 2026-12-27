@@ -1190,6 +1190,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         switch_desktop: true,
         run_unseen: true,
         look_for_updates: true,
+        prereleases: true,
         show_on_discord: true,
         restore_shortcut: Some(stretchedx_lib::settings::RestoreShortcut::CtrlAltR),
         user_pause: None,

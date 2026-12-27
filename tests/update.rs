@@ -22,6 +22,11 @@ const NEW: &[u8] = b"the new program";
 fn serve(files: HashMap<String, Vec<u8>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
+    serve_on(listener, files);
+    address
+}
+
+fn serve_on(listener: TcpListener, files: HashMap<String, Vec<u8>>) {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -40,16 +45,24 @@ fn serve(files: HashMap<String, Vec<u8>>) -> String {
             let _ = stream.write_all(body);
         }
     });
-    address
 }
 
 fn signer() -> SigningKey {
     SigningKey::from_bytes(&[1; 32])
 }
 
+/// Signs pre-releases.
+fn tester() -> SigningKey {
+    SigningKey::from_bytes(&[3; 32])
+}
+
 fn signed(payload: &Value) -> Vec<u8> {
+    signed_by(&signer(), payload)
+}
+
+fn signed_by(key: &SigningKey, payload: &Value) -> Vec<u8> {
     let payload = payload.to_string();
-    let signature = STANDARD.encode(signer().sign(payload.as_bytes()).to_bytes());
+    let signature = STANDARD.encode(key.sign(payload.as_bytes()).to_bytes());
     json!({ "payload": payload, "signature": signature })
         .to_string()
         .into_bytes()
@@ -74,7 +87,10 @@ impl Setup {
             feed: format!("{address}/latest.json"),
             key: STANDARD.encode(signer().verifying_key().to_bytes()),
             platform: "linux-x64",
+            list: format!("{address}/releases"),
+            prerelease_key: STANDARD.encode(tester().verifying_key().to_bytes()),
             version: "1.2.0",
+            build: None,
             program: running,
         };
         Self { folder, updater }
@@ -118,7 +134,7 @@ fn offer(version: &str) -> Offer {
 
 impl Offer {
     fn look(self) -> Option<Release> {
-        Setup::new(self.0, NEW).updater.look().unwrap()
+        Setup::new(self.0, NEW).updater.look(false).unwrap()
     }
 }
 
@@ -128,9 +144,10 @@ fn the_app_reads_what_the_release_script_writes() {
     let mut setup = Setup::new(made["feed"].to_string().into_bytes(), NEW);
     setup.updater.key = made["key"].as_str().unwrap().into();
 
-    let release = setup.updater.look().unwrap().unwrap();
+    let release = setup.updater.look(false).unwrap().unwrap();
 
     assert_eq!(release.version, "9.8.7");
+    assert!(!release.prerelease);
     assert_eq!(
         release.page,
         "https://github.com/jamezrin/StretchedX/releases/tag/v9.8.7"
@@ -170,7 +187,7 @@ fn nothing_without_the_projects_signature_is_believed() {
     for file in [changed, unsigned] {
         let error = Setup::new(file.to_string().into_bytes(), NEW)
             .updater
-            .look()
+            .look(false)
             .unwrap_err();
         assert_eq!(error.code(), "update_not_signed");
     }
@@ -178,7 +195,7 @@ fn nothing_without_the_projects_signature_is_believed() {
     let mut other = Setup::new(good.to_string().into_bytes(), NEW);
     other.updater.key =
         STANDARD.encode(SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes());
-    let error = other.updater.look().unwrap_err();
+    let error = other.updater.look(false).unwrap_err();
     assert_eq!(error.code(), "update_not_signed");
 }
 
@@ -187,7 +204,7 @@ fn a_missing_release_and_a_missing_connection_are_told_apart() {
     let mut setup = Setup::new(Vec::new(), NEW);
     setup.updater.feed = setup.updater.feed.replace("latest", "other");
     assert_eq!(
-        setup.updater.look().unwrap_err().code(),
+        setup.updater.look(false).unwrap_err().code(),
         "update_not_published"
     );
     // Nobody listens on a port that was just given back.
@@ -197,7 +214,7 @@ fn a_missing_release_and_a_missing_connection_are_told_apart() {
         .port();
     setup.updater.feed = format!("http://127.0.0.1:{port}/latest.json");
     assert_eq!(
-        setup.updater.look().unwrap_err().code(),
+        setup.updater.look(false).unwrap_err().code(),
         "update_unreachable"
     );
 }
@@ -255,5 +272,171 @@ fn an_update_that_was_never_used_is_deleted_at_the_next_start() {
 
     update::clean_up(&setup.program());
 
+    assert_eq!(setup.files(), ["stretchedx.exe"]);
+}
+
+/// The version and the build of something that was built.
+type Built = (&'static str, u64);
+
+/// What someone who runs `running` is offered, as its version, its build and whether it is a
+/// pre-release.
+fn offered(
+    running: (&'static str, Option<u64>),
+    released: Built,
+    candidates: &[Built],
+    include: bool,
+) -> Option<(String, String, bool)> {
+    let payload = |(version, build): Built| {
+        json!({
+            "version": version,
+            "build": build,
+            "page": "",
+            "programs": { "linux-x64": { "url": build.to_string(), "size": 1, "sha256": "" } },
+        })
+    };
+    let mut files = HashMap::from([("/latest.json".into(), signed(&payload(released)))]);
+    for candidate in candidates {
+        let file = signed_by(&tester(), &payload(*candidate));
+        files.insert(format!("/{}", candidate.0), file);
+    }
+    let listing = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listing.local_addr().unwrap());
+    let candidates = candidates.iter().map(|(version, _)| {
+        json!({ "tag_name": format!("v{version}"), "prerelease": true, "assets": [
+            { "name": "SHA256SUMS", "browser_download_url": "" },
+            { "name": "prerelease.json", "browser_download_url": format!("{address}/{version}") },
+        ]})
+    });
+    // One that is out already, and one that was never signed for the app.
+    let others = [
+        json!({ "tag_name": "v99.0.0", "prerelease": true, "assets": [] }),
+        json!({ "tag_name": "v98.0.0", "prerelease": false, "assets": [
+            { "name": "prerelease.json", "browser_download_url": "" },
+        ]}),
+    ];
+    let list: Vec<_> = others.into_iter().chain(candidates).collect();
+    files.insert("/releases".into(), json!(list).to_string().into_bytes());
+    serve_on(listing, files);
+    let mut setup = Setup::new(Vec::new(), NEW);
+    setup.updater.feed = format!("{address}/latest.json");
+    setup.updater.list = format!("{address}/releases");
+    (setup.updater.version, setup.updater.build) = running;
+    let release = setup.updater.look(include).unwrap()?;
+    Some((release.version, release.program.url, release.prerelease))
+}
+
+fn found(version: &str, build: u64, prerelease: bool) -> Option<(String, String, bool)> {
+    Some((version.into(), build.to_string(), prerelease))
+}
+
+#[test]
+fn only_those_who_want_pre_releases_are_offered_them() {
+    let running = ("1.1.0", Some(10));
+    let released = ("1.1.0", 10);
+    let candidates = [("1.2.0", 20)];
+
+    assert_eq!(offered(running, released, &candidates, false), None);
+    assert_eq!(
+        offered(running, released, &candidates, true),
+        found("1.2.0", 20, true)
+    );
+}
+
+#[test]
+fn a_pre_release_moves_on_to_the_next_one_of_its_version() {
+    let released = ("1.1.0", 10);
+    let running = ("1.2.0", Some(20));
+
+    assert_eq!(
+        offered(running, released, &[("1.2.0", 21)], true),
+        found("1.2.0", 21, true)
+    );
+    for build in [19, 20] {
+        assert_eq!(offered(running, released, &[("1.2.0", build)], true), None);
+    }
+}
+
+#[test]
+fn a_pre_release_moves_on_to_the_release_of_its_version() {
+    let running = ("1.2.0", Some(20));
+    for include in [true, false] {
+        // An older run that was started again can leave a release with the lower number.
+        for build in [19, 21] {
+            assert_eq!(
+                offered(running, ("1.2.0", build), &[], include),
+                found("1.2.0", build, false)
+            );
+        }
+        // The release is the last candidate itself.
+        assert_eq!(offered(running, ("1.2.0", 20), &[], include), None);
+    }
+}
+
+#[test]
+fn a_pre_release_moves_on_to_whatever_has_the_highest_version() {
+    let running = ("1.2.0", Some(20));
+
+    assert_eq!(
+        offered(running, ("1.3.0", 30), &[("1.2.0", 21)], true),
+        found("1.3.0", 30, false)
+    );
+    assert_eq!(
+        offered(
+            running,
+            ("1.2.0", 21),
+            &[("1.2.1", 31), ("1.10.0", 30)],
+            true
+        ),
+        found("1.10.0", 30, true)
+    );
+    // What is out goes before a candidate of the same version that is still listed.
+    assert_eq!(
+        offered(running, ("1.3.0", 30), &[("1.3.0", 31)], true),
+        found("1.3.0", 30, false)
+    );
+    assert_eq!(offered(running, ("1.1.0", 40), &[], true), None);
+}
+
+#[test]
+fn a_program_that_someone_built_is_not_replaced_by_the_same_version() {
+    let running = ("1.2.0", None);
+
+    assert_eq!(
+        offered(running, ("1.2.0", 20), &[("1.2.0", 21)], true),
+        None
+    );
+}
+
+#[test]
+fn the_key_for_pre_releases_cannot_sign_a_release() {
+    let payload = json!({ "version": "9.0.0", "page": "", "programs": {} });
+    let setup = Setup::new(signed_by(&tester(), &payload), NEW);
+
+    let error = setup.updater.look(false).unwrap_err();
+
+    assert_eq!(error.code(), "update_not_signed");
+}
+
+#[test]
+fn a_release_is_still_offered_when_the_list_cannot_be_read() {
+    // The server has no list.
+    let setup = Setup::new(offer("1.10.0").0, NEW);
+    assert!(setup.updater.look(true).unwrap().is_some());
+
+    let setup = Setup::new(offer("1.2.0").0, NEW);
+    assert!(setup.updater.look(true).is_err());
+}
+
+#[test]
+fn a_pre_release_that_was_replaced_since_says_so() {
+    let setup = Setup::new(Vec::new(), b"a newer build");
+    let mut release = setup.release();
+    release.prerelease = true;
+    let error = setup.updater.download(&release).unwrap_err();
+    assert_eq!(error.code(), "update_replaced");
+
+    release.program.url.push_str("-gone");
+    let error = setup.updater.download(&release).unwrap_err();
+    assert_eq!(error.code(), "update_replaced");
     assert_eq!(setup.files(), ["stretchedx.exe"]);
 }

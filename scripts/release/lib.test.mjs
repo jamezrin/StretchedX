@@ -110,8 +110,12 @@ test("a release has exactly its own files", () => {
   assert.throws(() => checkAssets([...names, "notes.txt"], "1.2.3"), /not part/);
 });
 
-test("the program's key is a real one", () => {
-  assert.equal(Buffer.from(file("src/update/public-key.txt").trim(), "base64").length, 32);
+test("the program's keys are real and differ", () => {
+  const keys = ["public-key.txt", "prerelease-public-key.txt"].map((name) =>
+    file(`src/update/${name}`).trim(),
+  );
+  for (const key of keys) assert.equal(Buffer.from(key, "base64").length, 32);
+  assert.notEqual(keys[0], keys[1]);
 });
 
 // tests/update.rs reads the same file, so the app and this script cannot drift apart. After a wanted
@@ -126,6 +130,7 @@ test("the feed is what the app's tests read", () => {
   const privateKey = key.export({ format: "pem", type: "pkcs8" });
   const made = feed({
     version: "9.8.7",
+    build: "202701020304",
     repository: "jamezrin/StretchedX",
     changelog: [{ version: "9.8.7", description: "Hello.", changes }],
     programs: { "windows-x64": Buffer.from("windows"), "linux-x64": Buffer.from("linux") },
@@ -148,4 +153,8 @@ test("a feed is only made with every program", () => {
   assert(verify(null, Buffer.from(payload), open, Buffer.from(signature, "base64")));
   const half = { "windows-x64": Buffer.from("w") };
   assert.throws(() => feed({ ...common, changelog, programs: half }), /linux-x64/);
+  assert.throws(() => feed({ ...common, changelog, programs, build: "" }), /number of a build/);
+  assert.throws(() => feed({ ...common, changelog: [], programs }), /no changelog entry/);
+  const candidate = JSON.parse(feed({ ...common, changelog: [], programs, pending: true }));
+  assert.deepEqual(JSON.parse(candidate.payload).notes.changes, []);
 });

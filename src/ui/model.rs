@@ -95,8 +95,8 @@ pub type RegisterShortcut =
 pub type ChooseProgram =
     Rc<dyn Fn(&Window, Option<u32>) -> BoxFuture<'static, Result<Option<Program>, AppError>>>;
 
-/// Finds the newest release, if it is newer than this one.
-pub type LookForRelease = Arc<dyn Fn() -> Result<Option<Release>, AppError> + Send + Sync>;
+/// Finds the newest release, if it is newer than this one. Told whether pre-releases count.
+pub type LookForRelease = Arc<dyn Fn(bool) -> Result<Option<Release>, AppError> + Send + Sync>;
 
 /// Makes a release ready to take the place of this one when the app ends.
 pub type DownloadRelease = Arc<dyn Fn(&Release) -> Result<(), AppError> + Send + Sync>;
@@ -856,6 +856,15 @@ impl Model {
         cx.notify();
     }
 
+    /// Whether pre-releases are offered too. What was found before is no answer to that any more.
+    pub fn set_prereleases(&mut self, wanted: bool, cx: &mut Context<Self>) {
+        if matches!(self.update, Update::None | Update::Available(_)) {
+            self.update = Update::Unknown;
+        }
+        self.looked_for_update = None;
+        self.change_settings(|settings| settings.prereleases = wanted, cx);
+    }
+
     /// The changes that are not on disk yet.
     fn unsaved(&self) -> impl Iterator<Item = Unsaved> {
         let profiles = self.profiles.iter();
@@ -1422,11 +1431,17 @@ impl Model {
             return;
         }
         let look = updates.look.clone();
+        let prereleases = self.settings.prereleases;
         let before = std::mem::replace(&mut self.update, Update::Looking);
         self.looked_for_update = Some(Instant::now());
         cx.notify();
-        let work = self.runtime.spawn_blocking(move || look());
+        let work = self.runtime.spawn_blocking(move || look(prereleases));
         self.then(cx, work, move |model, found, cx| {
+            if model.settings.prereleases != prereleases {
+                model.update = Update::Unknown;
+                model.look_for_release(asked, cx);
+                return;
+            }
             match found.unwrap_or_else(|error| Err(stopped(&error))) {
                 Ok(release) => {
                     model.update = release.map_or(Update::None, Update::Available);
@@ -1459,10 +1474,11 @@ impl Model {
         let work = self.runtime.spawn_blocking(move || download(&wanted));
         self.then(cx, work, move |model, done, cx| {
             let done = done.unwrap_or_else(|error| Err(stopped(&error)));
-            model.update = if done.is_ok() {
-                Update::Ready(release)
-            } else {
-                Update::Available(release)
+            model.update = match &done {
+                Ok(()) => Update::Ready(release),
+                // Trying the same one again would never work.
+                Err(error) if error.code() == "update_replaced" => Update::Unknown,
+                Err(_) => Update::Available(release),
             };
             model.settled(done, Origin::Action, cx);
         });

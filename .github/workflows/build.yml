@@ -12,6 +12,10 @@ on:
         description: The version of a release candidate. Everything else keeps the committed one.
         type: string
         default: ""
+      build:
+        description: The number that tells this candidate from others of its version.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -99,6 +103,8 @@ jobs:
         run: node scripts/release/cli.mjs prepare --version "$VERSION"
 
       - name: Build the program
+        env:
+          STRETCHEDX_BUILD: ${{ inputs.build }}
         run: cargo build --locked --release
 
       - name: Put it into the files of a release

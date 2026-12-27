@@ -24,9 +24,11 @@ Download the newest version from the [releases](https://github.com/jamezrin/Stre
 - **Windows:** get the file that ends in `-windows-x64-setup.exe` and run it. It installs Stretched X for you alone, needs no administrator rights and adds it to the Start menu. It is not signed for Windows, so SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**. If you would rather not install anything, unpack the file that ends in `-windows-x64.zip` to a folder of your own and start `stretchedx.exe`.
 - **Linux:** get the file that ends in `-linux-x64.tar.gz`, unpack it to a folder of your own, such as `~/.local/opt`, and start `stretchedx`. It needs glibc 2.39 or newer, which is in Ubuntu 24.04 and everything of about that age.
 
-The files that end in `.update` are for the app itself. You do not need them.
+The files that end in `.update` or `.json` are for the app itself. You do not need them.
 
 **To remove it** on Windows, quit Stretched X first and then uninstall it in Windows' settings. Your games and settings are kept in `%APPDATA%\com.jamezrin.stretchedx`; delete that folder too if you do not want them.
+
+**To try new versions early,** turn on **Include pre-releases** in **Settings**. Stretched X then also offers pre-releases, each newer build of them, and every finished version. If you turn it off again you keep the pre-release you have until a finished version takes its place.
 
 **To update,** open **Settings** and select **Check for updates**. Stretched X shows what is new, downloads the new version, and starts again as that version when you tell it to. While a game's settings are on, the restart waits. If the program is in a folder where you may not change files, such as `Program Files`, replace it by hand. What changed in each version is in the [releases](https://github.com/jamezrin/StretchedX/releases) and in [`changelog.json`](changelog.json).
 
@@ -166,7 +168,7 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 ## Privacy
 
 - There is no account, no cloud service and no telemetry.
-- Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
+- Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version, and for the list of releases if you turned on **Include pre-releases**. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
 - If you turn on **Show my game on Discord**, Stretched X tells the Discord app on your PC the name and size of the game that is on. Discord then shows that to others over the network, as your Discord privacy settings allow. Without it, Discord is told nothing.
 - An update is only used if it has this project's signature.
 - Games, their icons, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.

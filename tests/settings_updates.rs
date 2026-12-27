@@ -42,6 +42,7 @@ fn release() -> Release {
             size: 0,
             sha256: String::new(),
         },
+        prerelease: false,
     }
 }
 
@@ -62,7 +63,7 @@ fn github(
     let looks: Answers<Option<Release>> = Arc::new(Mutex::new(looks));
     let downloads: Answers<()> = Arc::new(Mutex::new(downloads));
     let updates = Updates {
-        look: Arc::new(move || {
+        look: Arc::new(move |_| {
             count.fetch_add(1, Ordering::Relaxed);
             looks.lock().unwrap().remove(0)
         }),
@@ -254,4 +255,82 @@ async fn a_program_that_cannot_update_itself_does_not_offer_it(cx: &mut TestAppC
     let mut view = settings(&screen, cx).await;
 
     assert!(!view.has("check-updates") && !view.has("look-for-updates"));
+}
+
+#[gpui::test]
+async fn pre_releases_are_only_looked_for_when_the_switch_is_on(cx: &mut TestAppContext) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let told = asked.clone();
+    let updates = Updates {
+        look: Arc::new(move |prereleases| {
+            told.lock().unwrap().push(prereleases);
+            Ok(prereleases.then(|| Release {
+                prerelease: true,
+                ..release()
+            }))
+        }),
+        download: Arc::new(|_| Err(AppError::validation("update_replaced", "gone"))),
+    };
+    let system = System {
+        updates: Some(updates),
+        ..support::system()
+    };
+    let screen = open_with(system, FakeBackend::default(), Vec::new(), cx).await;
+    settings(&screen, cx).await.press("check-updates");
+    let mut view = screen
+        .see(cx, |view| view.says_exactly("You have the newest version."))
+        .await;
+
+    // What was said before is no answer any more.
+    view.press("prereleases");
+    let mut view = screen
+        .see(cx, |view| !view.says("You have the newest version."))
+        .await;
+    view.press("check-updates");
+    let mut view = screen.see(cx, |view| view.has("download-update")).await;
+    assert!(view.says_exactly("Pre-release 9.8.7 is available."));
+    assert_eq!(*asked.lock().unwrap(), [false, true]);
+    screen.until(cx, |model| !model.saving()).await;
+    let file = std::fs::read_to_string(screen.folder.path().join("settings.json")).unwrap();
+    assert!(file.contains("\"prereleases\": true"));
+
+    // It cannot be downloaded any more, so the next step is to look again.
+    view.press("download-update");
+    let mut view = screen.see(cx, |view| view.has("problem")).await;
+    assert!(view.the("Alert").contains("Check for updates again"));
+    view.press("check-updates");
+    let mut view = screen.see(cx, |view| view.has("download-update")).await;
+
+    view.press("prereleases");
+    let mut view = screen.see(cx, |view| view.has("check-updates")).await;
+    assert!(!view.has("update-available"));
+}
+
+#[gpui::test]
+async fn an_answer_from_before_the_switch_was_used_does_not_count(cx: &mut TestAppContext) {
+    let (answer, answers) = std::sync::mpsc::channel::<()>();
+    let answers = Mutex::new(answers);
+    let updates = Updates {
+        look: Arc::new(move |prereleases| {
+            if prereleases {
+                let _ = answers.lock().unwrap().recv();
+            }
+            Ok(prereleases.then(release))
+        }),
+        download: Arc::new(|_| Ok(())),
+    };
+    let system = System {
+        updates: Some(updates),
+        ..support::system()
+    };
+    let screen = open_with(system, FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx).await;
+    view.press("prereleases");
+    view.press("check-updates");
+    view.press("prereleases");
+    answer.send(()).unwrap();
+
+    screen
+        .until(cx, |model| *model.update_state() == Update::None)
+        .await;
 }

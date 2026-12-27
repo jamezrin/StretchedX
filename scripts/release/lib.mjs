@@ -161,14 +161,19 @@ export function publicKey(privateKey) {
 
 /**
  * The latest.json that src/update/feed.rs reads. The signature is for the exact text of the payload,
- * and covers the programs through their hashes. `programs` has the bytes by platform.
+ * and covers the programs through their hashes. `programs` has the bytes by platform. `build` tells
+ * apart what was built as the same version. `pending` allows a candidate without notes.
  */
-export function feed({ version, repository, changelog, programs, privateKey }) {
-  const entry = changelog.find((item) => item.version === checked(version));
+export function feed({ version, build, repository, changelog, programs, privateKey, pending = false }) {
+  const written = changelog.find((item) => item.version === checked(version));
+  const entry = written ?? (pending ? { changes: [] } : undefined);
   if (!entry) throw new Error(`there is no changelog entry for ${version}`);
   const page = `https://github.com/${repository}/releases`;
+  if (build !== undefined && !/^[1-9]\d{0,14}$/.test(build))
+    throw new Error(`${build} is not the number of a build`);
   const payload = JSON.stringify({
     version,
+    ...(build === undefined ? {} : { build: Number(build) }),
     page: `${page}/tag/v${version}`,
     notes: { description: entry.description ?? null, changes: entry.changes },
     programs: Object.fromEntries(
