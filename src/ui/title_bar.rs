@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::{
-    controls::{Lines, Press, button, chevron, drawing, primary},
+    controls::{Lines, Press, button, chevron, drawing, in_title_bar, primary},
     model::Command,
     shell::{Menu, Shell},
     theme::{self, INK, LINE, RAIL, RAISE, SOFT, STRONG},
@@ -73,7 +73,7 @@ impl Shell {
                     )
             });
         let restore = status.and_then(restore_action).map(|action| {
-            primary("restore", restore_label(action))
+            in_title_bar(primary("restore", restore_label(action)))
                 .flex_none()
                 .h(px(28.))
                 .mx(px(8.))
@@ -83,7 +83,7 @@ impl Shell {
                     cx.listener(|shell, _, window, cx| shell.restore(window, cx)),
                 )
         });
-        let name = button("app-menu", "Stretched X")
+        let name = in_title_bar(button("app-menu", "Stretched X"))
             .aria_expanded(self.menu == Some(Menu::App))
             .gap(px(7.))
             .px(px(8.))
