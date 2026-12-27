@@ -11,7 +11,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | Platform | Support | What it does |
 | --- | --- | --- |
 | Windows 10 and 11 | Release target | Reads, changes and restores the monitor setup through Windows' own DisplayConfig. Switching for a game and restoring afterwards work on the one PC tested so far. |
-| Current Linux, on Wayland or X11 | Release target | Finds your Steam games and prepares Gamescope launch options. |
+| Current Linux, on Wayland or X11 | Release target | Finds Steam, Heroic and Lutris games and prepares Gamescope launch options. |
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
@@ -83,7 +83,7 @@ The new game gets its own copy of the monitor, sizes, refresh rate and scaling. 
 
 ## Launch a game
 
-Select **Launch game** on its page. Steam games open through Steam. For other games, use **Choose program** if you have only told Stretched X which program to watch. **Change program** changes what starts. **Add argument** adds one argument at a time. Spaces stay inside the argument, so omit shell quotes. The game starts in its program’s folder.
+Select **Launch game** on its page. Games added from an installed library open through that launcher. For manually added games, use **Choose program** if you have only told Stretched X which program to watch. **Change program** changes what starts. **Add argument** adds one argument at a time. Spaces stay inside the argument, so omit shell quotes. The game starts in its program’s folder.
 
 On Windows and with GNOME monitor switching, the usual rules still decide when to switch and restore. Pausing switching leaves Gamescope alone. On Linux choose a native executable or an executable script for a standalone game. Steam handles Proton for Steam games.
 
@@ -95,7 +95,7 @@ Opening the preview leaves the desktop alone. Choose **Close** or press Escape t
 
 ## Windows: adding a game
 
-1. Select **Add game**. The list shows the programs that are running now and your installed Steam games. Type to search it.
+1. Select **Add game**. The list shows running programs and games installed with Steam, Epic Games, GOG Galaxy and Battle.net. Type to search it.
 2. Pick the game. If it is not listed, start it and come back, or select **Browse for its .exe**. This works for Battle.net, Ubisoft Connect, standalone games and anything else that runs as a program.
 3. Check the name, the program Stretched X watches for, and the shape or copied settings, then select **Add game**. For a Steam game that is not running, Stretched X fills in the program Steam starts, or the only one in the game's folder. If that is a launcher or there is any doubt, it asks you instead. A game can have several programs, such as a launcher and the game itself.
 4. On the game's page, select **Test for 15 seconds**. Your desktop comes back by itself. There is nothing else to turn on: the settings count from the next time the game starts.
@@ -125,6 +125,12 @@ The screen changes when any of those programs starts and changes back when the l
 
 **A game can have its settings only while it is in front.** On its page, choose **While it’s in front** next to **Settings on**. When you go to another window on the game's monitor, your desktop comes back after about a second, and the game's settings are on again when you return. A window on another monitor changes nothing: the game's screen stays as it is while you are there. Alt+Tab, the taskbar and the Start menu change nothing either, until you pick a window. The same goes for well-known screenshot tools, such as Snipping Tool, Game Bar, ShareX and Greenshot. Add any other program that should not count under **Settings → Programs to ignore**. The screen may go black for a moment each time. If you often leave the game only for a moment, turn on **Wait a few seconds when I change windows**: the screen then switches only after you have stayed in the other window, or back in the game, for about three seconds. The game's start and its end never wait. The standard is **While it runs**, which leaves your screen alone until the game closes.
 
+## [Installed games](docs/launchers.md)
+
+Search **Add game** by title or launcher. On Windows look for Epic Games, GOG Galaxy and Battle.net. On Linux look for Heroic (Epic and GOG) and Lutris, including Flatpak installations. Steam works on both. Check the program name before adding a game. **Launch game** asks the original launcher to start it even if you edit the watched program. **Change program** sets a direct launch override.
+
+On Linux, follow the instructions on the game page to set up Gamescope in Heroic or Lutris. Starting a launcher alone does not apply the shape. Stretched X leaves the launcher’s settings alone.
+
 ## Linux: launch options for Steam
 
 You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `-H`, `-f` and `-S`; older versions without `-S` cannot do this.
@@ -144,7 +150,7 @@ To undo it, delete that text in Steam. Stretched X never writes to Steam's files
 This needs no Gamescope and no launch options, and works for games from any launcher.
 
 1. In **Settings**, turn on **Switch my monitor instead of using Gamescope**. It counts at once, and you can go back at any time except while a game's settings are on. The switch is only there on GNOME.
-2. Start your game, then select **Add game** and pick it. The list shows running programs from Steam's folders and everything that runs through Wine or Proton. For other games, pick any and type the name of the program.
+2. Select **Add game** and pick an installed game, or start it and pick its running program. The list shows running programs from Steam's folders and everything that runs through Wine or Proton. For other games, pick any and type the name of the program.
 3. On the game's page, select **Test for 15 seconds**. If you see black bars, change the aspect ratio in your monitor's own menu. GNOME has no setting for it.
 4. Stretched X has to be running while you play. Closing its window quits and puts your desktop back, unless you turn on **Keep running when I close the window** in **Settings**. There is no icon to show that it runs: open it again to see the window.
 
@@ -186,13 +192,13 @@ src/main.rs        start-up, in order
 src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
   switching.rs     saving the desktop, switching, and undoing a switch that failed
-  launch.rs        Steam wrapper and standalone game launches
+  launch.rs        Steam wrapper, launchers and standalone game launches
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
     sizes.rs       the seam for adding sizes to the driver, with an adapter each for NVIDIA and AMD
     hdr.rs         saves and restores the HDR setting for each monitor
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
-  process/, programs/, integrations/    running programs, their names and icons, Steam's games
+  process/, programs/, integrations/    running programs, their names and icons, installed game libraries
   storage/         profiles, settings, the games' icons and the recovery file
 src/rules/         shapes, choices and new games, as plain functions
 src/words.rs       what the window says about a state or a problem
@@ -213,7 +219,7 @@ Each backend reports what it can do, and the window only offers that.
 - On GNOME, switching was tried on virtual monitors with Mutter 46 and the current one, not on a real monitor or with a real game. Whether the picture is stretched is up to the monitor and the graphics driver.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.
 - Programs are matched by file name, so two games whose programs share a name cannot be told apart.
-- Games from other launchers than Steam are not listed until they are running.
+- [Supported libraries](docs/launchers.md) must be installed locally and readable. You can still add a game manually.
 - On Linux, a game that is not from Steam shows a letter instead of an icon.
 - The Windows program and its installer are not signed for Windows.
 - HDR has not been tried on a real HDR monitor yet, and the Linux launch options that read your latest settings have not been tried with a real game.

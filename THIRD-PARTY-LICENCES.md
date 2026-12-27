@@ -20,6 +20,8 @@ The declarations in `src/backend/windows/amd.rs`, after ADLX, Copyright Advanced
 
 On Linux, `aws-lc-rs` and the AWS-LC library in it, Copyright Amazon.com, Inc. or its affiliates, under the ISC License and the Apache License, Version 2.0; and Mozilla's list of certificate authorities in `webpki-roots`, under the Community Data License Agreement, Permissive, Version 2.0.
 
+The Battle.net reader uses prost and prost-derive under the Apache License, Version 2.0. On Linux, rusqlite and libsqlite3-sys use the MIT License and bundle SQLite, which is in the public domain.
+
 The Windows installer is made with Inno Setup, Copyright 1997 - 2026 Jordan Russell and 2000 - 2026 Martijn Laan, under the Inno Setup License, https://jrsoftware.org/files/is/license.txt.
 
 The website in `website/` uses Three.js, Copyright 2010 - 2026 three.js authors, under the MIT License, meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine, under the MIT License, and Archivo. The program contains neither the website nor Three.js.
@@ -327,6 +329,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 # MIT License
+
+Copyright (c) 2014 The rusqlite developers
 
 Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
 
