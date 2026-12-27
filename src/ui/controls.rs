@@ -49,6 +49,12 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .focus_visible(|style| style.shadow(focus_ring()))
 }
 
+/// For a button in the title bar. Windows asks what is under the pointer before it sends a press, and
+/// counts everything the wheel can reach. Without this it finds the bar itself and moves the window.
+pub fn in_title_bar(button: Stateful<Div>) -> Stateful<Div> {
+    button.occlude()
+}
+
 fn ring(colour: u32, width: f32) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), rgb(colour).into()).spread_radius(px(width))
 }
