@@ -162,14 +162,14 @@ GNOME never writes these changes down, so signing out always ends them too. See 
 - **Opening it again** shows the window that is already there. There is never a second copy.
 - **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
 - **Settings → Switching history** shows the last 50 events while Stretched X runs, newest first. When you use monitor switching, you can see which games it detected, when it changed the screen or put it back, and what happened with the graphics driver. **Clear history** removes the entries. They also disappear when you quit.
-- **Settings → Show my game on Discord** lets others see, for example, `Rust with Stretched X` and the size you play at, while a game's settings are on. It is an entry of its own, so what Discord shows about the game itself stays. Discord decides which of them comes first. It is off by default, and is only there where Stretched X switches the monitor.
+- **Settings → Show my game on Discord** lets others see, for example, `Rust with Stretched X`, the size you play at and the game's cover from Steam, while a game's settings are on. Other games get the Stretched X icon. It is an entry of its own, so what Discord shows about the game itself stays. Discord decides which of them comes first. It is off by default, and is only there where Stretched X switches the monitor.
 - **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
 
 ## Privacy
 
 - There is no account, no cloud service and no telemetry.
 - Stretched X only uses the network for updates, and only when you select **Check for updates** or **Download update**, or turn on **Look for updates once a day**, which is off at first. It then asks GitHub for the newest version, and for the list of releases if you turned on **Include pre-releases**. It sends nothing about you, your PC or your games, but GitHub sees your internet address, as with any download.
-- If you turn on **Show my game on Discord**, Stretched X tells the Discord app on your PC the name and size of the game that is on. Discord then shows that to others over the network, as your Discord privacy settings allow. Without it, Discord is told nothing.
+- If you turn on **Show my game on Discord**, Stretched X tells the Discord app on your PC the name and size of the game that is on, and the web address of its cover at Steam or of the Stretched X icon at GitHub. Stretched X does not load that picture, Discord does. Discord then shows that to others over the network, as your Discord privacy settings allow. Without it, Discord is told nothing.
 - An update is only used if it has this project's signature.
 - Games, their icons, settings, `recovery.json` and the logs of the last 14 days it ran stay in `%APPDATA%\com.jamezrin.stretchedx` on Windows and `~/.config/com.jamezrin.stretchedx` on Linux.
 - Files are replaced in one step, so a crash cannot leave half a file. A damaged one is replaced after a copy ending in `.invalid` was made, and one that cannot be opened is left alone.

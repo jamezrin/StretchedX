@@ -17,11 +17,16 @@ use std::{
 use interprocess::local_socket::{Name, Stream, prelude::*};
 use serde_json::{Value, json};
 
+use super::{steam::SteamDiscovery, steam_icon::cover_address};
 use crate::words::Presence;
 
 /// The number of the application that Stretched X is in Discord's developer portal. Its name there
 /// is the title people see. It is no secret.
 const APPLICATION: &str = "1586507769228300341";
+
+/// What stands beside a game without a picture of its own. Discord would show a question mark.
+/// Discord loads it, and not this program.
+const OUR_ICON: &str = "https://raw.githubusercontent.com/jamezrin/StretchedX/main/assets/icon.png";
 
 /// Discord counts from 0 when several of its programs run.
 const PLACES: u8 = 10;
@@ -43,25 +48,36 @@ const PONG: u32 = 4;
 /// Shows people on Discord what is played, or nothing any more.
 pub type ShowOnDiscord = Rc<dyn Fn(Option<Presence>)>;
 
+/// Finds the address of a Steam game's picture. This takes a moment.
+pub type FindCover = fn(u32) -> Option<String>;
+
 /// Tells Discord as Stretched X.
 pub fn for_this_program() -> ShowOnDiscord {
-    let discord = Discord::new(APPLICATION, places);
+    let discord = Discord::new(APPLICATION, places, |app_id| {
+        cover_address(&SteamDiscovery::standard_roots(), app_id)
+    });
     Rc::new(move |presence| discord.show(presence))
 }
 
 pub struct Discord {
     application: &'static str,
     places: fn() -> Vec<Name<'static>>,
+    find_cover: FindCover,
     /// The thread that talks to Discord. There is none until there is something to say.
     thread: Mutex<Option<Sender<Option<Presence>>>>,
 }
 
 impl Discord {
     /// `places` is where Discord may listen.
-    pub fn new(application: &'static str, places: fn() -> Vec<Name<'static>>) -> Self {
+    pub fn new(
+        application: &'static str,
+        places: fn() -> Vec<Name<'static>>,
+        find_cover: FindCover,
+    ) -> Self {
         Self {
             application,
             places,
+            find_cover,
             thread: Mutex::new(None),
         }
     }
@@ -75,8 +91,9 @@ impl Discord {
         }
         let sender = thread.get_or_insert_with(|| {
             let (sender, wanted) = mpsc::channel();
-            let (application, places) = (self.application, self.places);
-            thread::spawn(move || keep_showing(application, places, &wanted));
+            let (application, places, find_cover) =
+                (self.application, self.places, self.find_cover);
+            thread::spawn(move || keep_showing(application, places, find_cover, &wanted));
             sender
         });
         let _ = sender.send(presence);
@@ -86,9 +103,11 @@ impl Discord {
 fn keep_showing(
     application: &str,
     places: fn() -> Vec<Name<'static>>,
+    find_cover: FindCover,
     changes: &Receiver<Option<Presence>>,
 ) {
     let mut wanted: Option<Presence> = None;
+    let mut picture: Option<(u32, String)> = None;
     let mut connection: Option<Connection> = None;
     loop {
         // Without a game there is nothing to look after, so this sleeps until the next one.
@@ -111,12 +130,20 @@ fn keep_showing(
             connection = None;
             continue;
         };
+        // Looking once for each game is enough, and not again whenever its window comes to the front.
+        if picture.as_ref().map(|(id, _)| *id) != presence.steam_app_id {
+            picture = presence.steam_app_id.map(|id| {
+                let address = find_cover(id).unwrap_or_else(|| OUR_ICON.to_owned());
+                (id, address)
+            });
+        }
+        let picture = picture.as_ref().map_or(OUR_ICON, |(_, address)| address);
         // Saying the same again changes nothing, and shows whether Discord is still there.
         let told = match connection.take() {
-            Some(connection) => connection.tell(presence),
+            Some(connection) => connection.tell(presence, picture),
             None => Err(io::ErrorKind::NotConnected.into()),
         }
-        .or_else(|_| Connection::open(application, &places())?.tell(presence));
+        .or_else(|_| Connection::open(application, &places())?.tell(presence, picture));
         match told {
             Ok(open) => connection = Some(open),
             // Most often Discord is just not running.
@@ -151,7 +178,7 @@ impl Connection {
         Err(problem)
     }
 
-    fn tell(mut self, presence: &Presence) -> io::Result<Self> {
+    fn tell(mut self, presence: &Presence, picture: &str) -> io::Result<Self> {
         self.said += 1;
         let nonce = self.said.to_string();
         let message = json!({
@@ -164,6 +191,7 @@ impl Connection {
                     "type": 0,
                     "details": presence.details,
                     "state": presence.state,
+                    "assets": { "large_image": picture },
                     // The list of friends then says the details instead of just "Stretched X".
                     "status_display_type": 2,
                 },
