@@ -8,6 +8,7 @@ use crate::{
     app::{AppStatus, BackendKind, RecoveryState},
     backend::{
         scaling::{NOT_PUT_BACK, NOT_TURNED_ON},
+        sizes::NOT_REMOVED as SIZE_NOT_REMOVED,
         vibrance::{
             DISCOVERY_FAILED as VIBRANCE_DISCOVERY_FAILED, NOT_APPLIED as VIBRANCE_NOT_APPLIED,
             NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
@@ -343,15 +344,13 @@ pub fn page_notice(
         return bad(NO_SUCH_SCALING.into());
     }
     let unlisted = |wanted| !screen.modes.is_empty() && !screen.has_size(wanted);
-    if status.capabilities.takes_unlisted_game_sizes() && unlisted(settings.game_resolution) {
-        return bad(format!(
-            "{} doesn’t list {}. Add that size in your graphics driver’s settings, such as NVIDIA Control Panel or AMD Software, or choose another one.",
-            monitor_label(display, displays),
-            size(settings.game_resolution)
-        ));
-    }
     [settings.game_resolution, settings.output_resolution]
         .into_iter()
+        .filter(|wanted| {
+            // The player knows that such a size may not work, and it was their choice.
+            !(status.capabilities.takes_unlisted_game_sizes()
+                && *wanted == settings.game_resolution)
+        })
         .find(|wanted| unlisted(*wanted))
         .and_then(|wanted| {
             bad(format!(
@@ -360,6 +359,26 @@ pub fn page_notice(
                 size(wanted)
             ))
         })
+}
+
+/// What to know before a game gets a size that its monitor does not list. `driver` is the one that
+/// Stretched X can add it to.
+pub fn unlisted_size(monitor: &str, driver: Option<GpuVendor>) -> Vec<String> {
+    let mut about = vec![format!(
+        "{monitor} doesn’t list this size, so it may not work properly or at all."
+    )];
+    about.push(match driver {
+        Some(vendor) => format!(
+            "Stretched X adds it to your {} driver when the game’s settings go on, and removes it afterwards. Your screen may go dark for a moment.",
+            vendor_name(vendor)
+        ),
+        None => "Stretched X can’t add sizes to this graphics driver, so it can only ask Windows to try.".into(),
+    });
+    if driver == Some(GpuVendor::Amd) {
+        about.push("This is experimental on AMD: we have no AMD card to try it on.".into());
+    }
+    about.push("A test puts your desktop back after 15 seconds.".into());
+    about
 }
 
 const NOT_CONNECTED: &str = "This game’s monitor isn’t connected.";
@@ -535,6 +554,9 @@ pub fn size(size: Resolution) -> String {
 pub fn size_problem(problem: SizeProblem) -> String {
     match problem {
         SizeProblem::Unclear => "Type a width and a height, such as 1600 × 1080.".into(),
+        SizeProblem::UnclearGame => {
+            "Type a size such as 1600 × 1080, or a shape such as 1.45:1.".into()
+        }
         SizeProblem::OutOfRange => format!(
             "Type a size from {} to {}.",
             size(SMALLEST_SIZE),
@@ -591,7 +613,7 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
             "Your monitor doesn’t accept this size and refresh rate. Choose another one."
         }
         "unlisted_game_size" => {
-            "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one."
+            "Your graphics driver doesn’t accept this game size for your monitor. Choose another one."
         }
         "display_target_not_found" => NOT_CONNECTED,
         "unsafe_windows_restore_topology" | "unsafe_gnome_restore_layout" => {
@@ -609,6 +631,9 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         }
         NOT_PUT_BACK => {
             "Your desktop is back, but Stretched X couldn’t put back your graphics driver’s scaling. Check it in NVIDIA Control Panel or AMD Software."
+        }
+        SIZE_NOT_REMOVED => {
+            "Your desktop is back, but Stretched X couldn’t remove the size it added to your graphics driver. You can delete it in NVIDIA Control Panel or AMD Software."
         }
         VIBRANCE_DISCOVERY_FAILED => {
             "Stretched X couldn’t read color vibrance support from your graphics driver right now."
@@ -811,7 +836,9 @@ pub fn activity(
             name(profile_id),
             reason(error)
         ),
-        AppEvent::DriverScaling(error) | AppEvent::DriverVibrance(error) => known_problem(error)
+        AppEvent::DriverScaling(error)
+        | AppEvent::DriverSize(error)
+        | AppEvent::DriverVibrance(error) => known_problem(error)
             .unwrap_or("The graphics driver couldn’t change its settings.")
             .into(),
         AppEvent::Critical(error) => known_problem(error)

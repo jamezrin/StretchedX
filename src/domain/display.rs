@@ -85,9 +85,20 @@ pub struct Display {
     /// Whose graphics driver Stretched X can change color vibrance in for this monitor.
     #[serde(default)]
     pub vibrance_driver: Option<GpuVendor>,
+    /// Whose graphics driver Stretched X can add a size to that this monitor does not list.
+    #[serde(default)]
+    pub size_driver: Option<GpuVendor>,
     /// Current HDR setting, when the backend can read and restore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<bool>,
+}
+
+impl Display {
+    pub fn lists(&self, size: Resolution) -> bool {
+        self.available_modes
+            .iter()
+            .any(|mode| mode.resolution == size)
+    }
 }
 
 /// Who made the graphics card that a monitor is connected to.
@@ -118,6 +129,17 @@ pub struct DriverVibrance {
     pub setting: Value,
 }
 
+/// A size that Stretched X adds to a graphics driver for one monitor, and takes away afterwards.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedSize {
+    pub vendor: GpuVendor,
+    pub display_id: String,
+    pub size: Resolution,
+    /// What the monitor itself gets while a game has this size.
+    pub signal: DisplayMode,
+}
+
 /// How HDR was set on a monitor before the game started.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +166,9 @@ pub struct DisplaySnapshot {
     /// Several games can change HDR on different monitors before the desktop comes back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hdr: Vec<HdrState>,
+    /// Sizes to take out of the graphics driver again. Empty unless a game needs one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added_sizes: Vec<AddedSize>,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +185,8 @@ struct DisplaySnapshotData {
     driver_vibrance: Vec<DriverVibrance>,
     #[serde(default)]
     hdr: Vec<HdrState>,
+    #[serde(default)]
+    added_sizes: Vec<AddedSize>,
 }
 
 impl<'de> Deserialize<'de> for DisplaySnapshot {
@@ -179,6 +206,7 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
             driver_scaling: data.driver_scaling,
             driver_vibrance: data.driver_vibrance,
             hdr: data.hdr,
+            added_sizes: data.added_sizes,
         })
     }
 }
@@ -197,6 +225,15 @@ impl DisplaySnapshot {
                 .any(|own| own.display_id == state.display_id)
             {
                 self.hdr.push(state.clone());
+            }
+        }
+    }
+
+    /// Takes over the sizes that `later` added.
+    pub fn also_undo_sizes_of(&mut self, later: &Self) {
+        for added in &later.added_sizes {
+            if !self.added_sizes.contains(added) {
+                self.added_sizes.push(added.clone());
             }
         }
     }
@@ -349,6 +386,7 @@ mod tests {
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
             hdr: Vec::new(),
+            added_sizes: Vec::new(),
         }
     }
 

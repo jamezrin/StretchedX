@@ -11,7 +11,7 @@ use windows::{
 };
 
 #[cfg(windows)]
-use super::{scaling::ScalingDriver, vibrance::VibranceDriver};
+use super::{scaling::ScalingDriver, sizes::SizeDriver, vibrance::VibranceDriver};
 
 pub mod conversion;
 
@@ -31,14 +31,15 @@ pub use display_config::WindowsDisplayBackend;
 #[cfg(windows)]
 pub use hdr::WindowsHdr;
 
-/// The graphics drivers on this computer whose scaling and color vibrance can be changed.
+/// The graphics drivers on this computer, by what can be changed in them.
 #[cfg(windows)]
 pub struct GraphicsDrivers {
     pub scaling: Vec<Box<dyn ScalingDriver>>,
     pub vibrance: Vec<Box<dyn VibranceDriver>>,
+    pub sizes: Vec<Box<dyn SizeDriver>>,
 }
 
-/// Loads each vendor's graphics driver once, sharing it between scaling and color vibrance.
+/// Loads each vendor's graphics driver once, and shares it between everything it is used for.
 #[cfg(windows)]
 pub fn drivers() -> GraphicsDrivers {
     let nvidia = nvidia::NvidiaDriver::load().map(Arc::new);
@@ -52,12 +53,25 @@ pub fn drivers() -> GraphicsDrivers {
                 .map(|driver| Box::new(driver) as Box<dyn ScalingDriver>),
         )
         .collect();
+    let sizes = nvidia
+        .clone()
+        .map(|driver| Box::new(driver) as Box<dyn SizeDriver>)
+        .into_iter()
+        .chain(
+            amd.clone()
+                .map(|driver| Box::new(driver) as Box<dyn SizeDriver>),
+        )
+        .collect();
     let vibrance = nvidia
         .map(|driver| Box::new(driver) as Box<dyn VibranceDriver>)
         .into_iter()
         .chain(amd.map(|driver| Box::new(driver) as Box<dyn VibranceDriver>))
         .collect();
-    GraphicsDrivers { scaling, vibrance }
+    GraphicsDrivers {
+        scaling,
+        vibrance,
+        sizes,
+    }
 }
 
 /// The [`crate::domain::Display::id`] of each monitor that shows this part of the desktop, which
@@ -83,6 +97,12 @@ pub fn scaling_drivers() -> Vec<Box<dyn ScalingDriver>> {
 #[cfg(windows)]
 pub fn vibrance_drivers() -> Vec<Box<dyn VibranceDriver>> {
     drivers().vibrance
+}
+
+/// The graphics drivers on this computer that sizes can be added to.
+#[cfg(windows)]
+pub fn size_drivers() -> Vec<Box<dyn SizeDriver>> {
+    drivers().sizes
 }
 
 /// Loads a driver's library for good. Only Windows' own folder is looked in, so that no file next to

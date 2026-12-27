@@ -16,7 +16,7 @@ use tokio::{
 use uuid::Uuid;
 
 #[cfg(target_os = "windows")]
-use crate::backend::{scaling::ScaledBackend, vibrance::VibranceBackend};
+use crate::backend::{scaling::ScaledBackend, sizes::SizedBackend, vibrance::VibranceBackend};
 use crate::{
     automation::{AutomationEngine, AutomationEvent},
     backend::{
@@ -263,6 +263,8 @@ pub enum AppEvent {
     /// The graphics driver's color vibrance could not be changed. The screen is switched or put
     /// back all the same.
     DriverVibrance(AppError),
+    /// A size could not be taken out of the graphics driver again. The screen is back all the same.
+    DriverSize(AppError),
     /// A display change left behind by an unclean exit was undone while starting.
     DesktopRecovered,
 }
@@ -419,12 +421,16 @@ impl AppService {
             let outcomes = Arc::clone(&events);
             let record =
                 move |outcome| outcomes.emit(AppEvent::Activity(Activity::Driver(outcome)));
-            let scaling_failures = Arc::clone(&events);
-            let scaled = ScaledBackend::new(
+            let size_failures = Arc::clone(&events);
+            let sized = SizedBackend::new(
                 crate::backend::windows::WindowsDisplayBackend::new(),
-                drivers.scaling,
-                move |error| scaling_failures.emit(AppEvent::DriverScaling(error)),
-            )
+                drivers.sizes,
+                move |error| size_failures.emit(AppEvent::DriverSize(error)),
+            );
+            let scaling_failures = Arc::clone(&events);
+            let scaled = ScaledBackend::new(sized, drivers.scaling, move |error| {
+                scaling_failures.emit(AppEvent::DriverScaling(error))
+            })
             .with_outcomes(record.clone());
             let vibrance_failures = Arc::clone(&events);
             let backend = VibranceBackend::new(scaled, drivers.vibrance, move |error| {

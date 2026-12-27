@@ -20,8 +20,8 @@ pub(crate) fn validate_schema_version(schema_version: u32) -> Result<(), AppErro
 }
 
 pub use display::{
-    BackendCapabilities, Display, DisplayMode, DisplaySnapshot, DriverScaling, DriverVibrance,
-    GpuVendor, HdrState, Resolution, ScalingMode,
+    AddedSize, BackendCapabilities, Display, DisplayMode, DisplaySnapshot, DriverScaling,
+    DriverVibrance, GpuVendor, HdrState, Resolution, ScalingMode,
 };
 pub use profile::{
     ActiveProfileLayer, ActiveProfileStatus, AutomationRules, DisplayPreset, DisplaySettings,

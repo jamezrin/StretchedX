@@ -1,8 +1,9 @@
-//! NVIDIA's own scaling setting, through NVAPI.
+//! NVIDIA's own scaling setting, color vibrance and custom sizes, through NVAPI.
 //!
 //! The declarations follow `nvapi.h` from <https://github.com/NVIDIA/nvapi> (MIT) for 64-bit
 //! Windows. Which calls and flags work was tried on an RTX 5080 with driver 621.47: without
-//! `SAVE_TO_PERSISTENCE` the driver answers "OK" and may keep the old setting.
+//! `SAVE_TO_PERSISTENCE` the driver answers "OK" and may keep the old setting. **Adding sizes has not
+//! been tried on a card yet.** It follows NVIDIA's own `CustomTiming` sample.
 
 use std::{
     ffi::{CString, c_char, c_void},
@@ -19,17 +20,19 @@ use windows::{
 };
 
 use super::{
-    display_config::{Monitor, connected_monitor, connected_monitors},
+    display_config::{Monitor, connected_monitor, connected_monitors, lists_size_soon},
     load_system_library,
 };
 use crate::{
-    backend::{scaling::ScalingDriver, vibrance::VibranceDriver},
-    domain::GpuVendor,
+    backend::{scaling::ScalingDriver, sizes::SizeDriver, vibrance::VibranceDriver},
+    domain::{DisplayMode, GpuVendor, Resolution},
     error::AppError,
 };
 
 type Status = i32;
 const OK: Status = 0;
+/// There are no more custom sizes.
+const END_ENUMERATION: Status = -7;
 /// The screen is still being switched.
 const DEVICE_BUSY: Status = -108;
 const BUSY_ATTEMPTS: u32 = 10;
@@ -41,6 +44,13 @@ const BALANCED_FULL_SCREEN: i32 = 1;
 /// "Full-screen", performed on the GPU.
 const GPU_FULL_SCREEN: i32 = 2;
 const NOT_NVIDIA: u32 = 1;
+/// The signal that the driver itself would send for a size.
+const TIMING_AUTO: i32 = 1;
+/// `NV_FORMAT_A8R8G8B8`, the desktop's own.
+const COLOR_FORMAT: i32 = 21;
+const COLOR_DEPTH: u32 = 32;
+/// More than anyone adds. Only there so that the loop ends.
+const MAX_CUSTOM_SIZES: u32 = 1024;
 
 #[repr(C)]
 struct PathInfo {
@@ -74,7 +84,7 @@ struct TargetDetails {
     tv_format: i32,
     timing_override: i32,
     /// `NV_TIMING`, which goes back as it came.
-    timing: [u32; 24],
+    timing: Timing,
 }
 
 #[repr(C)]
@@ -94,7 +104,38 @@ struct DvcInfoEx {
     default_level: i32,
 }
 
+/// `NV_TIMING`: what goes over the cable.
+type Timing = [u32; 24];
+
+#[repr(C)]
+struct TimingInput {
+    version: u32,
+    width: u32,
+    height: u32,
+    refresh_rate: f32,
+    flags: [u32; 3],
+    kind: i32,
+}
+
+/// A size for the desktop, and the signal that the monitor gets for it.
+#[repr(C)]
+#[derive(Clone, Default)]
+struct CustomDisplay {
+    version: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    color_format: i32,
+    /// Left, top, width and height, as shares of the picture.
+    partition: [f32; 4],
+    ratio: [f32; 2],
+    timing: Timing,
+    flags: u32,
+}
+
 const _: () = {
+    assert!(size_of::<TimingInput>() == 0x20);
+    assert!(size_of::<CustomDisplay>() == 0x90);
     assert!(size_of::<PathInfo>() == 0x30);
     assert!(size_of::<TargetInfo>() == 0x18);
     assert!(size_of::<TargetDetails>() == 0x80);
@@ -122,11 +163,27 @@ struct DvcFunctions {
     set_dvc_level: SetDvcLevelEx,
 }
 
+type GetTiming = unsafe extern "C" fn(u32, *mut TimingInput, *mut Timing) -> Status;
+type EnumCustomDisplay = unsafe extern "C" fn(u32, u32, *mut CustomDisplay) -> Status;
+type ChangeCustomDisplay = unsafe extern "C" fn(*mut u32, u32, *mut CustomDisplay) -> Status;
+type SaveCustomDisplay = unsafe extern "C" fn(*mut u32, u32, u32, u32) -> Status;
+type RevertCustomDisplay = unsafe extern "C" fn(*mut u32, u32) -> Status;
+
+struct SizeFunctions {
+    get_timing: GetTiming,
+    enumerate: EnumCustomDisplay,
+    try_out: ChangeCustomDisplay,
+    save: SaveCustomDisplay,
+    revert: RevertCustomDisplay,
+    delete: ChangeCustomDisplay,
+}
+
 pub struct NvidiaDriver {
     get_display_id: GetDisplayId,
     get_display_config: GetDisplayConfig,
     set_display_config: SetDisplayConfig,
     dvc: Option<DvcFunctions>,
+    sizes: Option<SizeFunctions>,
 }
 
 /// The whole display setup as the driver has it. The paths point into the other lists.
@@ -165,6 +222,20 @@ impl NvidiaDriver {
                     )?),
                 })
             })();
+            let sizes = (|| {
+                Some(SizeFunctions {
+                    get_timing: transmute::<*const c_void, GetTiming>(function(0x1751_67e9)?),
+                    enumerate: transmute::<*const c_void, EnumCustomDisplay>(function(
+                        0xa207_2d59,
+                    )?),
+                    try_out: transmute::<*const c_void, ChangeCustomDisplay>(function(
+                        0x1f7d_b630,
+                    )?),
+                    save: transmute::<*const c_void, SaveCustomDisplay>(function(0x4988_2876)?),
+                    revert: transmute::<*const c_void, RevertCustomDisplay>(function(0xcbbd_40f0)?),
+                    delete: transmute::<*const c_void, ChangeCustomDisplay>(function(0x552e_5b9b)?),
+                })
+            })();
             Some(Self {
                 get_display_id: transmute::<*const c_void, GetDisplayId>(function(0xae45_7190)?),
                 get_display_config: transmute::<*const c_void, GetDisplayConfig>(function(
@@ -174,6 +245,7 @@ impl NvidiaDriver {
                     0x5d8c_f8de,
                 )?),
                 dvc,
+                sizes,
             })
         }
     }
@@ -360,6 +432,84 @@ impl NvidiaDriver {
     }
 }
 
+impl SizeFunctions {
+    fn all(&self, id: u32) -> Result<Vec<CustomDisplay>, AppError> {
+        let mut found = Vec::new();
+        for index in 0..MAX_CUSTOM_SIZES {
+            let mut custom = CustomDisplay {
+                version: version::<CustomDisplay>(1),
+                ..CustomDisplay::default()
+            };
+            // SAFETY: `custom` carries its version and stays alive during the call.
+            let status = unsafe { (self.enumerate)(id, index, &mut custom) };
+            match status {
+                OK => found.push(custom),
+                END_ENUMERATION => break,
+                status => return Err(size_failure("NvAPI_DISP_EnumCustomDisplay", Some(status))),
+            }
+        }
+        Ok(found)
+    }
+
+    /// How the driver sends this signal to the monitor.
+    fn timing(&self, id: u32, signal: DisplayMode) -> Result<Timing, AppError> {
+        let Resolution { width, height } = signal.resolution;
+        let mut input = TimingInput {
+            version: version::<TimingInput>(1),
+            width,
+            height,
+            refresh_rate: signal.refresh_rate_millihertz as f32 / 1000.,
+            flags: [0; 3],
+            kind: TIMING_AUTO,
+        };
+        let mut timing = Timing::default();
+        // SAFETY: both are valid during the call, and `input` carries its version.
+        retry_with(size_failure, "NvAPI_DISP_GetTiming", || unsafe {
+            (self.get_timing)(id, &mut input, &mut timing)
+        })?;
+        if visible(&timing) == (width, height) {
+            Ok(timing)
+        } else {
+            // The monitor may not understand another signal than its own.
+            Err(size_failure(
+                &format!(
+                    "asked for a {width}x{height} signal, got {:?}",
+                    visible(&timing)
+                ),
+                None,
+            ))
+        }
+    }
+
+    /// The driver only saves a size that is on the screen, so it is there for a moment.
+    fn add(&self, id: u32, custom: &mut CustomDisplay) -> Result<(), AppError> {
+        let mut ids = [id];
+        // SAFETY: the list has one monitor, and `custom` carries its version.
+        let tried = retry_with(size_failure, "NvAPI_DISP_TryCustomDisplay", || unsafe {
+            (self.try_out)(ids.as_mut_ptr(), 1, custom)
+        });
+        let saved = tried.and_then(|()| {
+            // SAFETY: the list has one monitor. The size is for this monitor on this output only.
+            retry_with(size_failure, "NvAPI_DISP_SaveCustomDisplay", || unsafe {
+                (self.save)(ids.as_mut_ptr(), 1, 1, 1)
+            })
+        });
+        // SAFETY: the list has one monitor. Without a trial this does nothing.
+        let reverted = retry_with(
+            size_failure,
+            "NvAPI_DISP_RevertCustomDisplayTrial",
+            || unsafe { (self.revert)(ids.as_mut_ptr(), 1) },
+        );
+        saved.and(reverted)
+    }
+}
+
+/// The part of a timing that shows the picture.
+fn visible(timing: &Timing) -> (u32, u32) {
+    // Both are 16-bit numbers, at bytes 0 and 12.
+    (timing[0] & 0xffff, timing[3] & 0xffff)
+}
+
 impl Config {
     fn details_of(&mut self, display_id: u32) -> Option<&mut TargetDetails> {
         self.targets
@@ -442,6 +592,81 @@ impl VibranceDriver for NvidiaDriver {
     }
 }
 
+impl NvidiaDriver {
+    fn sizes_of(&self, display_id: &str) -> Result<(&SizeFunctions, Monitor, u32), AppError> {
+        let sizes = self
+            .sizes
+            .as_ref()
+            .ok_or_else(|| size_failure("this driver cannot add sizes", None))?;
+        let monitor = connected_monitor(display_id)?;
+        let id = self
+            .display_id(&monitor)
+            .ok_or_else(|| size_failure("the monitor is not on an NVIDIA card", None))?;
+        Ok((sizes, monitor, id))
+    }
+}
+
+impl SizeDriver for NvidiaDriver {
+    fn vendor(&self) -> GpuVendor {
+        GpuVendor::Nvidia
+    }
+
+    fn monitors(&self) -> Result<Vec<String>, AppError> {
+        if self.sizes.is_none() {
+            return Ok(Vec::new());
+        }
+        let monitors = connected_monitors()?.into_iter();
+        Ok(monitors
+            .filter(|monitor| self.display_id(monitor).is_some())
+            .map(|monitor| monitor.id)
+            .collect())
+    }
+
+    fn has(&self, display_id: &str, size: Resolution) -> Result<bool, AppError> {
+        let (sizes, _, id) = self.sizes_of(display_id)?;
+        Ok(sizes.all(id)?.iter().any(|custom| custom.is(size)))
+    }
+
+    fn add(&self, display_id: &str, size: Resolution, signal: DisplayMode) -> Result<(), AppError> {
+        let (sizes, monitor, id) = self.sizes_of(display_id)?;
+        let mut custom = CustomDisplay {
+            version: version::<CustomDisplay>(1),
+            width: size.width,
+            height: size.height,
+            depth: COLOR_DEPTH,
+            color_format: COLOR_FORMAT,
+            partition: [0., 0., 1., 1.],
+            ratio: [1., 1.],
+            timing: sizes.timing(id, signal)?,
+            flags: 0,
+        };
+        sizes.add(id, &mut custom)?;
+        if lists_size_soon(&monitor, size) {
+            Ok(())
+        } else {
+            Err(size_failure("Windows does not list the added size", None))
+        }
+    }
+
+    fn remove(&self, display_id: &str, size: Resolution) -> Result<(), AppError> {
+        let (sizes, _, id) = self.sizes_of(display_id)?;
+        for mut custom in sizes.all(id)?.into_iter().filter(|custom| custom.is(size)) {
+            let mut ids = [id];
+            // SAFETY: the list has one monitor, and `custom` came from the driver just now.
+            retry_with(size_failure, "NvAPI_DISP_DeleteCustomDisplay", || unsafe {
+                (sizes.delete)(ids.as_mut_ptr(), 1, &mut custom)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl CustomDisplay {
+    fn is(&self, size: Resolution) -> bool {
+        (self.width, self.height) == (size.width, size.height)
+    }
+}
+
 /// Maps a `0..=100` vibrance percentage (`50` is neutral) to the driver's own range.
 fn dvc_level_for_percent(info: &DvcInfoEx, percent: u8) -> i32 {
     let percent = i64::from(percent.min(100));
@@ -493,6 +718,10 @@ fn vibrance_failure(what: &str, status: Option<Status>) -> AppError {
     driver_error("nvidia_vibrance_failed", what, status)
 }
 
+fn size_failure(what: &str, status: Option<Status>) -> AppError {
+    driver_error("nvidia_size_failed", what, status)
+}
+
 fn driver_error(error_code: &'static str, what: &str, status: Option<Status>) -> AppError {
     let code = status.map_or_else(String::new, |status| {
         format!(" failed with status {status}")
@@ -515,6 +744,15 @@ mod tests {
         for other in [Value::from(0), Value::from(3), Value::from(5), Value::Null] {
             assert!(!is_full_screen(&other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_visible_part_of_a_timing_is_read_from_its_place() {
+        let mut timing = Timing::default();
+        // Beside each lies another 16-bit number: the border.
+        timing[0] = 2560 | 7 << 16;
+        timing[3] = 1440 | 9 << 16;
+        assert_eq!(visible(&timing), (2560, 1440));
     }
 
     #[test]

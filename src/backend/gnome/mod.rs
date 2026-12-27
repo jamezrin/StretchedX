@@ -154,6 +154,7 @@ impl<C: DisplayConfig> DisplayBackend for GnomeBackend<C> {
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
             hdr: Vec::new(),
+            added_sizes: Vec::new(),
         })
     }
 

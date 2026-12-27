@@ -14,10 +14,12 @@ use stretchedx_lib::{
     backend::{
         DisplayBackend,
         scaling::ScaledBackend,
+        sizes::SizedBackend,
         vibrance::VibranceBackend,
-        windows::{WindowsDisplayBackend, scaling_drivers, vibrance_drivers},
+        windows::{WindowsDisplayBackend, scaling_drivers, size_drivers, vibrance_drivers},
     },
     domain::{GpuVendor, ScalingMode},
+    rules::shapes::largest_with,
 };
 use support::profile;
 use tokio::sync::Mutex as AsyncMutex;
@@ -147,6 +149,53 @@ async fn the_real_drivers_boost_vibrance_and_are_put_back() {
         assert!(!before.driver_vibrance.is_empty());
         assert_ne!(during.driver_vibrance, before.driver_vibrance);
         assert_eq!(after.driver_vibrance, before.driver_vibrance);
+        tried += 1;
+    }
+    assert!(failures.lock().unwrap().is_empty(), "{failures:?}");
+    assert!(tried > 0, "no monitor could be tried");
+}
+
+#[tokio::test]
+#[ignore = "adds a size to the real driver and changes the real screen for some seconds"]
+async fn the_real_drivers_add_a_size_and_remove_it() {
+    let _screen = REAL_SCREEN.lock().await;
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&failures);
+    let backend = SizedBackend::new(WindowsDisplayBackend::new(), size_drivers(), move |error| {
+        heard.lock().unwrap().push(error.to_string())
+    });
+    let mut tried = 0;
+    for display in backend.list_displays().await.unwrap() {
+        let native = display.native_resolution;
+        let shapes = [1.45, 1.47, 1.43].into_iter();
+        let mut sizes = shapes.filter_map(|ratio| largest_with(ratio, native));
+        let size = sizes.find(|size| !display.lists(*size));
+        println!("{}: {size:?} by {:?}", display.name, display.size_driver);
+        let (Some(_), Some(size), true) = (display.size_driver, size, native.width > native.height)
+        else {
+            continue;
+        };
+        let mut game = profile(Uuid::new_v4(), "game.exe");
+        game.target_display_id = display.id.clone();
+        let settings = &mut game.display_settings;
+        settings.game_resolution = size;
+        settings.output_resolution = native;
+        settings.refresh_rate_millihertz = None;
+        settings.scaling_mode = ScalingMode::Stretch;
+
+        let before = backend.snapshot(&game).await.unwrap();
+        let applied = backend.apply(&game, &before).await;
+        sleep(LOOK);
+        let restored = backend.restore(&before).await;
+        let after = backend.snapshot(&game).await.unwrap();
+        let displays = backend.list_displays().await.unwrap();
+
+        restored.unwrap();
+        applied.unwrap();
+        assert_eq!(before.added_sizes.len(), 1);
+        assert_eq!(after.payload, before.payload);
+        let same = displays.iter().find(|other| other.id == display.id);
+        assert!(!same.unwrap().lists(size), "the size is still there");
         tried += 1;
     }
     assert!(failures.lock().unwrap().is_empty(), "{failures:?}");

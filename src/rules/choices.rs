@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     domain::{BackendCapabilities, Display, DisplayMode, GameProfile, MAX_VIBRANCE, Resolution},
-    rules::shapes::{Screen, available_shapes, shape_resolution},
+    rules::shapes::{Screen, available_shapes, largest_with, popular_sizes, shape_resolution},
 };
 
 /// Offered when the monitor could not be detected.
@@ -55,6 +55,7 @@ pub fn screen_of(display: &Display, can: &BackendCapabilities) -> Screen {
         native: display.native_resolution,
         modes: display.available_modes.clone(),
         any_game_size: can.launch_only(),
+        unlisted_sizes: can.takes_unlisted_game_sizes() && !can.launch_only(),
         signal_follows_game: can.signal_follows_game,
     }
 }
@@ -84,11 +85,20 @@ pub fn screen_for(
             modes.into()
         },
         any_game_size: launch_only,
+        unlisted_sizes: false,
         signal_follows_game: can.signal_follows_game,
     }
 }
 
-/// Sizes to choose from, smallest first, always with the current one.
+/// Sizes to choose from for a game, smallest first, always with the current one.
+pub fn game_size_choices(current: Resolution, screen: &Screen) -> Vec<Resolution> {
+    let mut sizes = size_choices(current, screen);
+    sizes.extend(shaped_sizes(screen));
+    sizes.extend(popular_sizes(screen));
+    in_order(sizes)
+}
+
+/// Sizes that a monitor lists, smallest first, always with the current one.
 pub fn size_choices(current: Resolution, screen: &Screen) -> Vec<Resolution> {
     let mut sizes = vec![current];
     if screen.modes.is_empty() {
@@ -96,11 +106,19 @@ pub fn size_choices(current: Resolution, screen: &Screen) -> Vec<Resolution> {
     } else {
         sizes.extend(screen.modes.iter().map(|mode| mode.resolution));
     }
-    sizes.extend(
-        available_shapes(screen)
-            .into_iter()
-            .filter_map(|shape| shape_resolution(shape, screen)),
-    );
+    if screen.any_game_size {
+        sizes.extend(shaped_sizes(screen));
+    }
+    in_order(sizes)
+}
+
+fn shaped_sizes(screen: &Screen) -> impl Iterator<Item = Resolution> {
+    available_shapes(screen)
+        .into_iter()
+        .filter_map(|shape| shape_resolution(shape, screen))
+}
+
+fn in_order(mut sizes: Vec<Resolution>) -> Vec<Resolution> {
     sizes.sort_by_key(|size| (size.width, size.height));
     sizes.dedup();
     sizes
@@ -121,7 +139,44 @@ pub const LARGEST_SIZE: Resolution = Resolution {
 pub enum SizeProblem {
     /// It is not a width and a height.
     Unclear,
+    /// It is neither a size nor a shape, where both can be typed.
+    UnclearGame,
     OutOfRange,
+}
+
+/// Reads the size of a game: a size as [`typed_size`] takes it, or a shape such as `1.45:1`, `16/10`
+/// or `1.45`. A shape becomes the largest size that fits on the screen.
+pub fn typed_game_size(text: &str, native: Resolution) -> Result<Resolution, SizeProblem> {
+    let Some(ratio) = typed_ratio(text) else {
+        return typed_size(text).map_err(|problem| match problem {
+            SizeProblem::Unclear => SizeProblem::UnclearGame,
+            problem => problem,
+        });
+    };
+    largest_with(ratio, native)
+        .filter(|size| in_range(*size))
+        .ok_or(SizeProblem::OutOfRange)
+}
+
+/// A width divided by a height, or `None` when this is not written like a shape.
+fn typed_ratio(text: &str) -> Option<f64> {
+    let number = |part: &str| {
+        let part = part.trim().replace(',', ".");
+        let plain = part
+            .bytes()
+            .all(|letter| letter.is_ascii_digit() || letter == b'.');
+        plain.then(|| part.parse::<f64>().ok()).flatten()
+    };
+    match text.split_once([':', '/']) {
+        Some((width, height)) => Some(number(width)? / number(height)?),
+        // A whole number alone is more likely half a size.
+        None => number(text).filter(|_| text.contains(['.', ','])),
+    }
+}
+
+fn in_range(size: Resolution) -> bool {
+    (SMALLEST_SIZE.width..=LARGEST_SIZE.width).contains(&size.width)
+        && (SMALLEST_SIZE.height..=LARGEST_SIZE.height).contains(&size.height)
 }
 
 /// Reads a size as people write it: `1600x1080`, `1600 × 1080`, `1600*1080` or `1600 1080`.
@@ -140,10 +195,9 @@ pub fn typed_size(text: &str) -> Result<Resolution, SizeProblem> {
         part.parse::<u32>().map_err(|_| SizeProblem::OutOfRange)
     };
     let (width, height) = (number(width)?, number(height)?);
-    let fits = (SMALLEST_SIZE.width..=LARGEST_SIZE.width).contains(&width)
-        && (SMALLEST_SIZE.height..=LARGEST_SIZE.height).contains(&height);
-    if fits {
-        Ok(Resolution { width, height })
+    let size = Resolution { width, height };
+    if in_range(size) {
+        Ok(size)
     } else {
         Err(SizeProblem::OutOfRange)
     }
@@ -152,10 +206,7 @@ pub fn typed_size(text: &str) -> Result<Resolution, SizeProblem> {
 /// What a monitor may be when it could not be detected, always with the current choice.
 pub fn monitor_sizes(current: Resolution) -> Vec<Resolution> {
     let common = COMMON_SIZES.map(|(width, height)| Resolution { width, height });
-    let mut sizes: Vec<Resolution> = common.into_iter().chain([current]).collect();
-    sizes.sort_by_key(|size| (size.width, size.height));
-    sizes.dedup();
-    sizes
+    in_order(common.into_iter().chain([current]).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

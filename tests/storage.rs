@@ -63,6 +63,7 @@ fn snapshot() -> DisplaySnapshot {
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
         hdr: Vec::new(),
+        added_sizes: Vec::new(),
     }
 }
 

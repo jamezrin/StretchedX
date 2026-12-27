@@ -15,7 +15,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor on Linux, and editing Steam's `localconfig.vdf`.
 
 ## Install
 
@@ -106,7 +106,9 @@ The screen changes when any of those programs starts and changes back when the l
 
 **Your games show the icon of their program.** With several programs, it is the first one that has an icon. Stretched X takes it from the file you choose or from the Steam game's folder, and otherwise asks Windows once where the program is when it switches for the game. So a program whose name you typed gets its icon the first time you play. A Steam game whose program has no icon shows the one from Steam's list, and without any icon there is a tile with the first letter of the name.
 
-**For a size that is not in the list,** choose **Custom** and type it, such as `1600x1080`. Windows can only use sizes that your graphics driver lists for the monitor. If yours is not one of them, the page says so: add it in the driver's own settings, such as NVIDIA Control Panel or AMD Software, then come back.
+**For another stretched size,** choose **Custom**. The list has the popular ones for your monitor, such as 1728 × 1080, 1566 × 1080 and 1440 × 1080 at 1080p. You can also type any size, such as `1600x1080`, or a shape, such as `1.45:1`. A shape becomes the largest size that fits your monitor.
+
+**Your monitor does not have to list the size.** Such a size may not work properly, so Stretched X asks first: **Cancel**, **Continue** or **Test for 15 seconds**. On NVIDIA and AMD cards it adds the size to the driver when the game's settings go on, and removes it when your desktop comes back. A size you added yourself stays. If the driver can't be reached, Stretched X asks Windows to try the size anyway.
 
 **To restore the desktop from a game**, open **Settings → Restore desktop shortcut** and choose **Ctrl+Alt+R**, **Ctrl+Shift+F11** or **Ctrl+Alt+Home**. The shortcut is off by default. It works while Stretched X runs, even with its window closed. If another app already uses a combination, your previous choice stays in place. Choose **Off** to release it.
 
@@ -128,7 +130,7 @@ The screen changes when any of those programs starts and changes back when the l
 You need Steam and Gamescope. `gamescope --help` has to list `-w`, `-h`, `-W`, `-H`, `-f` and `-S`; older versions without `-S` cannot do this.
 
 1. Select **Add game** and pick an installed Steam game.
-2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
+2. Choose a shape such as 4:3, how it is scaled, and the refresh rate. For any other size, choose **Custom** and type it, such as `1600x1080`, or type a shape, such as `1.45:1`. Stretched X knows your monitor's size. If it could not detect the monitor, choose or type its size under **Monitor**.
 3. Select **Copy launch options**.
 4. In Steam, open the game's **Properties → General → Launch Options** and paste the text.
 5. Select **Launch game** or start it in Steam. Stretched X reads the latest saved settings each time, even with its window closed.
@@ -187,6 +189,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   launch.rs        Steam wrapper and standalone game launches
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
+    sizes.rs       the seam for adding sizes to the driver, with an adapter each for NVIDIA and AMD
     hdr.rs         saves and restores the HDR setting for each monitor
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games
@@ -205,6 +208,7 @@ Each backend reports what it can do, and the window only offers that.
 
 - On Windows, switching and restoring work on one tested PC. The [hardware checklist](docs/testing/windows-displayconfig.md) has not been run yet.
 - Scaling in the driver was tried on one NVIDIA card and on no AMD card. Two AMD monitors with the same name cannot be told apart, so they are left alone.
+- Adding a size to the driver has not been tried on a real NVIDIA or AMD card yet. The driver or the monitor may refuse a size.
 - Steam only names a launcher for some games. When Stretched X cannot tell which program is the game, start the game or choose its `.exe` once.
 - On GNOME, switching was tried on virtual monitors with Mutter 46 and the current one, not on a real monitor or with a real game. Whether the picture is stretched is up to the monitor and the graphics driver.
 - Having a game's settings on only while it is in front works on Windows only. GNOME does not tell which window that is. It has not been tried with a real game yet, and older games from the Microsoft Store may not be recognised, because Windows shows them in a window of its own.

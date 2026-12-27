@@ -144,6 +144,7 @@ fn display(id: &str) -> Display {
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        size_driver: None,
         hdr: None,
     }
 }
@@ -367,12 +368,8 @@ fn a_page_says_what_keeps_the_game_from_switching() {
 
     let mut odd = rust.clone();
     odd.display_settings.game_resolution = size("1234x1000");
-    assert_eq!(
-        notice(&odd, &[display("main")]),
-        Some(bad(
-            "LG UltraGear doesn’t list 1234 × 1000. Add that size in your graphics driver’s settings, such as NVIDIA Control Panel or AMD Software, or choose another one."
-        ))
-    );
+    // The player was told when choosing it.
+    assert_eq!(notice(&odd, &[display("main")]), None);
     let cannot_show = Some(bad(
         "LG UltraGear can’t show 1234 × 1000. Choose another size.",
     ));
@@ -541,7 +538,7 @@ fn problems_are_told_without_internal_terms() {
         ),
         (
             backend("unlisted_game_size"),
-            "Windows doesn’t list this game size for your monitor. Add it in your graphics driver’s settings, or choose another one.",
+            "Your graphics driver doesn’t accept this game size for your monitor. Choose another one.",
         ),
         (
             backend("display_target_not_found"),
