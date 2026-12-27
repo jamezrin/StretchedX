@@ -132,3 +132,88 @@ pub fn wrap(args: Vec<std::ffi::OsString>) -> std::process::ExitCode {
     eprintln!("Stretched X couldn’t start the game.");
     ExitCode::FAILURE
 }
+
+pub(crate) fn unavailable() -> AppError {
+    AppError::validation(
+        "shortcut_missing",
+        "The saved game or preset is unavailable.",
+    )
+}
+
+/// The wrapper can only identify a Steam game by its app number. Refuse an ambiguous
+/// mapping before changing either profile.
+pub(crate) fn unique(profiles: &[GameProfile], id: uuid::Uuid) -> Result<&GameProfile, AppError> {
+    let mut matches = profiles.iter().filter(|p| p.id == id);
+    let game = matches.next().ok_or_else(unavailable)?;
+    if matches.next().is_some()
+        || game.game.steam_app_id.is_some_and(|app| {
+            profiles
+                .iter()
+                .any(|other| other.id != id && other.game.steam_app_id == Some(app))
+        })
+    {
+        return Err(AppError::validation(
+            "launch_ambiguous",
+            "More than one game matches.",
+        ));
+    }
+    Ok(game)
+}
+
+/// Re-read the same file the Steam wrapper reads. A refused or superseded save must
+/// never dispatch the previous setup, even if it is still visible in the window.
+pub(crate) async fn verify(
+    service: &crate::app::AppService,
+    expected: GameProfile,
+) -> Result<(), AppError> {
+    use crate::{app::RecoveryState, process::ExecutableCaseSensitivity};
+    if let Some(snapshot) = service.launch_processes().await {
+        let names = expected
+            .game
+            .executable_matchers
+            .iter()
+            .map(|m| m.executable_name.as_str())
+            .chain(
+                expected
+                    .game
+                    .launch
+                    .iter()
+                    .filter_map(|target| target.path.file_name()?.to_str()),
+            );
+        if !snapshot
+            .matching_process_ids(names, ExecutableCaseSensitivity::platform_default())
+            .is_empty()
+        {
+            return Err(AppError::validation(
+                "launch_running",
+                "This game is running.",
+            ));
+        }
+    }
+    let status = service.get_status().await;
+    if status.shutting_down
+        || status.restore_failed
+        || status.automation_paused
+        || matches!(
+            status.recovery,
+            RecoveryState::Pending { .. } | RecoveryState::Failed { .. }
+        )
+    {
+        return Err(AppError::validation(
+            "display_change_active",
+            "Restore the desktop first.",
+        ));
+    }
+    if status.active_profile_ids.contains(&expected.id) || status.test_seconds_remaining.is_some() {
+        return Err(AppError::validation(
+            "profile_in_use",
+            "The settings are in use.",
+        ));
+    }
+    let profiles = service.list_profiles().await?;
+    if unique(&profiles, expected.id)? != &expected {
+        return Err(unavailable());
+    }
+    expected.validate_for_saving()?;
+    Ok(())
+}

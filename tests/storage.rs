@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 fn profile() -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,

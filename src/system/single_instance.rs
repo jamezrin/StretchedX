@@ -12,12 +12,75 @@ use std::{
 };
 
 use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// How long to wait for a running copy that is still starting or ending.
 const PATIENCE: Duration = Duration::from_secs(5);
 const DONE: u8 = b'\n';
 /// Far more than an activation token needs.
 const LONGEST_REQUEST: u64 = 4096;
+
+// A NUL cannot occur in an environment variable, including tokens sent by older clients.
+const LAUNCH: &str = "\0SX1 ";
+const RECEIVED: u8 = b'R';
+const VALID_MS: i64 = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchPreset {
+    pub profile: Uuid,
+    pub preset: Uuid,
+    pub request: Uuid,
+    pub expires: i64,
+}
+
+impl LaunchPreset {
+    pub fn new(profile: Uuid, preset: Uuid) -> Self {
+        Self {
+            profile,
+            preset,
+            request: Uuid::new_v4(),
+            expires: chrono::Utc::now().timestamp_millis() + VALID_MS,
+        }
+    }
+
+    pub fn fresh(&self) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.expires > now
+            && self.expires <= now + VALID_MS
+            && !self.request.is_nil()
+            && !self.profile.is_nil()
+            && !self.preset.is_nil()
+    }
+
+    pub fn parse(args: &[std::ffi::OsString]) -> Result<Option<Self>, &'static str> {
+        const INVALID: &str = "Invalid preset shortcut. Create it again from Display presets.";
+        if !args.iter().any(|arg| arg == "--launch-preset") {
+            return Ok(None);
+        }
+        let [flag, profile, preset] = args else {
+            return Err(INVALID);
+        };
+        if flag != "--launch-preset" {
+            return Err(INVALID);
+        }
+        let id = |arg: &std::ffi::OsString| {
+            arg.to_str()
+                .filter(|s| s.len() == 36)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or(INVALID)
+        };
+        Ok(Some(Self::new(id(profile)?, id(preset)?)))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Activation {
+    Show(Option<String>),
+    Launch(LaunchPreset),
+}
 
 pub enum Claim {
     First(Listener),
@@ -35,6 +98,22 @@ pub struct Listener {
 /// Claims the data folder, or finds that another copy has it. That copy is asked to show its window
 /// when `show` is set. `token` lets it come to the front on Wayland.
 pub fn claim(data_directory: &Path, show: bool, token: Option<&str>) -> io::Result<Claim> {
+    let token = token.unwrap_or_default();
+    if token.contains(['\0', '\n']) || token.len() >= LONGEST_REQUEST as usize {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    acquire(data_directory, show.then(|| (format!("{token}\n"), DONE)))
+}
+
+pub fn claim_launch(data_directory: &Path, launch: LaunchPreset) -> io::Result<Claim> {
+    let json = serde_json::to_string(&launch)?;
+    acquire(
+        data_directory,
+        Some((format!("{LAUNCH}{json}\n"), RECEIVED)),
+    )
+}
+
+fn acquire(data_directory: &Path, request: Option<(String, u8)>) -> io::Result<Claim> {
     fs::create_dir_all(data_directory)?;
     let lock = File::create(data_directory.join("running.lock"))?;
     let name = meeting_place(data_directory)?;
@@ -55,17 +134,18 @@ pub fn claim(data_directory: &Path, show: bool, token: Option<&str>) -> io::Resu
                     requests,
                 }));
             }
-            Err(TryLockError::WouldBlock) if !show => return Ok(Claim::AlreadyRunning),
+            Err(TryLockError::WouldBlock) if request.is_none() => return Ok(Claim::AlreadyRunning),
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(error)) => return Err(error),
         }
-        match ask_to_show(name.clone(), token.unwrap_or_default().to_owned()) {
+        let (message, expected) = request.as_ref().unwrap();
+        match deliver(name.clone(), message.clone(), *expected) {
             Ok(()) => return Ok(Claim::AlreadyRunning),
             // It is not listening yet or not any more, so look again who holds the lock.
-            Err(error) if error.kind() != io::ErrorKind::TimedOut && Instant::now() < give_up => {
+            Err((false, _)) if Instant::now() < give_up => {
                 thread::sleep(Duration::from_millis(50));
             }
-            Err(error) => return Err(error),
+            Err((_, error)) => return Err(error),
         }
     }
 }
@@ -114,22 +194,35 @@ fn meeting_place(data_directory: &Path) -> io::Result<Name<'static>> {
         .map(Name::into_owned)
 }
 
-fn ask_to_show(name: Name<'static>, token: String) -> io::Result<()> {
+/// Only connection failures are safe to retry. Once connected, even a lost reply may
+/// mean that the first copy has already accepted the launch.
+fn deliver(name: Name<'static>, message: String, expected: u8) -> Result<(), (bool, io::Error)> {
     let_running_copy_come_forward();
-    // Pipes have no timeouts of their own on Windows, so the waiting happens here.
     let (answered, answer) = mpsc::channel();
     thread::spawn(move || {
-        let ask = || {
-            let mut stream = Stream::connect(name)?;
-            stream.write_all(format!("{token}\n").as_bytes())?;
-            // Leaving before the other side has read this would lose it.
-            stream.read_exact(&mut [0])
-        };
-        let _ = answered.send(ask());
+        let result = Stream::connect(name)
+            .map_err(|error| (false, error))
+            .and_then(|stream| exchange(stream, &message, expected).map_err(|error| (true, error)));
+        let _ = answered.send(result);
     });
     answer
         .recv_timeout(PATIENCE)
-        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        .unwrap_or_else(|_| Err((true, io::ErrorKind::TimedOut.into())))
+}
+
+fn exchange(mut stream: Stream, message: &str, expected: u8) -> io::Result<()> {
+    let mut reply = [0];
+    stream.write_all(message.as_bytes())?;
+    stream.read_exact(&mut reply)?;
+    if reply[0] == expected {
+        return Ok(());
+    }
+    let reason = if reply[0] == DONE {
+        "The running version didn’t launch the game. Quit Stretched X and use the shortcut again."
+    } else {
+        "Stretched X couldn’t confirm delivery. Check the game before trying again."
+    };
+    Err(io::Error::other(reason))
 }
 
 /// Windows lets only the program someone just started take the foreground, and lets it pass that on.
@@ -144,9 +237,9 @@ fn let_running_copy_come_forward() {
 }
 
 impl Listener {
-    /// Calls `on_show` whenever another copy was started, for as long as the app runs.
-    pub fn listen(self, on_show: impl Fn(Option<String>) + Send + Sync + 'static) {
-        let on_show = Arc::new(on_show);
+    /// Calls `on_activation` whenever another copy was started, for as long as the app runs.
+    pub fn listen_for_activation(self, on_activation: impl Fn(Activation) + Send + Sync + 'static) {
+        let on_activation = Arc::new(on_activation);
         thread::spawn(move || {
             // All of it moves in here, or the lock would be dropped when this function returns.
             let listener = self;
@@ -155,10 +248,10 @@ impl Listener {
                 .iter()
                 .flat_map(|requests| requests.incoming())
             {
-                let on_show = Arc::clone(&on_show);
+                let on_activation = Arc::clone(&on_activation);
                 // One that never says anything must not keep the next one waiting.
                 thread::spawn(move || match stream.and_then(hear_out) {
-                    Ok(token) => on_show((!token.is_empty()).then_some(token)),
+                    Ok(request) => on_activation(request),
                     Err(error) => tracing::warn!(%error, "could not hear out a second start"),
                 });
             }
@@ -170,7 +263,7 @@ impl Listener {
     }
 }
 
-fn hear_out(mut stream: Stream) -> io::Result<String> {
+fn hear_out(mut stream: Stream) -> io::Result<Activation> {
     // Not possible for pipes on Windows, where a silent caller only costs a waiting thread.
     let _ = stream.set_recv_timeout(Some(PATIENCE));
     let mut request = String::new();
@@ -178,6 +271,20 @@ fn hear_out(mut stream: Stream) -> io::Result<String> {
     let Some(token) = request.strip_suffix('\n') else {
         return Err(io::ErrorKind::InvalidData.into());
     };
-    stream.write_all(&[DONE])?;
-    Ok(token.to_owned())
+    if let Some(json) = token.strip_prefix(LAUNCH) {
+        let launch: LaunchPreset = serde_json::from_str(json)?;
+        if !launch.fresh() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // Receipt only. Startup and the final save can still refuse the request.
+        stream.write_all(&[RECEIVED])?;
+        Ok(Activation::Launch(launch))
+    } else if token.contains('\0') {
+        Err(io::ErrorKind::InvalidData.into())
+    } else {
+        stream.write_all(&[DONE])?;
+        Ok(Activation::Show(
+            (!token.is_empty()).then(|| token.to_owned()),
+        ))
+    }
 }

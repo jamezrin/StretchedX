@@ -100,6 +100,7 @@ pub fn new_game_profile(
         &screen,
     );
     Ok(GameProfile {
+        preset_id: Some(Uuid::new_v4()),
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,

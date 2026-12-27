@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.5.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Create a desktop shortcut for any display preset. Opening it starts the game and remembers that preset for next time."
+      }
+    ]
+  },
+  {
     "version": "1.4.1",
     "date": "2026-12-27",
     "changes": [

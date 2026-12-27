@@ -32,6 +32,8 @@ pub(super) struct Presets {
     step: Step,
     editing: Option<String>,
     warning: Option<String>,
+    creating: bool,
+    created: bool,
 }
 
 impl EventEmitter<PresetsClosed> for Presets {}
@@ -72,11 +74,14 @@ impl Presets {
             step: Step::Choose,
             editing: None,
             warning: None,
+            creating: false,
+            created: false,
         }
     }
 
     fn show(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.step = step;
+        self.created = false;
         self.warning = None;
         self.editing = self
             .model
@@ -98,6 +103,24 @@ impl Presets {
             window.focus(&self.first, cx);
         }
         cx.notify();
+    }
+
+    fn shortcut(&mut self, cx: &mut Context<Self>) {
+        self.creating = true;
+        self.created = false;
+        self.warning = None;
+        let work = self.model.update(cx, |model, cx| model.create_shortcut(cx));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |dialog, cx| {
+                dialog.creating = false;
+                dialog.created = result.is_ok();
+                dialog.warning = result.err().map(|error| crate::words::explain(&error));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -132,7 +155,7 @@ impl Render for Presets {
         let Some(game) = model.selected() else {
             return div().into_any_element();
         };
-        let usable = !model.locked(game.id);
+        let usable = !model.preset_locked(game.id) && !self.creating;
         let heading = match self.step {
             Step::Choose => "Display presets",
             Step::Create => "New preset",
@@ -193,6 +216,25 @@ impl Render for Presets {
                     .child("Active preset")
                     .child(choice)
                     .child("Changes to display settings are saved to the active preset.");
+                if model.can_create_shortcut() {
+                    let mut row = div().flex().items_center().gap(px(12.)).child(
+                        outlined("preset-shortcut", "Create desktop shortcut")
+                            .px(px(13.))
+                            .py(px(8.))
+                            .press(usable, cx.listener(|dialog, _, _, cx| dialog.shortcut(cx))),
+                    );
+                    if self.created {
+                        let message = crate::words::DESKTOP_CREATED;
+                        row = row.child(
+                            div()
+                                .id("shortcut-created")
+                                .role(Role::Status)
+                                .aria_label(message)
+                                .child(message),
+                        );
+                    }
+                    body = body.child(row);
+                }
                 let action = |id: &'static str, label: &'static str, step| {
                     outlined(id, label).px(px(13.)).py(px(8.)).press(
                         usable,

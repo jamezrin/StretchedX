@@ -21,7 +21,12 @@ fn first(data: &Path) -> Listener {
 /// A running copy, and what it was asked to do.
 fn running(data: &Path) -> mpsc::Receiver<Option<String>> {
     let (asked, requests) = mpsc::channel();
-    first(data).listen(move |token| asked.send(token).unwrap());
+    first(data).listen_for_activation(move |request| {
+        let Activation::Show(token) = request else {
+            panic!()
+        };
+        asked.send(token).unwrap()
+    });
     requests
 }
 
@@ -71,7 +76,12 @@ fn a_start_during_the_others_start_up_is_not_lost() {
     thread::sleep(Duration::from_millis(100));
 
     let (asked, requests) = mpsc::channel();
-    listener.listen(move |token| asked.send(token).unwrap());
+    listener.listen_for_activation(move |request| {
+        let Activation::Show(token) = request else {
+            panic!()
+        };
+        asked.send(token).unwrap()
+    });
 
     assert!(matches!(second.join().unwrap(), Claim::AlreadyRunning));
     assert_eq!(requests.recv().unwrap().as_deref(), Some("early"));
@@ -185,4 +195,119 @@ fn an_updated_program_waits_until_the_old_one_has_ended() {
     drop(ending);
 
     assert!(matches!(started.join().unwrap(), Claim::First(_)));
+}
+
+use stretchedx_lib::system::single_instance::{Activation, LaunchPreset, claim_launch};
+use uuid::Uuid;
+
+#[test]
+fn a_delayed_listener_receives_the_shortcut_once_and_tokens_can_only_show() {
+    let data = TempDir::new().unwrap();
+    let listener = first(data.path());
+    let launch = LaunchPreset::new(Uuid::new_v4(), Uuid::new_v4());
+    let second = {
+        let data = data.path().to_owned();
+        thread::spawn(move || claim_launch(&data, launch).unwrap())
+    };
+    thread::sleep(Duration::from_millis(100));
+    let (sent, received) = mpsc::channel();
+    listener.listen_for_activation(move |request| sent.send(request).unwrap());
+    assert!(matches!(second.join().unwrap(), Claim::AlreadyRunning));
+    assert_eq!(received.recv().unwrap(), Activation::Launch(launch));
+    let token = serde_json::to_string(&launch).unwrap();
+    claim(data.path(), true, Some(&token)).unwrap();
+    assert_eq!(received.recv().unwrap(), Activation::Show(Some(token)));
+    assert!(claim(data.path(), true, Some("\0SX1 fake")).is_err());
+    assert!(received.try_recv().is_err());
+}
+
+#[test]
+fn only_two_saved_ids_are_accepted_as_shortcut_arguments() {
+    let game = Uuid::new_v4().to_string();
+    let preset = Uuid::new_v4().to_string();
+    let parse = |args: &[&str]| {
+        LaunchPreset::parse(
+            &args
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let launch = parse(&["--launch-preset", &game, &preset])
+        .unwrap()
+        .unwrap();
+    assert_eq!(launch.profile.to_string(), game);
+    assert_eq!(launch.preset.to_string(), preset);
+    for args in [
+        vec!["--launch-preset"],
+        vec!["--launch-preset", &game, "bad"],
+        vec!["--launch-preset", &game, &preset, "anything"],
+        vec!["--updated", "--launch-preset", &game, &preset],
+    ] {
+        assert!(parse(&args).is_err());
+    }
+    assert!(parse(&["--updated"]).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_reply_or_lost_reply_never_resends_the_launch() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixListener,
+    };
+    for reply in [b"\n".as_slice(), b""] {
+        let data = TempDir::new().unwrap();
+        let lock = File::create(data.path().join("running.lock")).unwrap();
+        lock.lock().unwrap();
+        let server = UnixListener::bind(data.path().join("running.sock")).unwrap();
+        let client = {
+            let folder = data.path().to_owned();
+            thread::spawn(move || {
+                claim_launch(&folder, LaunchPreset::new(Uuid::new_v4(), Uuid::new_v4()))
+            })
+        };
+        let (mut stream, _) = server.accept().unwrap();
+        let mut bytes = [0; 4096];
+        assert!(stream.read(&mut bytes).unwrap() > 0);
+        stream.write_all(reply).unwrap();
+        drop(stream);
+        let Err(error) = client.join().unwrap() else {
+            panic!("no receipt")
+        };
+        if !reply.is_empty() {
+            assert!(error.to_string().contains("didn’t launch"));
+        }
+        server.set_nonblocking(true).unwrap();
+        assert!(server.accept().is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_or_expired_launch_messages_never_reach_the_window() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+    let data = TempDir::new().unwrap();
+    let (tx, rx) = mpsc::channel();
+    first(data.path()).listen_for_activation(move |request| tx.send(request).unwrap());
+    let mut launch = LaunchPreset::new(Uuid::new_v4(), Uuid::new_v4());
+    let mut extra = serde_json::json!(launch);
+    extra["program"] = serde_json::json!("untrusted");
+    launch.expires = 0;
+    for message in [
+        format!("\0SX1 {extra}\n"),
+        format!("\0SX1 {}\n", serde_json::json!(launch)),
+        "\0SX2 {}\n".into(),
+        "\0SX1 broken\n".into(),
+    ] {
+        let mut stream = UnixStream::connect(data.path().join("running.sock")).unwrap();
+        stream.write_all(message.as_bytes()).unwrap();
+        assert!(stream.read_exact(&mut [0]).is_err());
+    }
+    claim(data.path(), true, None).unwrap();
+    assert_eq!(rx.recv().unwrap(), Activation::Show(None));
+    assert!(rx.try_recv().is_err());
 }

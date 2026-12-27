@@ -46,6 +46,8 @@ pub struct GameProfile {
     pub id: Uuid,
     pub game: Game,
     /// The active preset uses the original display fields, so older profiles keep their settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<Uuid>,
     pub preset_name: String,
     /// All other presets for this game.
     pub presets: Vec<DisplayPreset>,
@@ -58,6 +60,8 @@ pub struct GameProfile {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayPreset {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     pub name: String,
     pub target_display_id: String,
     pub display_settings: DisplaySettings,
@@ -100,6 +104,7 @@ struct GameProfileData {
     schema_version: u32,
     id: Uuid,
     game: Game,
+    preset_id: Option<Uuid>,
     #[serde(default = "default_preset_name")]
     preset_name: String,
     #[serde(default)]
@@ -122,6 +127,7 @@ impl<'de> Deserialize<'de> for GameProfile {
             schema_version: SCHEMA_VERSION,
             id: data.id,
             game: data.game,
+            preset_id: data.preset_id,
             preset_name: data.preset_name,
             presets: data.presets,
             target_display_id: data.target_display_id,
@@ -137,7 +143,28 @@ impl<'de> Deserialize<'de> for GameProfile {
 }
 
 impl GameProfile {
+    /// Legacy profiles stay byte-for-byte comparable until an identity is needed and saved.
+    pub fn ensure_preset_ids(&mut self) {
+        self.preset_id.get_or_insert_with(Uuid::new_v4);
+        for preset in &mut self.presets {
+            preset.id.get_or_insert_with(Uuid::new_v4);
+        }
+    }
+
     fn validate_presets(&self) -> Result<(), AppError> {
+        let mut ids = BTreeSet::new();
+        for id in self
+            .preset_id
+            .into_iter()
+            .chain(self.presets.iter().filter_map(|p| p.id))
+        {
+            if id.is_nil() || !ids.insert(id) {
+                return Err(AppError::validation(
+                    "invalid_preset_id",
+                    "Each preset needs its own identity.",
+                ));
+            }
+        }
         validate_preset_names(
             std::iter::once(self.preset_name.as_str())
                 .chain(self.presets.iter().map(|p| p.name.as_str())),
@@ -333,6 +360,7 @@ mod tests {
 
         pub fn stretch_profile() -> GameProfile {
             GameProfile {
+                preset_id: None,
                 preset_name: "Default".into(),
                 presets: Vec::new(),
                 schema_version: SCHEMA_VERSION,

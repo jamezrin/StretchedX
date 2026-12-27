@@ -335,6 +335,7 @@ impl Shell {
         parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
         parts.push(self.fields(&page, window, cx).into_any_element());
         let steam = page.game.game.steam_app_id;
+        let profile_id = page.game.id;
         let target = steam.is_some() || page.game.game.launch.is_some();
         let mut actions = div();
         if let Some(options) = &launch {
@@ -384,7 +385,9 @@ impl Shell {
             !playing && !pending,
             cx.listener(move |shell, _, window, cx| {
                 if target {
-                    shell.model.update(cx, Model::launch)
+                    shell
+                        .model
+                        .update(cx, |model, cx| model.launch_game(profile_id, None, cx))
                 } else {
                     choose_target(shell, window, cx)
                 }
