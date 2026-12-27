@@ -184,20 +184,36 @@ impl<B: DisplayBackend> AutomationEngine<B> {
 
     /// Drops every process no profile refers to, so unrelated churn never reaches the debouncer.
     /// The same goes for which program is in front, unless a game's settings follow that.
-    pub fn watched_processes(&self, mut snapshot: ProcessSnapshot) -> ProcessSnapshot {
+    ///
+    /// Going to one of the `ignored` programs is not leaving a game, unless it is a game itself.
+    pub fn watched_processes(
+        &self,
+        mut snapshot: ProcessSnapshot,
+        ignored: &[String],
+    ) -> ProcessSnapshot {
         let follows = |profile: &GameProfile| {
             profile.enabled && !profile.paused() && profile.automation_rules.only_in_front
         };
         if !self.profiles.iter().any(follows) {
             snapshot.in_front = InFront::NotTold;
         }
-        snapshot.watching(
+        let games = || {
             self.profiles
                 .iter()
                 .flat_map(|profile| &profile.game.executable_matchers)
-                .map(|matcher| &matcher.executable_name),
-            self.case_sensitivity,
-        )
+                .map(|matcher| &matcher.executable_name)
+        };
+        if let InFront::Process(pid) = snapshot.in_front
+            && !ignored.is_empty()
+        {
+            let is_one_of = |pids: BTreeSet<u32>| -> bool { pids.contains(&pid) };
+            if is_one_of(snapshot.matching_process_ids(ignored, self.case_sensitivity))
+                && !is_one_of(snapshot.matching_process_ids(games(), self.case_sensitivity))
+            {
+                snapshot.in_front = InFront::Unclear;
+            }
+        }
+        snapshot.watching(games(), self.case_sensitivity)
     }
 
     pub fn active_layers(&self) -> &[ActiveProfileLayer] {

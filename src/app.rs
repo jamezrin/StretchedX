@@ -1189,7 +1189,9 @@ impl AppService {
                     let engine = slot
                         .as_ref()
                         .expect("automation engine is not concurrently owned");
-                    let watched = engine.watched_processes(processes);
+                    let settings = service.inner.settings.read().await;
+                    let watched = engine.watched_processes(processes, &settings.ignored_programs);
+                    drop(settings);
                     let wait_is_over = engine.wait_is_over(watched.in_front);
                     let change = watcher.observe(watched.clone());
                     // Someone who seems to be going back just now keeps the screen as it is.

@@ -108,6 +108,26 @@ async fn keep_running_when_closed_is_saved(cx: &mut TestAppContext) {
     assert!(!screen.service.close_to_tray());
 }
 
+#[gpui::test]
+async fn programs_to_ignore_can_be_added_and_removed(cx: &mut TestAppContext) {
+    let screen = open(FakeBackend::default(), Vec::new(), cx).await;
+    let mut view = settings(&screen, cx);
+    assert!(view.says("well-known screenshot tools"));
+
+    view.press("Program name");
+    view.cx.simulate_input("snap");
+    view.keys("enter");
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(
+        saved(&screen)["ignoredPrograms"],
+        serde_json::json!(["snap.exe"])
+    );
+
+    view.press("remove-snap.exe");
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(saved(&screen)["ignoredPrograms"], serde_json::json!([]));
+}
+
 fn with_shortcuts() -> System {
     System {
         register_shortcut: Some(Rc::new(|shortcut, _| {
@@ -281,6 +301,7 @@ async fn linux_shows_only_what_works_there(cx: &mut TestAppContext) {
     assert_eq!(view.all("Switch"), [""; 0]);
     assert!(!view.says("Opens in the background"));
     assert!(!view.has("restore-shortcut"));
+    assert!(!view.has("ignored-programs"));
     assert!(!view.has("switching-history"));
     assert!(view.says_exactly("If something goes wrong"));
     assert!(view.has("copy-diagnostics") && view.has("licences"));
