@@ -48,13 +48,14 @@ pub fn find_file(install_dir: &Path, program: &str) -> Option<PathBuf> {
     None
 }
 
-fn app_info(steam_root: &Path, app_id: u32) -> Option<VdfValue> {
+/// What Steam knows about an app.
+pub(super) fn app_info(steam_root: &Path, app_id: u32) -> Option<VdfValue> {
     let path = steam_root.join("appcache").join("appinfo.vdf");
     match appinfo::read(&path, app_id) {
         Ok(app) => app,
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "could not read what Steam starts");
+            tracing::warn!(path = %path.display(), %error, "could not read what Steam knows about a game");
             None
         }
     }
