@@ -143,7 +143,7 @@ fn holds_installers(folder: &str) -> bool {
 }
 
 /// Whether a file is a program, and not one that games commonly bring along.
-fn is_game_program(file: &str) -> bool {
+pub(super) fn is_game_program(file: &str) -> bool {
     /// A launcher may close when the game starts, or stay when it ends, so it says little about
     /// when someone is playing.
     const COMPANIONS: [&str; 14] = [

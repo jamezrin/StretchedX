@@ -1,0 +1,89 @@
+use stretchedx_lib::integrations::launchers::{Launcher, Target};
+#[test]
+fn unsafe_identifiers_never_reach_a_launcher() {
+    for id in ["", "-help", "../game", "a&b", "foo:bar", "a b"] {
+        assert!(Target::new(Launcher::HeroicEpic, id).is_none());
+    }
+}
+
+use Launcher::*;
+use stretchedx_lib::integrations::launchers::Dispatch;
+
+#[test]
+fn each_launcher_gets_only_its_own_arguments() {
+    for (provider, id, program, args) in [
+        (
+            HeroicEpic,
+            "Quail",
+            "heroic",
+            vec!["heroic://launch/legendary/Quail"],
+        ),
+        (HeroicGog, "123", "heroic", vec!["heroic://launch/gog/123"]),
+        (Lutris, "42", "lutris", vec!["lutris:rungameid/42"]),
+        (
+            LutrisFlatpak,
+            "42",
+            "flatpak",
+            vec!["run", "net.lutris.Lutris", "lutris:rungameid/42"],
+        ),
+        (
+            HeroicGogFlatpak,
+            "123",
+            "flatpak",
+            vec![
+                "run",
+                "com.heroicgameslauncher.hgl",
+                "heroic://launch/gog/123",
+            ],
+        ),
+        (
+            HeroicEpicFlatpak,
+            "Ab",
+            "flatpak",
+            vec![
+                "run",
+                "com.heroicgameslauncher.hgl",
+                "heroic://launch/legendary/Ab",
+            ],
+        ),
+        (
+            BattleNet,
+            "Pro",
+            "Battle.net.exe",
+            vec!["--exec=launch Pro"],
+        ),
+        (
+            Gog,
+            "123",
+            "GalaxyClient.exe",
+            vec![
+                "/launchViaAutostart",
+                "/gameId=123",
+                "/command=runGame",
+                "/path=C:\\My Games",
+            ],
+        ),
+    ] {
+        let target = Target::new(provider, id).unwrap();
+        assert_eq!(
+            target.dispatch(Some("C:\\My Games")),
+            Some(Dispatch::Command(
+                program,
+                args.into_iter().map(String::from).collect()
+            ))
+        );
+        let json = serde_json::to_string(&target).unwrap();
+        assert_eq!(serde_json::from_str::<Target>(&json).unwrap(), target);
+    }
+    assert_eq!(
+        Target::new(Epic, "ns:item:game").unwrap().dispatch(None),
+        Some(Dispatch::Uri(
+            "com.epicgames.launcher://apps/ns%3Aitem%3Agame?action=launch&silent=true".into()
+        ))
+    );
+    assert!(Target::new(Gog, "123").unwrap().dispatch(None).is_none());
+    assert!(Target::new(BattleNet, "agent").is_none());
+    assert!(Target::new(Lutris, "0").is_none());
+    assert!(Target::new(Epic, "a::b").is_none());
+    assert!(serde_json::from_str::<Target>(r#"{"provider":"Lutris","id":"-x"}"#).is_err());
+}
