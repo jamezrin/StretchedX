@@ -15,7 +15,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the monitor on other Linux desktops than GNOME, HDR, VRR, adding new sizes to a monitor, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor, and editing Steam's `localconfig.vdf`.
 
 ## Install
 
@@ -210,6 +210,7 @@ Each backend reports what it can do, and the window only offers that.
 - Games from other launchers than Steam are not listed until they are running.
 - On Linux, a game that is not from Steam shows a letter instead of an icon.
 - The Windows program and its installer are not signed for Windows.
+- HDR has not been tried on a real HDR monitor yet, and the Linux launch options that read your latest settings have not been tried with a real game.
 - Showing a game on Discord has only been tried with a pretend Discord.
 - There are no programs for ARM.
 
