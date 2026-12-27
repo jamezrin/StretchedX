@@ -235,4 +235,5 @@ Stretched X is free software: you can redistribute it and change it under the te
 - [Linux and Gamescope](docs/testing/linux-gamescope.md)
 - [Switching on GNOME](docs/testing/linux-gnome.md)
 - [Third-party licences](THIRD-PARTY-LICENCES.md)
+- [The website](website/README.md)
 - From v0.1, before the move to GPUI: [design](docs/superpowers/specs/2026-08-26-v0.1-design.md), [plan](docs/superpowers/plans/2026-08-26-v0.1.md) and [verification](docs/testing/v0.1-verification.md)

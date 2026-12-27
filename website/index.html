@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en" data-film="playing">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stretched X</title>
+    <meta name="description" content="Play in 4:3 stretched and see every target a third wider than in 16:9. Stretched X switches your screen for the game and puts your desktop back after it. Free, for Windows and Linux." />
+    <meta name="theme-color" content="#0a0b0b" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://stretchedx.jamezrin.com/" />
+    <link rel="canonical" href="https://stretchedx.jamezrin.com/" />
+    <meta property="og:title" content="Stretched X" />
+    <meta property="og:description" content="Every target a third wider than in 16:9. Free, for Windows and Linux." />
+    <meta property="og:image" content="https://stretchedx.jamezrin.com/still.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <noscript><style>#title, .bar { opacity: 1 !important; visibility: visible !important }</style></noscript>
+  </head>
+  <body>
+    <canvas id="screen" aria-hidden="true"></canvas>
+    <div id="hud" aria-hidden="true">
+      <p id="words"></p>
+      <div id="health" hidden></div>
+      <svg id="marker" viewBox="-12 -12 24 24" width="34" height="34"><path d="M-10-10-4-4M10-10 4-4M-10 10-4 4M10 10 4 4" stroke="currentColor" stroke-width="2.4" /></svg>
+      <div id="bracket" hidden><span id="count">12 pixels</span><i id="was"><b>16:9</b></i></div>
+    </div>
+
+    <header class="bar">
+      <a class="name" href="#top"><img src="./icon.svg" alt="" width="28" height="28" />Stretched X</a>
+      <nav>
+        <a href="https://github.com/jamezrin/StretchedX">
+          <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg>
+          <span>GitHub</span></a>
+        <a class="go" href="#download">Download</a>
+      </nav>
+    </header>
+
+    <div id="controls">
+      <button id="sound" type="button" aria-label="Turn the sound on" title="Turn the sound on">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor" />
+          <path class="waves" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" />
+          <path class="cross" d="m16 9.5 5 5m0-5-5 5" />
+        </svg>
+      </button>
+      <button id="skip" type="button" aria-label="Skip the film" title="Skip the film">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 5.5v13l9.5-6.5z" fill="currentColor" /><path d="M18.5 5.5v13" /></svg>
+      </button>
+      <button id="again" type="button" aria-label="Watch the film again" title="Watch the film again">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12a7 7 0 1 0 2.2-5.1L4.5 9.5M4.5 5v4.5H9" /></svg>
+      </button>
+    </div>
+
+    <main>
+      <section id="top">
+        <div id="title">
+          <h1>Stretched&nbsp;X</h1>
+          <div class="pitch">
+            <p>Play in 4:3 stretched, with every target a third wider than in 16:9. It switches on with your game and off after it. No digging through NVIDIA Control Panel.</p>
+            <p class="actions">
+              <a class="go" data-download="yours" href="https://github.com/jamezrin/StretchedX/releases/latest">Download</a>
+              <a class="quiet" href="https://github.com/jamezrin/StretchedX">See the code on GitHub</a>
+            </p>
+            <p class="small">Free and open source, for Windows and Linux.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="range">
+        <div>
+          <h2>Pull it yourself.</h2>
+          <p>Same monitor, same distance, same head. In 16:9 it is 12 pixels wide. In 4:3 stretched it is 16.</p>
+          <label for="pull"><span>16:9</span><span>4:3 stretched</span></label>
+          <input id="pull" type="range" min="0" max="100" value="0" />
+        </div>
+      </section>
+
+      <section id="why">
+        <h2>What you get for it</h2>
+        <div class="facts">
+          <div>
+            <p class="figure">1.33×</p>
+            <h3>Wider targets</h3>
+            <p>Than on the same monitor in 16:9. A head keeps its height and gets a third more width to put a crosshair on.</p>
+          </div>
+          <div>
+            <p class="figure">−25%</p>
+            <h3>Pixels to draw</h3>
+            <p>1440 × 1080 instead of 1920 × 1080. If your graphics card is what holds you back, that is room for more frames.</p>
+          </div>
+        </div>
+        <p class="deal"><strong>And what it costs.</strong> The width comes from the sides: most games show less there than in 16:9, and everything crosses your screen faster. Plenty of players take that deal. Set it up for one game and see if you do.</p>
+      </section>
+
+      <section id="hand">
+        <h2>Stop digging through NVIDIA Control Panel.</h2>
+        <div class="old">
+          <h3>Every time you play</h3>
+          <ol>
+            <li>Open NVIDIA Control Panel</li>
+            <li>Find the scaling page</li>
+            <li>Set it to full-screen</li>
+            <li>Change the resolution</li>
+            <li>Start the game</li>
+            <li>Play</li>
+            <li>Change all of it back</li>
+          </ol>
+        </div>
+        <div class="new">
+          <h3>With Stretched X</h3>
+          <p>Start the game.</p>
+        </div>
+      </section>
+
+      <section id="smart">
+        <div class="said">
+          <h2>It knows when you’re playing</h2>
+          <p>Every game has its own settings. They are on while you play, and your normal desktop is back when you don’t. Try it here.</p>
+        </div>
+        <div id="demo" data-state="desk">
+          <div class="monitor" aria-hidden="true">
+            <div class="desk">
+              <div class="window one"><span></span><span></span><span></span><span></span></div>
+              <div class="window two"><span></span><span></span><span></span></div>
+              <div class="tasks"><img src="./icon.svg" alt="" width="20" height="20" /><i></i><i></i><i></i></div>
+            </div>
+            <div class="play"><img src="./still.jpg" alt="" width="1600" height="900" loading="lazy" /></div>
+            <div class="blink"></div>
+          </div>
+          <div class="panel">
+            <p id="state"></p>
+            <dl>
+              <div><dt>Resolution</dt><dd data-desk="1920 × 1080" data-game="1440 × 1080"></dd></div>
+              <div><dt>Driver scaling</dt><dd data-desk="Your own" data-game="Full-screen"></dd></div>
+              <div><dt>Color vibrance</dt><dd data-desk="50%" data-game="80%"></dd></div>
+            </dl>
+            <div class="acts">
+              <button id="act" class="go" type="button">Start the game</button>
+              <button id="close" type="button" disabled>Close the game</button>
+            </div>
+          </div>
+        </div>
+        <p class="small">On Windows. You choose for each game whether its settings follow the window in front or stay on until it closes. Driver scaling and vibrance change only if you turn that on, on NVIDIA and AMD cards.</p>
+      </section>
+
+      <section id="app">
+        <div class="said">
+          <h2>Set up each game once</h2>
+          <p>Pick a game from any launcher and choose a shape. Try it for 15 seconds, and your desktop comes back by itself.</p>
+        </div>
+        <img src="./app.png" width="984" height="660" loading="lazy" alt="The Stretched X window. Rust is set to 1440 by 1080, stretched to fill 1920 by 1080, with a test picture that shows how it will look." />
+        <ul>
+          <li><strong>Your desktop is safe.</strong> Your screen setup is saved to disk before anything changes, so it can be put back even after a crash.</li>
+          <li><strong>Hands off the game.</strong> Stretched X watches for the program to start. It does not read or change its memory.</li>
+          <li><strong>At home on Linux.</strong> Steam games run through Gamescope at the size you chose, and your desktop stays as it is.</li>
+          <li><strong>Nobody is watching.</strong> No account, no cloud and no telemetry.</li>
+        </ul>
+      </section>
+
+      <section id="download">
+        <svg class="x" viewBox="0 0 512 320" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0h168L512 320H344zM344 0h168L168 320H0z" fill="#1f2122" /></svg>
+        <div class="get">
+          <h2>Get wide.</h2>
+          <div class="choices">
+            <div class="windows">
+              <a class="go" data-download="windows" href="https://github.com/jamezrin/StretchedX/releases/latest">Download for Windows</a>
+              <p>Windows 10 and 11. The installer is not signed yet, so Windows may warn you: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+            </div>
+            <div class="linux">
+              <a class="go" data-download="linux" href="https://github.com/jamezrin/StretchedX/releases/latest">Download for Linux</a>
+              <p>Unpack it and start <code>stretchedx</code>. Needs Gamescope, and glibc 2.39 or newer, as in Ubuntu 24.04.</p>
+            </div>
+            <div>
+              <a class="go" href="https://github.com/jamezrin/StretchedX">Open on GitHub</a>
+              <p>Read it, build it, star it. Got an AMD card? We don’t. <a href="https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml">Tell us how it runs</a>.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p><a data-version href="https://github.com/jamezrin/StretchedX/releases">Releases</a></p>
+      <p><a href="https://github.com/jamezrin/StretchedX/issues">Report a problem</a></p>
+      <p><a href="https://github.com/jamezrin/StretchedX/blob/main/LICENSE">GPL-3.0</a></p>
+      <p>© 2026 Jaime Martínez Rincón</p>
+    </footer>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

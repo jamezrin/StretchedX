@@ -71,7 +71,7 @@ The private key for releases is the secret `UPDATE_SIGNING_KEY` of the `producti
 - **A candidate was not built.** The comment on the pull request or the failed step says why. Rerun it in **Prepare release**.
 - **Release says there is no finished candidate.** Rerun the candidate in **Prepare release**, and then the failed job.
 - **Release stopped halfway.** Rerun the failed job, or run **Release** by hand with the version. What is done already is left as it is.
-- **A published release is bad.** Publish a higher version. The app never goes back to a lower one. Until then, `latest.json` can be deleted from the bad release so that nobody else is offered it.
+- **A published release is bad.** Publish a higher version. The app never goes back to a lower one. Until then, `latest.json` can be deleted from the bad release so that nobody else is offered it. The website then offers the release before it, but **Latest** on GitHub still leads to the bad one.
 
 ## Setting up the repository, once
 
