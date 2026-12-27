@@ -31,9 +31,9 @@ code { font-size: 0.95em; }
   display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 20px;
   border: 0; border-radius: 6px; font: inherit; font-weight: 700; text-decoration: none; cursor: pointer;
 }
-.go { background: var(--signal); color: var(--on-signal); transition: padding 0.25s cubic-bezier(0.2, 1.6, 0.4, 1); }
-/* It stretches. Of course it does. */
-@media (hover: hover) { .go:hover { padding: 0 34px; } }
+.go { background: var(--signal); color: var(--on-signal); transition: background 0.15s; }
+/* A button keeps its size, so nothing next to it moves. */
+@media (hover: hover) { .go:hover { background: #ffdf6b; } }
 
 /* The film */
 #screen { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: #000 url('/still.jpg') center / cover; }
