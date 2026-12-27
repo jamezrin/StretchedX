@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- The X is stretched to both edges. Its top and bottom lie on whole pixels at 16, 32 and 48. -->
+  <rect width="512" height="512" rx="96" fill="#f0c93a"/>
+  <path d="M0 96h168L512 416H344zM344 96h168L168 416H0z" fill="#1f2122"/>
+</svg>

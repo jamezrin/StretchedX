@@ -69,6 +69,20 @@ cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-ms
 XDG_CONFIG_HOME="$(mktemp -d)" cargo run
 ```
 
+## Website
+
+`website/` is the page at <https://stretchedx.jamezrin.com>. It is separate from the Rust program, and CI does not build it. [website/README.md](website/README.md) says how it works.
+
+```bash
+cd website
+npm ci
+npm run dev       # look at it while you work
+npm run deploy    # builds it and replaces the live site
+```
+
+- **Deploy only when your task asks for it.** `npm run deploy` publishes whatever is in your worktree, committed or not. Nothing deploys by itself, and a new release of the app needs no deploy.
+- The deploy signs in to Cloudflare with `~/.config/.wrangler/stretchedx.env` on the maintainer's computer. It holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Never print it, copy it into the repository or commit it. If it is missing or refused, ask the maintainer.
+
 ## Architecture Rules
 
 - **Platforms and vendors stay behind their seams.** Displays go through `DisplayBackend` in `src/backend/mod.rs`, graphics drivers through `ScalingDriver` in `src/backend/scaling.rs`. The service, the automation engine and the window ask for capabilities. They do not check for an operating system or a vendor to decide what a game's settings can do. Help texts may name a vendor.
