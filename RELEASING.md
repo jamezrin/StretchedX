@@ -43,6 +43,7 @@ A fix that cannot wait takes the same way from a branch that starts at `main`, w
 | `stretchedx-X.Y.Z-windows-x64.zip`, `stretchedx-X.Y.Z-linux-x64.tar.gz` | People |
 | `stretchedx-X.Y.Z-….update` | The app: the program alone |
 | `latest.json` | The app: the version, its notes, and the size and SHA-256 of each `.update` file, signed. Only a published release has it |
+| `prerelease.json` | The app, for those who include pre-releases: the same for a candidate, signed with another key |
 | `SHA256SUMS` | Anyone who wants to check a download |
 
 GitHub also records which workflow run built them: `gh attestation verify FILE --repo jamezrin/StretchedX`.
@@ -51,9 +52,19 @@ GitHub also records which workflow run built them: `gh attestation verify FILE -
 
 The app reads `latest.json` from the latest release, which is never a prerelease. It checks the signature with [`src/update/public-key.txt`](src/update/public-key.txt), and takes only a higher version. The program is downloaded next to the running one, compared with its hash, and put in place when the app ends. See [`src/update/`](src/update/mod.rs).
 
+Someone who turned on **Include pre-releases** also gets candidates. The app finds the highest prerelease that has a `prerelease.json` in GitHub's list of releases, and takes the higher of that and the latest release. So **every push to a pull request with a release label reaches these people**, as soon as it is built.
+
+A candidate has the version it is going to be released as, and the release is the same files. Candidates of one version are told apart by a build number, the time in UTC such as `202701020304`, which is in the program and in the signed file. **Settings** shows it behind the version. For the same version:
+
+- A candidate with a higher number takes the place of a lower one.
+- The release takes the place of every other candidate, whether pre-releases are included or not. For someone who has its last candidate nothing changes, because that is the release.
+- A program without a number, which someone built, is left alone.
+
 An updater that does not work cannot be repaired by an update. So [**Update test**](.github/workflows/update-test.yml) updates real programs on Windows, unpacked and installed, whenever a pull request changes something it depends on. It can also be started by hand.
 
-The private key is the secret `UPDATE_SIGNING_KEY` of the `production` environment. **Keep a copy of it somewhere safe.** GitHub does not show it again, and without it the installed apps can never be updated: they only trust this key. To replace it, publish a release that has the new public key but is still signed with the old one. The workflow refuses a key that does not belong to the public key it finds, so do that one by hand.
+Candidates are signed without an approval, so they have a key of their own: the secret `PRERELEASE_SIGNING_KEY` of the `prerelease` environment, for [`src/update/prerelease-public-key.txt`](src/update/prerelease-public-key.txt). The app does not accept it for a release. Without the secret candidates are still built, with a warning, but the app does not offer them.
+
+The private key for releases is the secret `UPDATE_SIGNING_KEY` of the `production` environment. **Keep a copy of it somewhere safe.** GitHub does not show it again, and without it the installed apps can never be updated: they only trust this key. To replace it, publish a release that has the new public key but is still signed with the old one. The workflow refuses a key that does not belong to the public key it finds, so do that one by hand.
 
 ## When something fails
 
@@ -67,7 +78,7 @@ The private key is the secret `UPDATE_SIGNING_KEY` of the `production` environme
 When these files are on `main`:
 
 ```bash
-scripts/release/setup-repository.sh path/to/update-signing-key.pem
+scripts/release/setup-repository.sh path/to/update-signing-key.pem path/to/prerelease-signing-key.pem
 ```
 
-It makes `develop` and turns it into the default branch, makes the labels, allows workflows to open pull requests, sets up `production` with you as the person who approves, stores the key there, and allows only merge commits on `main`. It can be run again.
+It makes `develop` and turns it into the default branch, makes the labels, allows workflows to open pull requests, sets up `production` with you as the person who approves and `prerelease` without one, stores their keys there, and allows only merge commits on `main`. It can be run again.

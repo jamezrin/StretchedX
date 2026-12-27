@@ -169,7 +169,7 @@ fn updates() -> Option<Updates> {
     let updater = Arc::new(Updater::for_this_program()?);
     let downloader = updater.clone();
     Some(Updates {
-        look: Arc::new(move || updater.look()),
+        look: Arc::new(move |prereleases| updater.look(prereleases)),
         download: Arc::new(move |release| downloader.download(release)),
     })
 }

@@ -67,19 +67,34 @@ const commands = {
   "check-assets"({ version, assets }) {
     checkAssets(readdirSync(assets), version);
   },
-  /** Writes latest.json. The key comes from the environment, so that no log can show it. */
-  feed({ version, assets, repository, out }) {
-    const privateKey = process.env.UPDATE_SIGNING_KEY;
-    if (!privateKey) throw new Error("UPDATE_SIGNING_KEY is not set");
-    if (publicKey(privateKey) !== read("src/update/public-key.txt").trim())
-      throw new Error("UPDATE_SIGNING_KEY does not belong to src/update/public-key.txt");
+  /**
+   * Writes latest.json, or prerelease.json for a candidate, which has a key of its own. The key comes
+   * from the environment, so that no log can show it.
+   */
+  feed({ version, build, assets, repository, changelog: path, prerelease, out }) {
+    const [name, known] = prerelease
+      ? ["PRERELEASE_SIGNING_KEY", "src/update/prerelease-public-key.txt"]
+      : ["UPDATE_SIGNING_KEY", "src/update/public-key.txt"];
+    const privateKey = process.env[name];
+    if (!privateKey) throw new Error(`${name} is not set`);
+    if (publicKey(privateKey) !== read(known).trim())
+      throw new Error(`${name} does not belong to ${known}`);
     const programs = Object.fromEntries(
       Object.keys(platforms).map((platform) => [
         platform,
         readFileSync(join(assets, updateName(version, platform))),
       ]),
     );
-    writeFileSync(out, feed({ version, repository, changelog: changelog(), programs, privateKey }));
+    const signed = feed({
+      version,
+      build,
+      repository,
+      changelog: changelog(path),
+      programs,
+      privateKey,
+      pending: prerelease,
+    });
+    writeFileSync(out, signed);
   },
 };
 
@@ -96,6 +111,8 @@ try {
       prereleases: text,
       branch: text,
       version: text,
+      build: text,
+      prerelease: { type: "boolean" },
       date: text,
       changelog: text,
       pending: { type: "boolean" },

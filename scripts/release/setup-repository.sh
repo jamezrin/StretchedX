@@ -1,23 +1,27 @@
 #!/bin/bash
 # Sets up on GitHub what the release workflows need. Can be run again at any time.
 #
-#   scripts/release/setup-repository.sh KEY_FILE
+#   scripts/release/setup-repository.sh KEY_FILE PRERELEASE_KEY_FILE
 #
-# KEY_FILE is the private key that belongs to src/update/public-key.txt. Needs gh, signed in as
+# KEY_FILE is the private key that belongs to src/update/public-key.txt, and PRERELEASE_KEY_FILE the
+# one that belongs to src/update/prerelease-public-key.txt. Needs gh, signed in as
 # someone who administers the repository. Run it once the workflows are on main.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 key=${1:?the file with the private key for updates}
+prerelease_key=${2:?the file with the private key for pre-releases}
 repository=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 
-node --input-type=module - "$key" << 'JS'
+node --input-type=module - "$key" "$prerelease_key" << 'JS'
 import { readFileSync } from "node:fs";
 import { publicKey } from "./scripts/release/lib.mjs";
-const known = readFileSync("src/update/public-key.txt", "utf8").trim();
-if (publicKey(readFileSync(process.argv[2], "utf8")) !== known) {
-  console.error("This key does not belong to src/update/public-key.txt.");
+const names = ["src/update/public-key.txt", "src/update/prerelease-public-key.txt"];
+names.forEach((name, index) => {
+  const key = publicKey(readFileSync(process.argv[2 + index], "utf8"));
+  if (key === readFileSync(name, "utf8").trim()) return;
+  console.error(`The key in ${process.argv[2 + index]} does not belong to ${name}.`);
   process.exit(1);
-}
+});
 JS
 
 echo "Setting up $repository"
@@ -44,12 +48,20 @@ gh api -X PUT "repos/$repository/environments/production" --silent --input - << 
   "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
 }
 JSON
-policies=repos/$repository/environments/production/deployment-branch-policies
-existing=$(gh api "$policies" --jq '.branch_policies[].name')
-for branch in develop main; do
-    grep -qx "$branch" <<< "$existing" || gh api "$policies" --silent -f name="$branch" -f type=branch
+# Candidates are signed as they are built, so that one waits for nobody. Its key only counts for those
+# who asked for pre-releases.
+gh api -X PUT "repos/$repository/environments/prerelease" --silent --input - << JSON
+{ "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true } }
+JSON
+for environment in production prerelease; do
+    policies=repos/$repository/environments/$environment/deployment-branch-policies
+    existing=$(gh api "$policies" --jq '.branch_policies[].name')
+    for branch in develop main; do
+        grep -qx "$branch" <<< "$existing" || gh api "$policies" --silent -f name="$branch" -f type=branch
+    done
 done
 gh secret set UPDATE_SIGNING_KEY --repo "$repository" --env production < "$key"
+gh secret set PRERELEASE_SIGNING_KEY --repo "$repository" --env prerelease < "$prerelease_key"
 
 # Releases are found through the second parent of their merge commit.
 protect() {

@@ -25,7 +25,7 @@ use crate::{
     settings::{Pause, PauseChoice},
     storage::RecoveryJournal,
     switching::DESKTOP_NOT_BACK,
-    update::{ChangeKind, Update},
+    update::{ChangeKind, Release, Update, running_version},
 };
 
 /// Real modes are rounded, so sizes within one percent of a shape count as that shape.
@@ -642,6 +642,9 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         "update_unreadable" | "update_not_signed" | "update_damaged" => {
             "Something is wrong with this update, so Stretched X didn’t use it. Try again later."
         }
+        "update_replaced" => {
+            "This pre-release was replaced in the meantime. Check for updates again to get the newer one."
+        }
         "update_folder_closed" => {
             "Stretched X can’t replace itself in the folder it is in. Download the new version from its page instead."
         }
@@ -658,19 +661,32 @@ pub fn update_line(update: &Update, can_restart: bool) -> String {
         Update::Unknown => String::new(),
         Update::Looking => "Looking for a new version…".into(),
         Update::None => "You have the newest version.".into(),
-        Update::Available(release) => format!("Version {} is available.", release.version),
+        Update::Available(release) => format!("{} is available.", release_name(release)),
+        Update::Downloading(release) if release.prerelease => {
+            format!("Downloading pre-release {}…", release.version)
+        }
         Update::Downloading(release) => format!("Downloading version {}…", release.version),
         Update::Ready(release) if can_restart => {
             format!(
-                "Version {} is ready. You get it when Stretched X starts again.",
-                release.version
+                "{} is ready. You get it when Stretched X starts again.",
+                release_name(release)
             )
         }
         Update::Ready(release) => format!(
-            "Version {} is ready. You can restart once your game is closed and your desktop is back.",
-            release.version
+            "{} is ready. You can restart once your game is closed and your desktop is back.",
+            release_name(release)
         ),
     }
+}
+
+/// How a sentence about a release starts.
+fn release_name(release: &Release) -> String {
+    let kind = if release.prerelease {
+        "Pre-release"
+    } else {
+        "Version"
+    };
+    format!("{kind} {}", release.version)
 }
 
 pub fn change_heading(kind: ChangeKind) -> &'static str {
@@ -684,11 +700,7 @@ pub fn change_heading(kind: ChangeKind) -> &'static str {
 /// A report to paste into an issue. Game names and device paths stay out of it.
 pub fn diagnostics(status: &AppStatus, displays: &[Display], problems: &[AppError]) -> String {
     let mut lines = vec![
-        format!(
-            "Stretched X {} on {}",
-            env!("CARGO_PKG_VERSION"),
-            system_name()
-        ),
+        format!("Stretched X {} on {}", running_version(), system_name()),
         format!(
             "Switching: {} ({:?})",
             status.backend.name, status.backend.kind
