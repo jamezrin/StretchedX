@@ -298,6 +298,8 @@ pub struct AutomationRules {
     /// twice. Counts together with [`Self::only_in_front`].
     #[serde(default)]
     pub wait_before_switching: bool,
+    #[serde(default)]
+    pub switch_before_launching: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -365,6 +367,7 @@ mod tests {
                     restore_on_final_process_exit: true,
                     only_in_front: false,
                     wait_before_switching: false,
+                    switch_before_launching: false,
                 },
                 enabled: true,
             }

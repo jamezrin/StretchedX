@@ -177,6 +177,7 @@ fn status(capabilities: BackendCapabilities) -> AppStatus {
         has_alternative: false,
         automation_paused: false,
         user_pause: None,
+        pending_launch: None,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
@@ -235,6 +236,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
             restore_on_final_process_exit: true,
             only_in_front: false,
             wait_before_switching: false,
+            switch_before_launching: false,
         },
         enabled: true,
     }

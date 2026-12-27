@@ -499,6 +499,7 @@ async fn the_switches_are_saved(cx: &mut TestAppContext) {
     let switches = [
         "Switch when Rust starts",
         "Put my desktop back when it closes",
+        "Switch before launching",
     ];
     assert_eq!(view.all("Switch"), switches);
     let on = |view: &mut View| -> Vec<bool> {
@@ -508,10 +509,10 @@ async fn the_switches_are_saved(cx: &mut TestAppContext) {
             .map(|node| node.on)
             .collect()
     };
-    assert_eq!(on(&mut view), [true, true]);
+    assert_eq!(on(&mut view), [true, true, false]);
 
     view.press("switch-on-start");
-    assert_eq!(on(&mut view), [false, true]);
+    assert_eq!(on(&mut view), [false, true, false]);
     assert_eq!(view.the("Status"), "No games to watch");
     view.press("restore-on-close");
 
@@ -539,7 +540,8 @@ async fn a_game_can_have_its_settings_only_while_it_is_in_front(cx: &mut TestApp
         view.all("Switch"),
         [
             "Switch when Rust is in front",
-            "Wait a few seconds when I change windows"
+            "Wait a few seconds when I change windows",
+            "Switch before launching"
         ]
     );
     assert_eq!(
@@ -1285,7 +1287,7 @@ async fn launching_through_steam_waits_for_the_saved_shape(cx: &mut TestAppConte
     assert!(view.says_exactly("Launching…"));
     let profile = saved(&screen, cx).await;
     assert_eq!(profile.display_settings.game_resolution, size(2560, 1440));
-    cx.run_until_parked();
+    screen.wait(cx, |cx| cx.opened_url().is_some()).await;
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }
 
@@ -1411,9 +1413,45 @@ async fn choosing_a_launch_target_cannot_claim_another_games_watched_program(
         ..System::default()
     };
     let screen = open_with(system, backend(vec![main_monitor()]), games.clone(), cx).await;
+    assert!(!screen.window(cx).has("switch-before-launch"));
     screen.window(cx).press("launch-game");
     cx.run_until_parked();
     screen.until(cx, |model| !model.saving()).await;
     assert_eq!(screen.on_disk(), games);
     assert!(screen.window(cx).says("“Quake” also uses game.exe"));
+}
+
+#[gpui::test]
+async fn a_launch_can_be_cancelled_before_steam_answers(cx: &mut TestAppContext) {
+    let game = game("Example");
+    let id = game.id;
+    let screen = open(backend(vec![main_monitor()]), vec![game], cx).await;
+    screen.watch();
+    let mut view = screen.window(cx);
+    view.press("switch-before-launch");
+    view.press("launch-game");
+    assert!(view.says_exactly("Launching…"));
+    assert!(view.has("cancel-launch"));
+    screen.wait(cx, |cx| cx.opened_url().is_some()).await;
+    screen.until(cx, |m| m.locked(id) && !m.playing(id)).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("Steam may still start"));
+    view.press("cancel-launch");
+    screen
+        .until(cx, |m| !m.locked(id) && !m.launching(id))
+        .await;
+    assert!(screen.window(cx).says_exactly("Launch game"));
+    assert!(screen.on_disk()[0].automation_rules.switch_before_launching);
+}
+
+#[gpui::test]
+async fn a_game_cannot_switch_early_without_monitoring(cx: &mut TestAppContext) {
+    let mut game = game("Example");
+    game.automation_rules.switch_before_launching = true;
+    let screen = open(backend(vec![main_monitor()]), vec![game], cx).await;
+    screen.window(cx).press("launch-game");
+    screen
+        .see(cx, |view| view.says("can’t watch for this game"))
+        .await;
+    assert_eq!(cx.opened_url(), None);
 }

@@ -11,6 +11,7 @@ use crate::{
     backend::DisplayBackend,
     domain::{ActiveProfileLayer, ActiveProfileStatus, DisplaySnapshot, GameProfile},
     error::AppError,
+    launch::LaunchToken,
     process::{ExecutableCaseSensitivity, InFront, ProcessSnapshot},
     storage::RecoveryJournal,
     switching::{NotSwitched, switch, undoing_all},
@@ -61,6 +62,12 @@ impl AutomationClock for SystemClock {
     }
 }
 
+pub(crate) struct PendingLaunch {
+    pub id: Uuid,
+    pub token: LaunchToken,
+    needs_focus: bool,
+}
+
 pub struct AutomationEngine<B> {
     backend: B,
     journal: RecoveryJournal,
@@ -77,6 +84,7 @@ pub struct AutomationEngine<B> {
     switched_for: BTreeSet<Uuid>,
     /// Games whose switch is held back, in either direction, and since when.
     waiting: BTreeMap<Uuid, Instant>,
+    pending: Option<PendingLaunch>,
     paused: bool,
     clock: Box<dyn AutomationClock>,
 }
@@ -119,9 +127,40 @@ impl<B: DisplayBackend> AutomationEngine<B> {
             left_alone: BTreeSet::new(),
             switched_for: BTreeSet::new(),
             waiting: BTreeMap::new(),
+            pending: None,
             paused: false,
             clock: Box::new(clock),
         }
+    }
+
+    pub(crate) fn pending(&self) -> Option<&PendingLaunch> {
+        self.pending.as_ref()
+    }
+
+    pub(crate) fn end_launch(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.token.cancel();
+            self.switched_for.remove(&pending.id);
+        }
+    }
+
+    pub(crate) async fn prepare_launch(
+        &mut self,
+        profile: GameProfile,
+        token: LaunchToken,
+        follows_front: bool,
+    ) -> AutomationEvent {
+        let needs_focus = follows_front && profile.automation_rules.only_in_front;
+        let id = profile.id;
+        let event = self.activate(profile, BTreeSet::new()).await;
+        if matches!(event, AutomationEvent::Applied { .. }) {
+            self.pending = Some(PendingLaunch {
+                id,
+                token,
+                needs_focus,
+            });
+        }
+        event
     }
 
     pub fn is_paused(&self) -> bool {
@@ -161,6 +200,7 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     ///
     /// Games it has already dealt with stay dealt with until they start again.
     pub fn reset(&mut self, profiles: Vec<GameProfile>) {
+        self.end_launch();
         self.layers.clear();
         self.waiting.clear();
         self.paused = false;
@@ -283,6 +323,40 @@ impl<B: DisplayBackend> AutomationEngine<B> {
         });
 
         let mut events = Vec::new();
+        if let Some(pending) = &self.pending {
+            let id = pending.id;
+            // Cancellation already won. The task that owns the deadline restores
+            // under the display gate and makes the watcher take a fresh look.
+            if pending.token.ended() {
+                return events;
+            }
+            let pids = &matches[&id];
+            if !activation_ids.is_empty() {
+                self.end_launch();
+                let restored = self.restore_top_layer().await;
+                let failed = matches!(restored, AutomationEvent::Critical { .. });
+                events.push(restored);
+                if failed {
+                    return events;
+                }
+            } else if pids.is_empty()
+                || (pending.needs_focus && is_in_front(pids, snapshot.in_front) != Some(true))
+            {
+                self.previous_matches = matches;
+                return events;
+            } else {
+                // Only one of adoption and cancellation can win.
+                if !pending.token.finish() {
+                    return events;
+                }
+                self.pending = None;
+                self.switched_for.insert(id);
+                events.push(AutomationEvent::Applied {
+                    profile_id: id,
+                    process_ids: pids.clone(),
+                });
+            }
+        }
         while self.top_layer_is_ready_to_restore(&snapshot, !activation_ids.is_empty()) {
             // Only worth it while the screen can stay as it is.
             if events.is_empty()

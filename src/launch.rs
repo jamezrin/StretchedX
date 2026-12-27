@@ -5,6 +5,84 @@ use std::{
     process::{Child, Command},
 };
 
+/// Shared by the launch button, the display layer and its deadline. Each attempt
+/// gets a new channel so a late cancellation can never affect another launch.
+#[derive(Clone)]
+pub struct LaunchToken(tokio::sync::watch::Sender<LaunchState>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum LaunchState {
+    Ready,
+    Dispatched,
+    Ended,
+}
+
+impl Default for LaunchToken {
+    fn default() -> Self {
+        Self(tokio::sync::watch::channel(LaunchState::Ready).0)
+    }
+}
+
+impl LaunchToken {
+    pub fn cancel(&self) {
+        self.finish();
+    }
+
+    pub(crate) fn finish(&self) -> bool {
+        self.0.send_replace(LaunchState::Ended) != LaunchState::Ended
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        *self.0.borrow() == LaunchState::Ended
+    }
+
+    pub(crate) async fn wait(&self) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|state| *state == LaunchState::Ended)
+            .await;
+    }
+
+    fn claim(&self) -> bool {
+        self.0.send_if_modified(|state| {
+            if *state != LaunchState::Ready {
+                return false;
+            }
+            *state = LaunchState::Dispatched;
+            true
+        })
+    }
+}
+
+pub struct Prepared {
+    pub(crate) request: Request,
+    pub(crate) token: LaunchToken,
+    pub(crate) switched: bool,
+}
+
+impl Prepared {
+    pub fn cancel(&self) {
+        self.token.cancel();
+    }
+
+    pub fn dispatch<T>(
+        self,
+        launch: impl FnOnce(Request) -> Result<T, AppError>,
+    ) -> Result<Option<T>, AppError> {
+        if !self.token.claim() {
+            return Ok(None);
+        }
+        launch(self.request)
+            .map(Some)
+            .inspect_err(|_| self.token.cancel())
+    }
+}
+
 pub enum Request {
     Steam(String),
     Standalone {
@@ -18,7 +96,10 @@ impl Request {
         if let Some(id) = profile.game.steam_app_id {
             return crate::integrations::steam::launch_url(id).map(Self::Steam);
         }
-        profile.game.launch.as_ref()?;
+        let path = &profile.game.launch.as_ref()?.path;
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
         Some(Self::Standalone {
             profile: Box::new(profile.clone()),
             wrapped: status.launch_only(),

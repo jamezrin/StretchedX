@@ -849,7 +849,7 @@ async fn steam_stays_closed_if_the_pending_edit_cannot_be_saved(cx: &mut TestApp
     app.ready(cx).await;
     app.model.update(cx, |model, cx| {
         model.edit(|profile| profile.game.name.clear(), cx);
-        model.launch(cx);
+        model.launch(id, cx);
         assert!(model.launching(id));
     });
     app.until(cx, |model| !model.saving() && !model.launching(id))
@@ -885,11 +885,11 @@ done
     let app = app(FakeBackend::default(), vec![profile], cx);
     app.ready(cx).await;
     app.model.update(cx, |model, cx| {
-        model.launch(cx);
-        model.launch(cx);
+        model.launch(id, cx);
+        model.launch(id, cx);
     });
     app.until(cx, |model| model.playing(id)).await;
-    app.model.update(cx, Model::launch);
+    app.model.update(cx, |model, cx| model.launch(id, cx));
     std::fs::write(dir.path().join("done"), "").unwrap();
     app.until(cx, |model| !model.playing(id) && !model.launching(id))
         .await;
@@ -897,4 +897,34 @@ done
         std::fs::read_to_string(dir.path().join("starts")).unwrap(),
         "started\n"
     );
+}
+
+#[gpui::test]
+async fn launching_by_id_uses_the_requested_game_and_can_be_cancelled_before_dispatch(
+    cx: &mut TestAppContext,
+) {
+    let first = game("First");
+    let mut second = game("Second");
+    second.game.steam_app_id = Some(42);
+    second.automation_rules.switch_before_launching = true;
+    let id = second.id;
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![first, second], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.model.update(cx, |model, cx| {
+        assert_eq!(name(model), "First");
+        model.launch(id, cx);
+        assert!(model.locked(id));
+        model.cancel_launch(id);
+    });
+    app.until(cx, |model| !model.launching(id)).await;
+    assert_eq!(cx.opened_url(), None);
+    assert!(backend.calls().is_empty());
+    app.model.update(cx, |model, cx| model.launch(id, cx));
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/42"));
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    app.model.update(cx, |model, _| model.cancel_launch(id));
+    app.until(cx, |model| !model.locked(id)).await;
 }

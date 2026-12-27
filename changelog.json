@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.5.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "For games that choose their resolution as they open, turn on Switch before launching. You can cancel the switch, and your desktop comes back after a minute if the game doesn’t appear."
+      }
+    ]
+  },
+  {
     "version": "1.4.1",
     "date": "2026-12-27",
     "changes": [
