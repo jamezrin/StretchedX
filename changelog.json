@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.4.1",
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "On Windows, the Stretched X menu at the top left and Restore desktop beside the window buttons react to clicks again."
+      }
+    ]
+  },
+  {
     "version": "1.4.0",
     "date": "2026-12-27",
     "changes": [

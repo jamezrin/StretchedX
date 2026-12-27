@@ -7,7 +7,7 @@ use gpui::{
     div, prelude::*, px, size as area,
 };
 use stretchedx_lib::ui::{
-    controls::{NextControl, select},
+    controls::{NextControl, button, in_title_bar, select},
     shell,
     text_field::{TextField, TextFieldEvent},
 };
@@ -325,4 +325,39 @@ fn tab_reaches_what_can_be_used(cx: &mut TestAppContext) {
     });
     view.keys("tab");
     assert_eq!(view.focus(), "Name");
+}
+
+/// Counts what reaches the bar behind a button. Windows treats a press as one on the title bar in
+/// the same places where the bar gets the wheel.
+struct Bar(usize);
+
+impl Render for Bar {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .id("bar")
+            .size_full()
+            .on_scroll(cx.listener(|bar, _, _, _| bar.0 += 1))
+            .child(in_title_bar(button("in-bar", "In the bar")).size(px(40.)))
+    }
+}
+
+#[gpui::test]
+fn a_button_in_the_title_bar_hides_the_bar_from_windows(cx: &mut TestAppContext) {
+    let window = cx.open_window(area(px(200.), px(100.)), |_, _| Bar(0));
+    let bar = window.root(cx).unwrap();
+    let mut view = View::new(window.into(), cx);
+    let button = view.place("in-bar").unwrap();
+    let mut wheel = |position| {
+        view.cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        bar.read_with(&view.cx, |bar, _| bar.0)
+    };
+    assert_eq!(wheel(button.center()), 0);
+    assert_eq!(
+        wheel(button.bottom_right() + gpui::point(px(20.), px(20.))),
+        1
+    );
 }
