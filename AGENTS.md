@@ -112,3 +112,17 @@ Read [ui-direction.md](docs/design/ui-direction.md) before you change the window
 - Commit, push, open a pull request or merge only when your task asks for it. Otherwise leave the work in its worktree and give its path and branch.
 - A pull request says what changes for the player, how it works where that is not obvious, what was tested and on which system, and what was not. Add a picture when the window changes.
 - It is ready to merge when CI is green on its last commit and every review comment is fixed or answered. If a rerun was needed to turn CI green, say so.
+
+### Signing keys
+
+The maintainer's computer has the private keys for updates. When a release needs them, look here before you ask for them:
+
+| Key | File | Secret on GitHub |
+| --- | --- | --- |
+| Releases | `~/.config/stretchedx-release/update-signing-key.pem` | `UPDATE_SIGNING_KEY` in `production` |
+| Pre-releases | `~/stretchedx-prerelease-signing-key.pem` | `PRERELEASE_SIGNING_KEY` in `prerelease` |
+
+- Before a release, check that both secrets are there: `gh secret list --env production` and `gh secret list --env prerelease`. If one is missing and the release was asked for, store it yourself with `scripts/release/setup-repository.sh`, from a worktree at `origin/develop`. It checks both keys before it changes anything, and also sets the repository's settings again.
+- Never print, copy or commit a private key, and never make a new one because a file is missing. Ask instead.
+- Approving `production` is always left to the maintainer.
+- When a key moves, change this table.
