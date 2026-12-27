@@ -291,6 +291,7 @@ async fn copying_a_screen_setup_leaves_programs_permissions_and_automation_to_th
     let expected = rust.display_settings.clone();
     rust.display_settings.use_driver_scaling = true;
     rust.display_settings.color_vibrance = Some(75);
+    rust.display_settings.hdr = Some(true);
     rust.display_settings.keep_desktop_scale = true;
     rust.display_settings.turn_off_other_monitors = true;
     let app = app(backend, vec![rust.clone()], cx);
@@ -782,4 +783,117 @@ async fn a_display_test_records_its_start_and_restore_without_countdown_noise(
         assert_eq!(m.history()[0].text, "Restored the desktop.");
         assert!(m.history()[1].text.starts_with("Testing Rust"));
     });
+}
+
+#[gpui::test]
+async fn preset_changes_are_saved_without_touching_the_game_or_its_automation(
+    cx: &mut TestAppContext,
+) {
+    use stretchedx_lib::rules::presets::PresetChange;
+    let mut rust = game("Rust");
+    rust.enabled = false;
+    rust.automation_rules.apply_on_process_start = false;
+    let app = app(FakeBackend::default(), vec![rust.clone()], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model
+            .change_preset(PresetChange::Create("Casual".into()), cx)
+            .unwrap();
+        assert_eq!(
+            model
+                .change_preset(PresetChange::Rename("default".into()), cx)
+                .unwrap_err()
+                .code(),
+            "preset_name_taken"
+        );
+        model
+            .change_preset(PresetChange::Rename("Competitive".into()), cx)
+            .unwrap();
+        assert!(model.problem().is_none());
+    });
+    app.until(cx, |m| !m.saving()).await;
+    let [saved] = app.on_disk().try_into().unwrap();
+    assert_eq!(saved.preset_name, "Competitive");
+    assert_eq!(saved.presets[0].name, "Default");
+    assert_eq!(saved.game, rust.game);
+    assert_eq!(saved.automation_rules, rust.automation_rules);
+    assert!(!saved.enabled);
+}
+
+#[gpui::test]
+async fn a_running_game_cannot_have_its_preset_replaced(cx: &mut TestAppContext) {
+    use stretchedx_lib::rules::presets::PresetChange;
+    let rust = game("Rust");
+    let app = app(FakeBackend::default(), vec![rust.clone()], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.programs.start("Rust.exe");
+    app.until(cx, |m| m.locked(rust.id)).await;
+    app.model.update(cx, |model, cx| {
+        assert!(
+            model
+                .change_preset(PresetChange::Create("Casual".into()), cx)
+                .is_err()
+        );
+        assert_eq!(model.selected(), Some(&rust));
+    });
+    assert_eq!(app.on_disk(), [rust]);
+}
+
+#[gpui::test]
+async fn steam_stays_closed_if_the_pending_edit_cannot_be_saved(cx: &mut TestAppContext) {
+    let profile = game("Example");
+    let id = profile.id;
+    let app = app(FakeBackend::default(), vec![profile], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model.edit(|profile| profile.game.name.clear(), cx);
+        model.launch(cx);
+        assert!(model.launching(id));
+    });
+    app.until(cx, |model| !model.saving() && !model.launching(id))
+        .await;
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(app.on_disk()[0].game.name, "Example");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn a_direct_launch_tracks_the_child_and_ignores_a_second_press(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game");
+    std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+    std::fs::write(
+        dir.path().join("wait-for-exit"),
+        r#"
+echo started >> starts
+for i in 1 2 3 4 5; do
+    [ -f done ] && exit 0
+    /bin/sleep 1
+done
+"#,
+    )
+    .unwrap();
+    let mut profile = game("Example");
+    let id = profile.id;
+    profile.game.steam_app_id = None;
+    profile.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path,
+        arguments: vec!["wait-for-exit".into()],
+    }));
+    let app = app(FakeBackend::default(), vec![profile], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model.launch(cx);
+        model.launch(cx);
+    });
+    app.until(cx, |model| model.playing(id)).await;
+    app.model.update(cx, Model::launch);
+    std::fs::write(dir.path().join("done"), "").unwrap();
+    app.until(cx, |model| !model.playing(id) && !model.launching(id))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("starts")).unwrap(),
+        "started\n"
+    );
 }

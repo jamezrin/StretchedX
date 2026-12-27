@@ -13,7 +13,10 @@ use crate::{
             NOT_PUT_BACK as VIBRANCE_NOT_PUT_BACK,
         },
     },
-    domain::{Display, DisplaySettings, GameProfile, GpuVendor, Resolution, ScalingMode},
+    domain::{
+        BackendCapabilities, Display, DisplaySettings, GameProfile, GpuVendor, Resolution,
+        ScalingMode,
+    },
     error::{AppError, ErrorCategory},
     process::system_name,
     rules::choices::{
@@ -74,6 +77,83 @@ pub fn desktop_not_restored(status: &AppStatus) -> bool {
             status.recovery,
             RecoveryState::Pending { .. } | RecoveryState::Failed { .. }
         )
+}
+
+/// What is known now and what the preset asks for. A dash means there is no
+/// desktop equivalent or the current value is not available from the display.
+pub fn preview_rows(
+    game: &GameProfile,
+    display: &Display,
+    can: &BackendCapabilities,
+) -> Vec<(&'static str, String, String)> {
+    let settings = &game.display_settings;
+    let current = &display.current_mode;
+    let on_off = |enabled| if enabled { "On" } else { "Off" };
+    let rate = |value| format!("{} Hz", f64::from(value) / 1000.);
+    let signal = if can.signal_follows_game {
+        settings.game_resolution
+    } else {
+        settings.output_resolution
+    };
+    let mut rows = vec![("Screen size", size(current.resolution), size(signal))];
+    if can.game_resolution && !can.signal_follows_game {
+        rows.push(("Game size", "—".into(), size(settings.game_resolution)));
+    }
+    if can.refresh_rate {
+        rows.push((
+            "Refresh rate",
+            rate(current.refresh_rate_millihertz),
+            settings
+                .refresh_rate_millihertz
+                .map_or_else(|| "System default".into(), rate),
+        ));
+    }
+    let scaling = match settings.scaling_mode {
+        _ if settings.game_resolution == settings.output_resolution => "None",
+        _ if can.signal_follows_game => "Monitor decides",
+        ScalingMode::Stretch => "Stretch",
+        ScalingMode::Fit => "Fit",
+        ScalingMode::Fill => "Fill",
+        ScalingMode::Integer => "Integer",
+        ScalingMode::Native => "Native",
+    };
+    rows.push(("Scaling", "—".into(), scaling.into()));
+    if let Some(enabled) = display.hdr {
+        rows.push((
+            "HDR",
+            on_off(enabled).into(),
+            settings.hdr.map_or("Unchanged", on_off).into(),
+        ));
+    }
+    if settings.stretches() && display.scaling_driver.is_some() {
+        let request = if settings.use_driver_scaling {
+            "On"
+        } else {
+            "Unchanged"
+        };
+        rows.push((
+            "Driver scaling",
+            on_off(display.scaling_on).into(),
+            request.into(),
+        ));
+    }
+    if display.vibrance_driver.is_some()
+        && let Some(level) = settings.color_vibrance
+    {
+        rows.push(("Vibrance", "—".into(), format!("{level}%")));
+    }
+    if can.desktop_scale {
+        let request = if settings.keep_desktop_scale {
+            "Keep current"
+        } else {
+            "100%"
+        };
+        rows.push(("Desktop scale", "—".into(), request.into()));
+    }
+    if can.other_monitors_off && settings.turn_off_other_monitors {
+        rows.push(("Other monitors", "—".into(), "Off".into()));
+    }
+    rows
 }
 
 /// What a test says, or `None` when there is none.
@@ -214,7 +294,14 @@ pub fn page_notice(
     running: &BTreeSet<Uuid>,
 ) -> Option<StatusLine> {
     if status.launch_only() && !desktop_not_restored(status) {
-        return None;
+        return (!profile.target_display_id.is_empty()
+            && target_display(profile, displays, true).is_none())
+        .then(|| {
+            StatusLine::new(
+                Tone::Quiet,
+                "The saved monitor wasn’t detected. Launch options still use the saved sizes.",
+            )
+        });
     }
     let bad = |text: String| Some(StatusLine::new(Tone::Bad, text));
     let live = |text: String| Some(StatusLine::new(Tone::Live, text));
@@ -259,7 +346,7 @@ pub fn page_notice(
     if status.capabilities.takes_unlisted_game_sizes() && unlisted(settings.game_resolution) {
         return bad(format!(
             "{} doesn’t list {}. Add that size in your graphics driver’s settings, such as NVIDIA Control Panel or AMD Software, or choose another one.",
-            display.name,
+            monitor_label(display, displays),
             size(settings.game_resolution)
         ));
     }
@@ -269,7 +356,7 @@ pub fn page_notice(
         .and_then(|wanted| {
             bad(format!(
                 "{} can’t show {}. Choose another size.",
-                display.name,
+                monitor_label(display, displays),
                 size(wanted)
             ))
         })
@@ -378,6 +465,54 @@ fn pixels_fact(game: Resolution, output: Resolution) -> Option<String> {
     }
 }
 
+/// Keep familiar names short. Put the distinguishing part first so it survives truncation.
+pub fn monitor_label(display: &Display, displays: &[Display]) -> String {
+    let twins = || displays.iter().filter(|other| other.name == display.name);
+    if twins().count() < 2 {
+        return display.name.clone();
+    }
+    let main = displays.iter().find(|other| other.primary);
+    let place = |screen: &Display| {
+        if screen.primary {
+            return "Main";
+        }
+        let (Some((x, y)), Some((left, top))) = (screen.position, main.and_then(|m| m.position))
+        else {
+            return "Monitor";
+        };
+        if x.abs_diff(left) > y.abs_diff(top) {
+            if x < left { "Left" } else { "Right" }
+        } else if y < top {
+            "Above"
+        } else if y > top {
+            "Below"
+        } else {
+            "Monitor"
+        }
+    };
+    let label = place(display);
+    let mut same: Vec<_> = twins().filter(|other| place(other) == label).collect();
+    if same.len() == 1 {
+        return format!("{label} · {}", display.name);
+    }
+    // Enumeration order can change when a display sleeps. Never show the device path.
+    same.sort_by_key(|other| (other.position, &other.id));
+    let number = same
+        .iter()
+        .position(|other| other.id == display.id)
+        .unwrap_or_default()
+        + 1;
+    format!("{label} {number} · {}", display.name)
+}
+
+/// Use only the file name, even for an older profile containing a full path.
+pub fn program_conflict(program: &str, other: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).trim();
+    format!(
+        "“{other}” also uses {name}. Choose a different program or remove {name} from one game."
+    )
+}
+
 pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bool) -> String {
     let settings = &profile.display_settings;
     let mut detail = size(settings.game_resolution);
@@ -386,7 +521,7 @@ pub fn copied_setup(profile: &GameProfile, displays: &[Display], launch_only: bo
     }
     if let Some(display) = target_display(profile, displays, launch_only) {
         detail.push_str(" · ");
-        detail.push_str(&display.name);
+        detail.push_str(&monitor_label(display, displays));
     }
     detail
 }
@@ -434,6 +569,22 @@ pub fn explain(error: &AppError) -> String {
 fn known_problem(error: &AppError) -> Option<&'static str> {
     Some(match error.code() {
         "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
+        "hdr_read_failed" => {
+            "Couldn’t read this monitor’s HDR setting. Check the monitor or leave HDR unchanged."
+        }
+        "hdr_set_failed" | "hdr_not_changed" => {
+            "Couldn’t change HDR on this monitor. Check its HDR settings in Windows."
+        }
+        "preset_name_empty" => "Enter a name for the preset.",
+        "preset_name_too_long" => "Use a preset name of 40 characters or fewer.",
+        "preset_name_taken" => {
+            "This game already has a preset with that name. Choose another name."
+        }
+        "preset_not_found" => "That preset is no longer available.",
+        "last_preset" => "Keep at least one preset for this game.",
+        "launch_failed" => {
+            "The game couldn’t start. Choose its program again and check that it can run."
+        }
         "profile_in_use" => "Close the game or restore your desktop to change these settings.",
         "display_change_active" => "Restore your desktop first, then try again.",
         "windows_refused_display_mode" | "unsupported_display_mode" => {
@@ -671,4 +822,33 @@ pub fn activity(
         | AppEvent::Status(_)
         | AppEvent::TestCountdown { .. } => return None,
     })
+}
+
+/// What others see on Discord while a game's settings are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub details: String,
+    pub state: String,
+}
+
+pub fn presence(profile: &GameProfile) -> Presence {
+    // Discord refuses more than 128 characters.
+    const LONGEST_NAME: usize = 100;
+    let name: String = profile
+        .game
+        .name
+        .trim()
+        .chars()
+        .take(LONGEST_NAME)
+        .collect();
+    let settings = &profile.display_settings;
+    let shown = size(settings.game_resolution);
+    Presence {
+        details: format!("{name} with Stretched X"),
+        state: if settings.stretches() {
+            format!("{shown}, stretched to {}", size(settings.output_resolution))
+        } else {
+            shown
+        },
+    }
 }

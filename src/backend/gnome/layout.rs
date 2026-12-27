@@ -308,9 +308,11 @@ impl Desktop {
                     current_mode,
                     available_modes: modes,
                     primary: area.primary,
+                    position: Some((area.x, area.y)),
                     scaling_driver: None,
                     scaling_on: false,
                     vibrance_driver: None,
+                    hdr: None,
                 });
             }
         }

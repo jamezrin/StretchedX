@@ -21,9 +21,9 @@ pub(crate) fn validate_schema_version(schema_version: u32) -> Result<(), AppErro
 
 pub use display::{
     BackendCapabilities, Display, DisplayMode, DisplaySnapshot, DriverScaling, DriverVibrance,
-    GpuVendor, Resolution, ScalingMode,
+    GpuVendor, HdrState, Resolution, ScalingMode,
 };
 pub use profile::{
-    ActiveProfileLayer, ActiveProfileStatus, AutomationRules, DisplaySettings, ExecutableMatcher,
-    Game, GameProfile, MAX_VIBRANCE, MIN_VIBRANCE, NEUTRAL_VIBRANCE,
+    ActiveProfileLayer, ActiveProfileStatus, AutomationRules, DisplayPreset, DisplaySettings,
+    ExecutableMatcher, Game, GameProfile, MAX_VIBRANCE, MIN_VIBRANCE, NEUTRAL_VIBRANCE,
 };

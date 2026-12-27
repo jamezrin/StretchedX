@@ -7,6 +7,7 @@ mod dialogs;
 mod editor;
 mod games;
 pub mod model;
+mod presets;
 mod programs;
 mod settings;
 pub mod shell;

@@ -2,4 +2,5 @@
 
 pub mod choices;
 pub mod new_game;
+pub mod presets;
 pub mod shapes;

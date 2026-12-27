@@ -327,6 +327,7 @@ async fn an_unplugged_monitor_can_be_replaced(cx: &mut TestAppContext) {
     assert!(view.says(gone));
     assert_eq!(view.value("Monitor"), "Choose a monitor");
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
     // What it is set to is still there to see.
     assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
 
@@ -455,6 +456,7 @@ async fn a_game_is_paused_and_resumed_on_its_page(cx: &mut TestAppContext) {
 
 fn program(name: &str) -> Program {
     Program {
+        picked_path: None,
         name: name.into(),
         executable_name: name.into(),
         icon: None,
@@ -639,7 +641,9 @@ async fn a_picker_that_does_not_open_says_so(cx: &mut TestAppContext) {
 async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppContext) {
     let mut other = game("Apex Legends");
     other.game.executable_matchers[0].executable_name = "r5apex.exe".into();
-    let screen = open(backend(vec![main_monitor()]), vec![game("Rust"), other], cx).await;
+    let mut monitor = main_monitor();
+    monitor.hdr = Some(false);
+    let screen = open(backend(vec![monitor]), vec![game("Rust"), other], cx).await;
     screen.watch();
     screen.programs.start("game.exe");
     let why = "Close Rust or restore your desktop to change these settings.";
@@ -652,6 +656,8 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
         "Fit",
         "Monitor",
         "Refresh rate",
+        "On",
+        "Off",
         "Switch when Rust starts",
         "Remove game.exe",
         "Add another program",
@@ -671,6 +677,7 @@ async fn a_running_games_page_is_locked_and_others_are_not(cx: &mut TestAppConte
     assert!(usable(&mut view, "4:3"));
     // Only one game can have the screen.
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
 }
 
 #[gpui::test]
@@ -682,6 +689,7 @@ async fn testing_waits_until_the_desktop_is_back(cx: &mut TestAppContext) {
     screen.programs.start("game.exe");
     let mut view = screen.see(cx, |view| view.has("restore")).await;
     assert!(!usable(&mut view, "Test for 15 seconds"));
+    assert!(!usable(&mut view, "Preview"));
 
     view.press("restore");
     let mut view = screen.see(cx, |view| !view.has("restore")).await;
@@ -923,7 +931,7 @@ async fn an_edit_that_cannot_be_saved_is_undone_and_explained(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext) {
+async fn unplugging_the_highlighted_monitor_cannot_select_another_one(cx: &mut TestAppContext) {
     let mut on_the_side = game("Rust");
     on_the_side.target_display_id = "display-2".into();
     let backend = backend(vec![main_monitor(), side_monitor()]);
@@ -936,12 +944,17 @@ async fn an_open_list_survives_losing_the_marked_monitor(cx: &mut TestAppContext
     view.cx.deactivate_window();
     backend.connect(vec![main_monitor()]);
     view.cx.update(|window, _| window.activate_window());
-    let mut view = screen
-        .see(cx, |view| view.all("ListBoxOption").len() == 1)
-        .await;
+    let mut view = screen.see(cx, |view| view.says("isn’t connected")).await;
+    assert!(view.all("ListBoxOption").is_empty());
     view.keys("enter");
+    assert_eq!(saved(&screen, cx).await.target_display_id, "display-2");
 
-    assert_eq!(saved(&screen, cx).await.target_display_id, "display-1");
+    backend.connect(vec![side_monitor(), main_monitor()]);
+    let mut view = screen.window(cx);
+    view.cx.deactivate_window();
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| !view.says("isn’t connected")).await;
+    assert_eq!(view.value("Monitor"), "Dell U2422H");
 }
 
 #[gpui::test]
@@ -1010,4 +1023,268 @@ async fn vibrance_presets_and_custom_percentages_update_the_page_and_file(cx: &m
             None
         );
     }
+}
+
+#[gpui::test]
+async fn each_named_preset_keeps_its_own_display_choices(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.cx.simulate_resize(area(px(760.), px(520.)));
+    view.press("presets");
+    assert!(!view.says_exactly("Remove"));
+    view.press("preset-new");
+    assert_eq!(view.focus(), "Preset name");
+    view.cx.simulate_input("Casual");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("shape-Native");
+    let casual = saved(&screen, cx).await;
+    assert_eq!(casual.preset_name, "Casual");
+    assert_eq!(casual.display_settings.game_resolution, size(2560, 1440));
+
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-choice");
+    view.press("preset-choice-1");
+    view.keys("escape");
+    let original = saved(&screen, cx).await;
+    assert_eq!(original.preset_name, "Default");
+    assert_eq!(original.display_settings.game_resolution, size(1920, 1440));
+    assert_eq!(
+        original.presets[0].display_settings,
+        casual.display_settings
+    );
+
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-rename");
+    view.keys("ctrl-a backspace");
+    view.cx.simulate_input("Competitive");
+    view.keys("enter");
+    view.press("preset-remove");
+    assert!(view.says("Competitive"));
+    view.press("preset-cancel");
+    assert!(view.says("Competitive"));
+    view.press("preset-remove");
+    view.press("preset-confirm-remove");
+    view.press("preset-done");
+    let remaining = saved(&screen, cx).await;
+    assert_eq!(remaining.preset_name, "Casual");
+    assert!(remaining.presets.is_empty());
+}
+
+#[gpui::test]
+async fn a_removal_cannot_follow_a_change_of_active_preset(cx: &mut TestAppContext) {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+    let mut rust = game("Rust");
+    change(&mut rust, PresetChange::Create("Casual".into())).unwrap();
+    let screen = open(backend(vec![main_monitor()]), vec![rust], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-remove");
+    assert!(view.has("preset-confirm-remove"));
+    // Simulate the active preset changing underneath the confirmation after a refused save.
+    screen.model.update(cx, |model, cx| {
+        model
+            .change_preset(PresetChange::Select("Default".into()), cx)
+            .unwrap();
+    });
+    assert!(!screen.window(cx).has("preset-confirm-remove"));
+    assert_eq!(saved(&screen, cx).await.presets.len(), 1);
+}
+
+#[gpui::test]
+async fn a_duplicate_name_warning_stays_inside_the_preset_form(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("default");
+    view.keys("enter");
+    assert!(view.says("already has a preset"));
+    view.keys("escape");
+    assert!(!view.says("already has a preset"));
+}
+
+#[gpui::test]
+async fn hdr_is_only_offered_for_a_supported_monitor(cx: &mut TestAppContext) {
+    let mut monitor = main_monitor();
+    monitor.hdr = Some(true);
+    let screen = open(
+        backend(vec![monitor, side_monitor()]),
+        vec![game("Rust")],
+        cx,
+    )
+    .await;
+    let mut view = screen.window(cx);
+    assert!(chosen(&mut view).contains(&"Unchanged".to_owned()));
+    view.press("monitor");
+    view.press("monitor-1");
+    assert!(!view.has("hdr-On"));
+    assert!(!view.says_exactly("HDR"));
+}
+
+#[gpui::test]
+async fn each_preset_can_turn_hdr_on_off_or_leave_it_alone(cx: &mut TestAppContext) {
+    let mut monitor = main_monitor();
+    monitor.hdr = Some(false);
+    let screen = open(backend(vec![monitor]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("hdr-On");
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Casual");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("hdr-Off");
+    assert!(chosen(&mut view).contains(&"Off".to_owned()));
+    let casual = saved(&screen, cx).await;
+    assert_eq!(casual.display_settings.hdr, Some(false));
+    assert_eq!(casual.presets[0].display_settings.hdr, Some(true));
+
+    let mut view = screen.window(cx);
+    view.press("hdr-Unchanged");
+    assert_eq!(saved(&screen, cx).await.display_settings.hdr, None);
+}
+
+#[gpui::test]
+async fn launching_through_steam_waits_for_the_saved_shape(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Example")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Native");
+    view.press("launch-game");
+    assert!(view.says_exactly("Launching…"));
+    let profile = saved(&screen, cx).await;
+    assert_eq!(profile.display_settings.game_resolution, size(2560, 1440));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
+}
+
+#[gpui::test]
+async fn identical_monitors_stay_distinct_across_presets_and_reconnects(cx: &mut TestAppContext) {
+    let mut main = main_monitor();
+    main.position = Some((0, 0));
+    let mut side = main.clone();
+    side.primary = false;
+    side.position = Some((2560, 0));
+    side.id = "display-2".into();
+    let backend = backend(vec![main.clone(), side.clone()]);
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Side");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("monitor");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        ["Main · LG UltraGear", "Right · LG UltraGear"]
+    );
+    view.press("monitor-1");
+    let selected = saved(&screen, cx).await;
+    assert_eq!(selected.target_display_id, "display-2");
+    assert_eq!(selected.presets[0].target_display_id, "display-1");
+    let mut view = screen.window(cx);
+    view.press("preview");
+    assert!(view.says_exactly("Rust · Side · Right · LG UltraGear"));
+    view.keys("escape");
+
+    let mut view = screen.window(cx);
+    view.cx.update(|window, _| window.activate_window());
+    view.cx.deactivate_window();
+    backend.connect(vec![main.clone()]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| view.says("isn’t connected")).await;
+    assert!(!usable(&mut view, "Test for 15 seconds"));
+    view.cx.deactivate_window();
+    backend.connect(vec![side, main]);
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen.see(cx, |view| !view.says("isn’t connected")).await;
+    assert_eq!(view.value("Monitor"), "Right · LG UltraGear");
+    assert_eq!(saved(&screen, cx).await, selected);
+}
+
+#[gpui::test]
+async fn a_program_used_by_another_game_is_explained_and_not_saved(cx: &mut TestAppContext) {
+    let mut other = game("Quake");
+    other.game.executable_matchers[0].executable_name = "Quake.exe".into();
+    let games = vec![game("Rust"), other];
+    let screen = open(backend(vec![main_monitor()]), games.clone(), cx).await;
+    let mut view = screen.window(cx);
+    view.press("add-program");
+    view.cx.simulate_input("QUAKE");
+    view.keys("enter");
+    assert!(view.says("“Quake” also uses QUAKE.exe"));
+    assert!(!view.has("remove-QUAKE.exe"));
+    assert_eq!(screen.on_disk(), games);
+}
+
+#[gpui::test]
+async fn previously_shared_programs_stay_until_the_player_resolves_the_conflict(
+    cx: &mut TestAppContext,
+) {
+    let games = vec![game("Rust"), game("Quake")];
+    let screen = open(backend(vec![main_monitor()]), games.clone(), cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("“Quake” also uses game.exe"));
+    assert_eq!(screen.on_disk(), games);
+    view.press("remove-game.exe");
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(!screen.window(cx).says("also uses"));
+    let saved = screen.on_disk();
+    assert!(programs(&saved[0]).is_empty());
+    assert_eq!(saved[1], games[1]);
+}
+
+#[gpui::test]
+async fn case_sensitive_programs_can_differ_only_in_capitalization(cx: &mut TestAppContext) {
+    let mut other = game("Quake");
+    other.game.executable_matchers[0].executable_name = "quake".into();
+    let system = System {
+        exe_only: false,
+        ..System::default()
+    };
+    let screen = open_with(
+        system,
+        backend(vec![main_monitor()]),
+        vec![game("Rust"), other],
+        cx,
+    )
+    .await;
+    let mut view = screen.window(cx);
+    view.press("add-program");
+    view.cx.simulate_input("Quake");
+    view.keys("enter");
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(!screen.window(cx).says("also uses"));
+    assert_eq!(programs(&screen.on_disk()[0]), ["game.exe", "Quake"]);
+}
+
+#[gpui::test]
+async fn choosing_a_launch_target_cannot_claim_another_games_watched_program(
+    cx: &mut TestAppContext,
+) {
+    let mut first = game("Example");
+    first.game.steam_app_id = None;
+    first.game.executable_matchers.clear();
+    first.enabled = false;
+    let games = vec![first, game("Quake")];
+    let system = System {
+        choose_program: Some(std::rc::Rc::new(|_, _| {
+            async {
+                let mut picked = program("game.exe");
+                picked.picked_path = Some(std::env::temp_dir().join("game.exe"));
+                Ok(Some(picked))
+            }
+            .boxed()
+        })),
+        ..System::default()
+    };
+    let screen = open_with(system, backend(vec![main_monitor()]), games.clone(), cx).await;
+    screen.window(cx).press("launch-game");
+    cx.run_until_parked();
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(screen.on_disk(), games);
+    assert!(screen.window(cx).says("“Quake” also uses game.exe"));
 }

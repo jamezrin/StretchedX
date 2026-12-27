@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 fn profile() -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id: Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap(),
         game: Game {
@@ -25,6 +27,7 @@ fn profile() -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: "RustClient.exe".into(),
             }],
+            launch: None,
             artwork: None,
         },
         target_display_id: "display-1".into(),
@@ -36,6 +39,7 @@ fn profile() -> GameProfile {
             fullscreen: true,
             use_driver_scaling: false,
             color_vibrance: None,
+            hdr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -58,6 +62,7 @@ fn snapshot() -> DisplaySnapshot {
         summary: "Test snapshot".into(),
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
+        hdr: Vec::new(),
     }
 }
 
@@ -310,4 +315,121 @@ fn the_data_folder_did_not_move() {
 
     assert!(folder.is_absolute());
     assert_eq!(folder.file_name().unwrap(), "com.jamezrin.stretchedx");
+}
+
+#[test]
+fn a_game_saved_before_presets_keeps_its_existing_setup_as_default() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let original = AppConfigV1::new(vec![profile()]);
+    let mut old = json!(original);
+    let game = old["profiles"][0].as_object_mut().unwrap();
+    game.remove("presetName");
+    game.remove("presets");
+    fs::write(&path, to_vec(&old).unwrap()).unwrap();
+    assert_eq!(ProfileStore::new(&path).load().unwrap(), original);
+}
+
+#[test]
+fn saving_a_game_keeps_both_the_selected_preset_and_the_other_monitors_settings() {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let store = ProfileStore::new(&path);
+    let mut game = profile();
+    change(&mut game, PresetChange::Create("TV".into())).unwrap();
+    game.target_display_id = "tv".into();
+    game.display_settings.color_vibrance = Some(75);
+    let config = AppConfigV1::new(vec![game]);
+    store.save(&config).unwrap();
+    let mut saved = store.load().unwrap();
+    assert_eq!(saved, config);
+    change(
+        &mut saved.profiles[0],
+        PresetChange::Select("Default".into()),
+    )
+    .unwrap();
+    assert_eq!(saved.profiles[0].target_display_id, "display-1");
+    assert_eq!(
+        saved.profiles[0].display_settings,
+        profile().display_settings
+    );
+}
+
+#[test]
+fn ambiguous_names_and_invalid_inactive_settings_are_rejected_before_switching() {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+
+    let mut game = profile();
+    change(&mut game, PresetChange::Create("TV".into())).unwrap();
+    game.presets[0].name = "tv".into();
+    assert_eq!(
+        game.validate_for_saving().unwrap_err().code(),
+        "preset_name_taken"
+    );
+    assert!(serde_json::from_value::<GameProfile>(json!(game)).is_err());
+
+    game.presets[0].name = "Main".into();
+    game.presets[0].display_settings.refresh_rate_millihertz = Some(0);
+    assert_eq!(
+        game.validate_for_saving().unwrap_err().code(),
+        "invalid_refresh_rate"
+    );
+    assert!(serde_json::from_value::<GameProfile>(json!(game)).is_err());
+}
+
+#[test]
+fn old_profiles_and_recovery_files_leave_hdr_unchanged() {
+    let game = json!(profile());
+    assert!(game["displaySettings"].get("hdr").is_none());
+    let saved: GameProfile = serde_json::from_value(game).unwrap();
+    assert_eq!(saved.display_settings.hdr, None);
+
+    let desktop = json!(snapshot());
+    assert!(desktop.get("hdr").is_none());
+    let saved: DisplaySnapshot = serde_json::from_value(desktop).unwrap();
+    assert!(saved.hdr.is_empty());
+}
+
+#[test]
+fn a_new_preset_copies_hdr_and_keeps_its_own_choice_on_disk() {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+
+    let directory = tempdir().unwrap();
+    let store = ProfileStore::new(directory.path().join("profiles.json"));
+    let mut game = profile();
+    game.display_settings.hdr = Some(true);
+    change(&mut game, PresetChange::Create("Standard".into())).unwrap();
+    assert_eq!(game.display_settings.hdr, Some(true));
+    game.display_settings.hdr = Some(false);
+    store.save(&AppConfigV1::new(vec![game])).unwrap();
+
+    let mut saved = store.load().unwrap();
+    let game = &mut saved.profiles[0];
+    assert_eq!(game.display_settings.hdr, Some(false));
+    change(game, PresetChange::Select("Default".into())).unwrap();
+    assert_eq!(game.display_settings.hdr, Some(true));
+}
+
+#[test]
+fn recovery_keeps_the_first_hdr_state_of_each_monitor_across_games() {
+    use stretchedx_lib::{domain::HdrState, switching::undoing_all};
+
+    let directory = tempdir().unwrap();
+    let journal = RecoveryJournal::new(directory.path().join("recovery.json"));
+    let state = |id: &str, enabled| HdrState {
+        display_id: id.into(),
+        enabled,
+    };
+    let mut first = snapshot();
+    first.hdr.push(state("main", false));
+    let mut later = snapshot();
+    later.hdr = vec![state("main", true), state("side", true)];
+    let desktop = undoing_all([&first, &later].into_iter()).unwrap();
+    journal.write(&desktop).unwrap();
+    assert_eq!(
+        journal.load().unwrap().unwrap().hdr,
+        [state("main", false), state("side", true)]
+    );
 }

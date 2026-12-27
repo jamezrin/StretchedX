@@ -25,11 +25,10 @@ use super::{
 use crate::{
     app::AppStatus,
     domain::{
-        BackendCapabilities, Display, DisplaySettings, ExecutableMatcher, GameProfile, GpuVendor,
-        Resolution, ScalingMode,
+        BackendCapabilities, Display, DisplaySettings, GameProfile, GpuVendor, Resolution,
+        ScalingMode,
     },
     error::AppError,
-    integrations::steam::launch_url,
     rules::{
         choices::{
             VibranceChoice, derive_vibrance_choice, monitor_sizes, rate_choices, screen_for,
@@ -40,9 +39,7 @@ use crate::{
             shaped_scaling, with_sizes, with_supported_refresh,
         },
     },
-    words::{
-        explain, missing, page_notice, pause_label, picture, restore_action, size, vendor_name,
-    },
+    words::{explain, missing, page_notice, pause_label, picture, size, vendor_name},
 };
 
 /// Where people with an AMD card say whether scaling works for them.
@@ -186,9 +183,9 @@ impl Shell {
     }
 
     /// What was typed may be about a game that is no longer the chosen one.
-    fn is_chosen(&self, id: Uuid, cx: &gpui::App) -> bool {
+    fn is_chosen(&self, id: Uuid, preset: &str, cx: &gpui::App) -> bool {
         let chosen = self.model.read(cx).selected();
-        chosen.is_some_and(|game| game.id == id)
+        chosen.is_some_and(|game| game.id == id && game.preset_name == preset)
     }
 
     fn choose_display(&self, id: &str, cx: &mut Context<Self>) {
@@ -259,9 +256,10 @@ impl Shell {
         let launch = model.launch_options();
         let page = self.page_of(model, game, status);
         let notice = page_notice(game, status, model.displays(), model.running());
-        let can_test = !model.busy()
-            && restore_action(status).is_none()
-            && target_display(game, model.displays(), page.launch_only).is_some();
+        let can_test = model.can_test();
+        let dynamic = model.dynamic_options();
+        let playing = model.playing(game.id);
+        let pending = model.launching(game.id);
         let saving = model.saving();
 
         let mut parts = vec![head(&page, cx).into_any_element()];
@@ -274,25 +272,72 @@ impl Shell {
         }));
         parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
         parts.push(self.fields(&page, window, cx).into_any_element());
-        parts.push(match &launch {
-            Some(options) => launch_options(&page.game.game.name, options, cx).into_any_element(),
-            None => self.automatic(&page, window, cx).into_any_element(),
-        });
+        let steam = page.game.game.steam_app_id;
+        let target = steam.is_some() || page.game.game.launch.is_some();
+        let mut actions = div();
+        if let Some(options) = &launch {
+            if steam.is_some() {
+                let line = options
+                    .clone()
+                    .map(|fallback| dynamic.clone().unwrap_or(fallback));
+                let mut setup = launch_options(&page.game.game.name, &line, dynamic.is_some(), cx);
+                if dynamic.is_some()
+                    && let Ok(options) = options
+                {
+                    setup = setup
+                        .child(text!("Static options · Copy again after changing settings"))
+                        .child(text!(options.clone()))
+                        .child(copy_button(
+                            "copy-static",
+                            "Copy static options",
+                            Some(options.clone()),
+                            cx,
+                        ));
+                }
+                parts.push(setup.into_any_element());
+                actions = actions.child(copy_button(
+                    "copy-launch-options",
+                    "Copy launch options",
+                    line.ok(),
+                    cx,
+                ));
+            }
+        } else {
+            parts.push(self.automatic(&page, window, cx).into_any_element());
+            actions = for_the_screen(page.game.id, can_test, cx);
+        }
+        if steam.is_none() && target {
+            parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
+        }
+        let label = if playing {
+            "Running"
+        } else if pending {
+            "Launching…"
+        } else if target {
+            "Launch game"
+        } else {
+            "Choose program"
+        };
+        actions = actions.child(foot_primary("launch-game", label).press(
+            !playing && !pending,
+            cx.listener(move |shell, _, window, cx| {
+                if target {
+                    shell.model.update(cx, Model::launch)
+                } else {
+                    choose_target(shell, window, cx)
+                }
+            }),
+        ));
         let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
             body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
         });
-        let copied =
-            matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied);
+        let copied = matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied || dynamic.as_ref()==Some(copied));
         let said = if saving {
             "Saving…"
         } else if copied {
             "Copied to the clipboard"
         } else {
             "All changes saved"
-        };
-        let actions = match launch {
-            Some(options) => for_steam(page.game.game.steam_app_id, options.ok(), cx),
-            None => for_the_screen(can_test, cx),
         };
         div()
             .size_full()
@@ -331,11 +376,13 @@ impl Shell {
             })
             .child(self.monitor(page, cx))
             .map(|fields| {
-                let vibrance_driver = (!page.launch_only)
+                let display = (!page.launch_only)
                     .then(|| target_display(&page.game, &page.displays, false))
-                    .flatten()
-                    .and_then(|display| display.vibrance_driver);
-                let Some(vendor) = vibrance_driver else {
+                    .flatten();
+                let fields = fields.when(display.is_some_and(|d| d.hdr.is_some()), |fields| {
+                    fields.child(hdr(page, window, cx))
+                });
+                let Some(vendor) = display.and_then(|d| d.vibrance_driver) else {
                     return fields;
                 };
                 let custom = page.vibrance_choice == VibranceChoice::Custom;
@@ -381,7 +428,9 @@ impl Shell {
             let choose = cx.listener(move |shell, index: &usize, _, cx| {
                 shell.choose_size(side, choices[*index], cx);
             });
-            select(id, label, options, chosen, px(168.), page.usable, choose).prefix(prefix)
+            select(id, label, options, chosen, px(168.), page.usable, choose)
+                .keys(vec![page.game.preset_name.clone()])
+                .prefix(prefix)
         };
         let game = list(
             "game-size",
@@ -406,10 +455,11 @@ impl Shell {
         if !page.can.takes_unlisted_game_sizes() {
             return sizes.child(game);
         }
+        let preset = page.game.preset_name.clone();
         let id = page.game.id;
         let shell = cx.weak_entity();
         sizes.items_start().child(size_field(
-            format!("typed-game-size-{id}"),
+            format!("typed-game-size-{id}-{preset}"),
             "Type a game size",
             game,
             output,
@@ -417,7 +467,7 @@ impl Shell {
             move |typed, _, cx| {
                 // The window may be gone by now, and then there is nothing to change.
                 let _ = shell.update(cx, |shell, cx| {
-                    if shell.is_chosen(id, cx) {
+                    if shell.is_chosen(id, &preset, cx) {
                         shell.choose_size(Side::Game, typed, cx);
                     }
                 });
@@ -478,7 +528,9 @@ impl Shell {
                 page.usable,
                 choose,
             );
-            return list.prefix("Screen");
+            return list
+                .keys(vec![page.game.preset_name.clone()])
+                .prefix("Screen");
         }
         let target = target_display(&page.game, &page.displays, page.launch_only);
         let chosen = page
@@ -488,12 +540,14 @@ impl Shell {
         let names = page
             .displays
             .iter()
-            .map(|display| display.name.clone().into());
+            .map(|display| crate::words::monitor_label(display, &page.displays).into());
         let ids: Vec<String> = page
             .displays
             .iter()
             .map(|display| display.id.clone())
             .collect();
+        let mut keys = ids.clone();
+        keys.push(page.game.preset_name.clone());
         select(
             "monitor",
             "Monitor",
@@ -503,6 +557,7 @@ impl Shell {
             page.usable && !page.displays.is_empty(),
             cx.listener(move |shell, index: &usize, _, cx| shell.choose_display(&ids[*index], cx)),
         )
+        .keys(keys)
         .ask("Choose a monitor")
     }
 
@@ -534,7 +589,8 @@ impl Shell {
             px(136.),
             page.usable,
             choose,
-        );
+        )
+        .keys(vec![page.game.preset_name.clone()]);
         let rates = page.can.refresh_rate.then_some(rates);
         let which = self.which_monitor(page, cx);
         let monitor = group("monitors", "Monitor");
@@ -548,17 +604,18 @@ impl Shell {
                     .children(rates),
             );
         }
+        let preset = page.game.preset_name.clone();
         let id = page.game.id;
         let shell = cx.weak_entity();
         monitor.items_start().child(size_field(
-            format!("typed-screen-size-{id}"),
+            format!("typed-screen-size-{id}-{preset}"),
             "Type a screen size",
             which,
             rates,
             page.usable,
             move |typed, _, cx| {
                 let _ = shell.update(cx, |shell, cx| {
-                    if shell.is_chosen(id, cx) {
+                    if shell.is_chosen(id, &preset, cx) {
                         shell.choose_monitor_size(typed, cx);
                     }
                 });
@@ -583,19 +640,20 @@ impl Shell {
     }
 
     fn custom_vibrance(&self, page: &Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let preset = page.game.preset_name.clone();
         let id = page.game.id;
         let current = page.game.display_settings.color_vibrance;
         let shell = cx.weak_entity();
         group("custom-vibrance", "Level")
             .items_start()
             .child(vibrance_field(
-                format!("typed-vibrance-{id}"),
+                format!("typed-vibrance-{id}-{preset}"),
                 "Type a vibrance percentage",
                 current,
                 page.usable,
                 move |typed, _, cx| {
                     let _ = shell.update(cx, |shell, cx| {
-                        if shell.is_chosen(id, cx) {
+                        if shell.is_chosen(id, &preset, cx) {
                             shell.choose_custom_vibrance(typed, cx);
                         }
                     });
@@ -619,6 +677,9 @@ impl Shell {
             .collect();
         let id = game.id;
         let model = self.model.clone();
+        let conflict = programs
+            .iter()
+            .find_map(|program| model.read(cx).conflict(Some(id), program));
         let in_front = page.can.follows_front && rules.only_in_front;
         let on_start = if in_front {
             format!("Switch when {} is in front", game.game.name)
@@ -701,14 +762,40 @@ impl Shell {
                     programs,
                     game.game.steam_app_id,
                     page.usable,
-                    move |programs, _, cx| set_programs(&model, id, programs, cx),
+                    move |programs, _, cx| {
+                        model.update(cx, |model, cx| model.set_programs(id, programs, cx))
+                    },
                 ))),
             )
+            .children(conflict.map(|message| {
+                strip("program-conflict", rgb(BAD))
+                    .role(Role::Note)
+                    .aria_label(message.clone())
+                    .child(message)
+            }))
     }
 
     fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut GameProfile)) {
         self.model.update(cx, |model, cx| model.edit(change, cx));
     }
+}
+
+fn hdr(page: &Page, window: &Window, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    let choices = [
+        (None, "Unchanged"),
+        (Some(true), "On"),
+        (Some(false), "Off"),
+    ];
+    let choices = choices.into_iter().map(|(value, label)| {
+        let chosen = page.game.display_settings.hdr == value;
+        segment("hdr", label, chosen, page.usable, window).press(
+            page.usable,
+            cx.listener(move |shell, _, _, cx| {
+                shell.edit(cx, |game| game.display_settings.hdr = value);
+            }),
+        )
+    });
+    group("hdr", "HDR").child(div().flex().flex_wrap().gap(px(4.)).children(choices))
 }
 
 /// When a game has its settings: for as long as it runs, or only while someone is in it.
@@ -748,32 +835,158 @@ fn foot(said: &'static str, actions: Div) -> impl IntoElement {
         .child(actions.flex().flex_none().gap(px(8.)))
 }
 
-fn for_the_screen(can_test: bool, cx: &Context<Shell>) -> Div {
-    div().child(foot_primary("test", "Test for 15 seconds").press(
-        can_test,
-        cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+fn for_the_screen(id: Uuid, can_test: bool, cx: &Context<Shell>) -> Div {
+    div()
+        .child(foot_outlined("preview", "Preview").press(
+            can_test,
+            cx.listener(move |shell, _, window, cx| shell.ask(About::Preview(id), window, cx)),
+        ))
+        .child(foot_outlined("test", "Test for 15 seconds").press(
+            can_test,
+            cx.listener(|shell, _, _, cx| shell.model.update(cx, Model::test)),
+        ))
+}
+
+fn choose_target(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let model = shell.model.clone();
+    let Some(id) = model.read(cx).selected().map(|p| p.id) else {
+        return;
+    };
+    let choice = super::programs::pick_launch_program(model.read(cx), window, cx);
+    cx.spawn(async move |_, cx| {
+        let result = choice.await;
+        model.update(cx, |model, cx| match result {
+            Ok(Some(program)) => model.set_launch_program(id, program, cx),
+            Ok(None) => {}
+            Err(error) => model.complain(error, cx),
+        });
+    })
+    .detach();
+}
+
+fn program_fields(
+    page: &Page,
+    model: &gpui::Entity<Model>,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Div {
+    use super::text_field::{TextField, TextFieldEvent};
+    let mut fields = div().flex().flex_col().gap(px(8.));
+    let Some(target) = &page.game.game.launch else {
+        return fields;
+    };
+    let id = page.game.id;
+    let name = target
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    fields = fields.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().min_w_0().truncate().child(text!(name)))
+            .child(
+                foot_outlined("change-program", "Change program")
+                    .press(page.usable, cx.listener(choose_click)),
+            ),
+    );
+    if !page.usable {
+        return fields;
+    }
+    for (index, value) in target.arguments.iter().enumerate() {
+        let key =
+            gpui::SharedString::from(format!("argument-{id}-{}-{index}", target.arguments.len()));
+        let model = model.clone();
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            let field = cx.new(|cx| {
+                let mut field =
+                    TextField::new(format!("Argument {}", index + 1), "Launch argument", cx);
+                field.set_text(value.clone(), cx);
+                field
+            });
+            cx.subscribe(&field, move |_, field, event, cx| {
+                if *event == TextFieldEvent::Changed {
+                    let text = field.read(cx).text().to_owned();
+                    model.update(cx, |model, cx| {
+                        model.edit_game(
+                            id,
+                            |profile| {
+                                if let Some(value) = profile
+                                    .game
+                                    .launch
+                                    .as_mut()
+                                    .and_then(|t| t.arguments.get_mut(index))
+                                {
+                                    *value = text;
+                                }
+                            },
+                            cx,
+                        )
+                    });
+                }
+            })
+            .detach();
+            field
+        });
+        let field = state.read(cx).clone();
+        fields = fields.child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().flex_1().child(field))
+                .child(
+                    outlined(
+                        ("remove-argument", index),
+                        format!("Remove argument {}", index + 1),
+                    )
+                    .press(
+                        true,
+                        cx.listener(move |shell, _, _, cx| {
+                            shell.edit(cx, |p| {
+                                if let Some(target) = &mut p.game.launch
+                                    && index < target.arguments.len()
+                                {
+                                    target.arguments.remove(index);
+                                }
+                            });
+                        }),
+                    ),
+                ),
+        );
+    }
+    fields.child(link("add-argument", "Add argument", SOFT).press(
+        true,
+        cx.listener(|shell, _, _, cx| {
+            shell.edit(cx, |p| {
+                if let Some(target) = &mut p.game.launch {
+                    target.arguments.push(String::new());
+                }
+            });
+        }),
     ))
 }
 
-fn for_steam(app_id: Option<u32>, options: Option<String>, cx: &Context<Shell>) -> Div {
-    let link = app_id.and_then(launch_url);
-    div()
-        .children(link.map(|link| {
-            foot_outlined("open-in-steam", "Open in Steam").press(
-                true,
-                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| cx.open_url(&link),
-            )
-        }))
-        .child(
-            foot_primary("copy-launch-options", "Copy launch options").press(
-                options.is_some(),
-                cx.listener(move |shell, _, _, cx| {
-                    if let Some(options) = &options {
-                        shell.copy(options.clone(), cx);
-                    }
-                }),
-            ),
-        )
+fn choose_click(shell: &mut Shell, _: &ClickEvent, window: &mut Window, cx: &mut Context<Shell>) {
+    choose_target(shell, window, cx)
+}
+
+fn copy_button(
+    id: &'static str,
+    label: &'static str,
+    options: Option<String>,
+    cx: &Context<Shell>,
+) -> Stateful<Div> {
+    foot_outlined(id, label).press(
+        options.is_some(),
+        cx.listener(move |shell, _, _, cx| {
+            if let Some(options) = &options {
+                shell.copy(options.clone(), cx);
+            }
+        }),
+    )
 }
 
 fn foot_outlined(id: &'static str, label: &'static str) -> Stateful<Div> {
@@ -788,8 +1001,9 @@ fn foot_primary(id: &'static str, label: &'static str) -> Stateful<Div> {
 fn launch_options(
     name: &str,
     options: &Result<String, AppError>,
+    dynamic: bool,
     cx: &gpui::App,
-) -> impl IntoElement + use<> {
+) -> Div {
     let command = div()
         .debug_selector(|| "launch-options".into())
         .px(px(11.))
@@ -810,32 +1024,31 @@ fn launch_options(
         .pt(px(13.))
         .border_t_1()
         .border_color(rgb(LINE))
-        .children(
-            options
-                .is_ok()
-                .then(|| text!(format!("Paste this into {name}’s launch options in Steam"))),
-        )
+        .children(options.is_ok().then(|| {
+            text!(if dynamic {
+                format!("Paste this once into {name}’s launch options in Steam")
+            } else {
+                format!("Paste this into {name}’s launch options in Steam after each change")
+            })
+        }))
         .child(command)
-}
-
-fn set_programs(model: &gpui::Entity<Model>, id: Uuid, programs: Vec<String>, cx: &mut gpui::App) {
-    model.update(cx, |model, cx| {
-        // The answer may be about a game that is no longer the chosen one.
-        if model.selected().is_none_or(|game| game.id != id) {
-            return;
-        }
-        let programs = programs.into_iter();
-        let programs = programs.map(|executable_name| ExecutableMatcher { executable_name });
-        model.edit(
-            |game| game.game.executable_matchers = programs.collect(),
-            cx,
-        );
-    });
 }
 
 fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let id = page.game.id;
     let paused = page.game.paused();
+    let label = if page.game.presets.is_empty() {
+        "Presets".to_owned()
+    } else {
+        format!("Presets · {}", page.game.preset_name)
+    };
+    let presets = link("presets", label, SOFT)
+        .max_w(px(155.))
+        .truncate()
+        .press(
+            page.usable,
+            cx.listener(|shell, _, window, cx| shell.open_presets(window, cx)),
+        );
     // Where games are not watched there is nothing to pause.
     let pause = page.can.physical_switching.then(|| {
         link("pause-game", pause_label(paused), SOFT).press(
@@ -853,14 +1066,20 @@ fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
         .justify_between()
         .gap(px(12.))
         .child(heading(page.game.game.name.clone()).min_w_0())
-        .child(div().flex().flex_none().gap(px(16.)).children(pause).child(
-            link("remove-game", "Remove game", SOFT).press(
-                page.usable,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.ask(About::Removal(id), window, cx);
-                }),
-            ),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(16.))
+                .child(presets)
+                .children(pause)
+                .child(link("remove-game", "Remove game", SOFT).press(
+                    page.usable,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.ask(About::Removal(id), window, cx);
+                    }),
+                )),
+        )
 }
 
 /// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.
@@ -1268,7 +1487,7 @@ fn in_the_middle(title: &'static str, about: &'static str) -> Div {
 
 fn no_games(launch_only: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let invitation = if launch_only {
-        "Add a Steam game to choose its shape and get the launch options for it."
+        "Choose a Steam game or a program to run with Gamescope."
     } else {
         "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
     };

@@ -484,3 +484,114 @@ async fn the_tray_can_pause_and_resume_without_showing_the_window(cx: &mut TestA
         .await;
     assert!(cx.windows().is_empty());
 }
+
+fn with_presets() -> GameProfile {
+    use stretchedx_lib::rules::presets::{PresetChange, change};
+    let mut rust = game("Rust");
+    change(&mut rust, PresetChange::Create("Competitive".into())).unwrap();
+    rust.display_settings.refresh_rate_millihertz = Some(144_000);
+    rust
+}
+
+#[gpui::test]
+async fn the_tray_changes_only_the_requested_game_while_the_window_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let backend = FakeBackend::default();
+    let first = game("Doom");
+    let rust = with_presets();
+    let screen = open(backend.clone(), vec![first.clone(), rust.clone()], cx).await;
+    screen.send(Command::CloseWindow, cx);
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    assert_eq!(screen.tray_presets.borrow().len(), 1);
+    assert_eq!(screen.tray_presets.borrow()[0].active, "Competitive");
+    assert_eq!(screen.tray_presets.borrow()[0].others, ["Default"]);
+    screen.send(Command::Preset(rust.id, "Default".into()), cx);
+    screen.until(cx, |model| !model.saving()).await;
+    let saved = screen.on_disk();
+    assert_eq!(saved[0], first);
+    assert_eq!(saved[1].preset_name, "Default");
+    assert_eq!(saved[1].display_settings, rust.presets[0].display_settings);
+    assert_eq!(saved[1].presets[0].display_settings, rust.display_settings);
+    assert_eq!(screen.tray_presets.borrow()[0].active, "Default");
+    assert_eq!(
+        screen
+            .model
+            .read_with(cx, |model, _| model.selected().unwrap().id),
+        first.id
+    );
+    assert!(cx.windows().is_empty());
+    assert!(backend.calls().is_empty());
+}
+
+#[gpui::test]
+async fn the_tray_rejects_stale_choices_and_locks_a_game_that_started(cx: &mut TestAppContext) {
+    let rust = with_presets();
+    let screen = open(FakeBackend::default(), vec![rust.clone()], cx).await;
+    screen.send(Command::Preset(rust.id, "Deleted".into()), cx);
+    screen.send(Command::Preset(Uuid::new_v4(), "Default".into()), cx);
+    assert_eq!(screen.on_disk(), std::slice::from_ref(&rust));
+    screen.watch();
+    screen.programs.start("game.exe");
+    screen
+        .wait(cx, |_| screen.tray_presets.borrow()[0].locked)
+        .await;
+    screen.send(Command::Preset(rust.id, "Default".into()), cx);
+    assert_eq!(screen.tray_presets.borrow()[0].active, "Competitive");
+    assert_eq!(screen.on_disk(), [rust]);
+    screen.programs.stop("game.exe");
+    screen
+        .wait(cx, |_| !screen.tray_presets.borrow()[0].locked)
+        .await;
+}
+
+#[gpui::test]
+async fn removing_the_last_alternative_clears_the_tray_menu(cx: &mut TestAppContext) {
+    use stretchedx_lib::rules::presets::PresetChange;
+    let screen = open(FakeBackend::default(), vec![with_presets()], cx).await;
+    assert_eq!(screen.tray_presets.borrow().len(), 1);
+    screen.model.update(cx, |model, cx| {
+        model.change_preset(PresetChange::Remove, cx).unwrap()
+    });
+    screen.until(cx, |model| !model.saving()).await;
+    assert!(screen.tray_presets.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn a_tray_change_closes_lists_that_would_edit_the_wrong_preset(cx: &mut TestAppContext) {
+    let rust = with_presets();
+    let screen = open(FakeBackend::default(), vec![rust.clone()], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-choice");
+    view.keys("down");
+    assert_eq!(view.all("ListBoxOption").len(), 2);
+    screen.send(Command::Preset(rust.id, "Default".into()), cx);
+    let mut view = screen.window(cx);
+    assert!(view.all("ListBoxOption").is_empty());
+    assert_eq!(view.value("Active preset"), "Default");
+    view.press("preset-done");
+    view.press("rate");
+    assert!(!view.all("ListBoxOption").is_empty());
+    screen.send(Command::Preset(rust.id, "Competitive".into()), cx);
+    assert!(screen.window(cx).all("ListBoxOption").is_empty());
+    screen.until(cx, |model| !model.saving()).await;
+    assert_eq!(screen.on_disk(), [rust]);
+}
+
+#[gpui::test]
+async fn a_refused_save_puts_the_previous_checkmark_back_in_the_tray(cx: &mut TestAppContext) {
+    let rust = with_presets();
+    let screen = open(FakeBackend::default(), vec![rust.clone()], cx).await;
+    screen.send(Command::CloseWindow, cx);
+    screen.wait(cx, |cx| cx.windows().is_empty()).await;
+    let file = screen.folder.path().join("profiles.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("blocked")).unwrap();
+    screen.send(Command::Preset(rust.id, "Default".into()), cx);
+    screen
+        .until(cx, |model| !model.saving() && model.problem().is_some())
+        .await;
+    assert_eq!(screen.tray_presets.borrow()[0].active, "Competitive");
+    assert!(cx.windows().is_empty());
+}

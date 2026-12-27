@@ -15,6 +15,7 @@ use super::{
     },
     dialogs::{About, Question, problem, veil},
     model::{Command, Model},
+    presets::Presets,
     text_field,
     theme::{self, BAD, FONT, INK, LINE, PANEL, SOFT, TEXT_SIZE},
     title_bar::{self, RAIL_WIDTH, restore_label},
@@ -60,12 +61,14 @@ pub(super) enum Menu {
 /// What has to be answered or closed before anything else.
 enum Dialog {
     Add(Entity<AddGame>),
+    Presets(Entity<Presets>),
     Question(Question),
 }
 
 impl Dialog {
     fn focus(&self, cx: &App) -> FocusHandle {
         match self {
+            Self::Presets(presets) => presets.read(cx).frame.clone(),
             Self::Add(add) => add.read(cx).focus().clone(),
             Self::Question(question) => question.frame.clone(),
         }
@@ -89,7 +92,7 @@ pub struct Shell {
     /// The game's color vibrance is typed by hand, although it may match a preset.
     pub(super) custom_vibrance: bool,
     /// The game that was chosen last time anything changed.
-    chosen: Option<Uuid>,
+    chosen: Option<(Uuid, String)>,
     pub(super) games_scroll: ScrollHandle,
     pub(super) page_scroll: ScrollHandle,
     pub(super) settings_scroll: ScrollHandle,
@@ -171,11 +174,15 @@ impl Shell {
     /// Shows another game from the top, and its name in the list.
     fn follow_choice(&mut self, cx: &Context<Self>) {
         let model = self.model.read(cx);
-        let chosen = model.selected().map(|game| game.id);
-        if self.chosen == chosen {
+        let selected = model.selected();
+        let chosen = selected.map(|game| game.id);
+        if self.chosen.as_ref().map(|(id, name)| (*id, name.as_str()))
+            == selected.map(|game| (game.id, game.preset_name.as_str()))
+        {
             return;
         }
-        self.chosen = chosen;
+        self.chosen = selected.map(|game| (game.id, game.preset_name.clone()));
+        self.copied = None;
         self.custom = false;
         self.custom_vibrance = false;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
@@ -326,6 +333,19 @@ impl Shell {
                     shell.model.read(cx).send(Command::Quit);
                 }),
             ))
+    }
+
+    pub(super) fn open_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, Model::dismiss_problem);
+        self.opener = window.focused(cx);
+        let model = self.model.clone();
+        let presets = cx.new(|cx| Presets::new(model, window, cx));
+        cx.subscribe_in(&presets, window, |shell, _, _, window, cx| {
+            shell.close_dialog(window, cx)
+        })
+        .detach();
+        self.dialog = Some(Dialog::Presets(presets));
+        cx.notify();
     }
 
     pub(super) fn open_add_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,6 +505,7 @@ impl Render for Shell {
         };
         let games = self.game_list(window, cx).into_any_element();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
+            Dialog::Presets(presets) => veil(presets.clone(), window),
             Dialog::Add(add) => veil(add.clone(), window),
             Dialog::Question(question) => veil(self.question(question, cx), window),
         });

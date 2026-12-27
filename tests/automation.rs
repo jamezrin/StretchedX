@@ -143,11 +143,14 @@ fn snapshot(state: &str) -> DisplaySnapshot {
         summary: state.into(),
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
+        hdr: Vec::new(),
     }
 }
 
 fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id: Uuid::from_u128(id),
         game: Game {
@@ -157,6 +160,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: executable.into(),
             }],
+            launch: None,
             artwork: None,
         },
         target_display_id: "display-1".into(),
@@ -168,6 +172,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             fullscreen: true,
             use_driver_scaling: false,
             color_vibrance: None,
+            hdr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },

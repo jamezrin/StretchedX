@@ -401,7 +401,7 @@ async fn a_desktop_that_fits_other_monitors_can_be_tried_again(cx: &mut TestAppC
 
     let mut view = screen.see(cx, |view| view.has("dialog")).await;
     assert_eq!(view.the("AlertDialog"), DOES_NOT_FIT);
-    assert!(view.says_exactly("The desktop it saved doesn’t fit the monitors that are connected now. Connect the same ones as before and try again, or keep your screen as it is."));
+    assert!(view.says_exactly("Some saved settings are unavailable. Check that the same monitors are connected and still support those settings, then try again or keep your screen as it is."));
     assert_eq!(view.focus(), "Try again");
     view.press("restore-again");
     screen.wait(cx, |_| backend.count(RESTORED) == 2).await;
@@ -475,4 +475,66 @@ async fn the_question_about_other_monitors_waits_for_its_turn(cx: &mut TestAppCo
     screen.send(Command::Restore, cx);
     screen.wait(cx, |_| backend.count(RESTORED) == 2).await;
     assert!(!screen.window(cx).has("dialog"));
+}
+
+#[gpui::test]
+async fn previewing_a_preset_never_changes_the_screen_or_the_saved_game(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let mut rust = game("Rust");
+    rust.preset_name = "Competitive".into();
+    let screen = open(backend.clone(), vec![rust.clone()], cx).await;
+    let mut view = window(&screen, cx);
+    view.cx
+        .simulate_resize(gpui::size(gpui::px(760.), gpui::px(520.)));
+    view.press("preview");
+    assert_eq!(view.the("Dialog"), "What will change?");
+    assert_eq!(view.focus(), "Close");
+    assert!(view.says_exactly("Rust · Competitive · Test Display"));
+    assert!(view.says_exactly("Desktop"));
+    assert!(view.says_exactly("Requested"));
+    assert!(view.says_exactly("1920 × 1440"));
+    assert!(view.place("preview-test").unwrap().bottom() <= gpui::px(520.));
+    view.keys("escape");
+    assert!(!view.has("dialog"));
+    assert_eq!(view.focus(), "Preview");
+    assert!(backend.calls().is_empty());
+    assert_eq!(screen.on_disk(), [rust]);
+}
+
+#[gpui::test]
+async fn testing_from_the_preview_uses_the_same_countdown_and_restores_the_desktop(
+    cx: &mut TestAppContext,
+) {
+    let backend = FakeBackend::default();
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = window(&screen, cx);
+    view.press("preview");
+    view.keys("tab");
+    assert_eq!(view.focus(), "Test for 15 seconds");
+    view.keys("enter");
+    let mut view = screen
+        .see(cx, |v| v.has("time-left") || !v.all("Timer").is_empty())
+        .await;
+    assert!(seconds_left(&mut view) <= 15);
+    view.keys("escape");
+    screen.see(cx, |v| !v.has("dialog")).await;
+    assert_eq!(backend.count(RESTORED), 1);
+}
+
+#[gpui::test]
+async fn disconnecting_the_monitor_invalidates_the_open_preview(cx: &mut TestAppContext) {
+    let backend = FakeBackend::default();
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = window(&screen, cx);
+    view.press("preview");
+    view.cx.deactivate_window();
+    backend.connect(Vec::new());
+    view.cx.update(|window, _| window.activate_window());
+    let mut view = screen
+        .see(cx, |v| v.says("This preview is no longer available"))
+        .await;
+    assert!(!view.has("preview-test"));
+    view.keys("enter");
+    assert!(!view.has("dialog"));
+    assert!(backend.calls().is_empty());
 }

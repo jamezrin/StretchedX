@@ -66,7 +66,8 @@ fn clipboard(cx: &TestAppContext) -> Option<String> {
 async fn launch_options_follow_the_settings(cx: &mut TestAppContext) {
     let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
     let mut view = screen.window(cx);
-    assert!(view.says_exactly("Paste this into Rust’s launch options in Steam"));
+    assert!(view.says_exactly("Paste this once into Rust’s launch options in Steam"));
+    assert!(!view.has("preview"));
     assert!(view.says_exactly(RUST));
 
     // They change together with the choice, without waiting for the file.
@@ -94,7 +95,7 @@ async fn copying_puts_the_shown_text_on_the_clipboard(cx: &mut TestAppContext) {
     let mut view = screen.window(cx);
     assert!(!view.says("Copied"));
 
-    view.press("copy-launch-options");
+    view.press("copy-static");
     assert_eq!(clipboard(cx).as_deref(), Some(RUST));
     assert!(view.says_exactly("Copied to the clipboard"));
 
@@ -103,7 +104,7 @@ async fn copying_puts_the_shown_text_on_the_clipboard(cx: &mut TestAppContext) {
     screen.until(cx, |model| !model.saving()).await;
     let mut view = screen.window(cx);
     assert!(view.says_exactly("All changes saved"));
-    view.press("copy-launch-options");
+    view.press("copy-static");
     let filled = RUST.replace("stretch", "fill");
     assert_eq!(clipboard(cx), Some(filled));
 
@@ -117,7 +118,8 @@ async fn copying_puts_the_shown_text_on_the_clipboard(cx: &mut TestAppContext) {
 async fn opening_in_steam_uses_the_games_own_link(cx: &mut TestAppContext) {
     let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
 
-    screen.window(cx).press("open-in-steam");
+    screen.window(cx).press("launch-game");
+    cx.run_until_parked();
 
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }
@@ -130,7 +132,7 @@ async fn a_game_without_a_steam_number_has_no_steam_button(cx: &mut TestAppConte
     let mut view = screen.window(cx);
 
     assert!(!view.says_exactly("Open in Steam"));
-    assert!(usable(&mut view, "Copy launch options"));
+    assert!(usable(&mut view, "Choose program"));
 }
 
 #[gpui::test]
@@ -330,4 +332,63 @@ async fn an_old_gamescope_is_not_called_missing(cx: &mut TestAppContext) {
 
     assert_eq!(view.the("Heading"), "Gamescope is too old");
     assert!(view.says_exactly("Yours can’t change a game’s shape. Update it with your package manager, then open Stretched X again."));
+}
+
+#[gpui::test]
+async fn choosing_a_preset_updates_the_options_without_replacing_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Fit");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("scaling-Fit");
+    view.press("copy-static");
+    assert_eq!(clipboard(cx), Some(RUST.replace("stretch", "fit")));
+
+    let mut view = screen.window(cx);
+    view.press("presets");
+    view.press("preset-choice");
+    view.press("preset-choice-1");
+    view.press("preset-done");
+    assert!(view.says_exactly(RUST));
+    assert_eq!(clipboard(cx), Some(RUST.replace("stretch", "fit")));
+    screen.window(cx).press("copy-static");
+    assert_eq!(clipboard(cx).as_deref(), Some(RUST));
+}
+
+#[gpui::test]
+async fn the_steam_wrapper_stays_the_same_when_the_shape_changes(cx: &mut TestAppContext) {
+    let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+    view.press("copy-launch-options");
+    let line = clipboard(cx).unwrap();
+    assert!(line.ends_with(" launch --steam-app-id 252490 -- %command%"));
+    assert!(view.says_exactly(&line));
+    view.press("scaling-Fill");
+    view.press("copy-launch-options");
+    assert_eq!(clipboard(cx), Some(line));
+}
+
+#[gpui::test]
+async fn standalone_arguments_are_edited_one_at_a_time(cx: &mut TestAppContext) {
+    let mut game = rust();
+    game.game.steam_app_id = None;
+    game.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path: std::env::current_exe().unwrap(),
+        arguments: vec![],
+    }));
+    let screen = open(on_a_known_monitor(), vec![game], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says_exactly("Launch game"));
+    view.press("add-argument");
+    view.press("Argument 1");
+    view.cx.simulate_input("two words");
+    assert_eq!(
+        saved(&screen, cx).await.game.launch.unwrap().arguments,
+        ["two words"]
+    );
 }

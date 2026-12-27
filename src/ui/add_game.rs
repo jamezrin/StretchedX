@@ -24,10 +24,12 @@ use super::{
 use crate::{
     app::{AppStatus, FoundGames},
     integrations::steam::SteamGame,
-    programs::{Program, same_program},
+    programs::Program,
     rules::{
         choices::default_display,
-        new_game::{NewGame, added_profile, new_game_problem, new_game_shapes},
+        new_game::{
+            NewGame, added_profile, added_profile_with_case, new_game_problem, new_game_shapes,
+        },
         shapes::{AspectShape, Shape},
     },
     words::{Tone, copied_setup, explain},
@@ -63,6 +65,7 @@ pub struct AddGame {
 
 /// The game as it would be added.
 struct Draft {
+    path: Option<std::path::PathBuf>,
     name: Entity<TextField>,
     steam_app_id: Option<u32>,
     programs: Vec<String>,
@@ -180,9 +183,17 @@ impl AddGame {
             ..
         } = program;
         let games = self.model.read(cx).profiles();
-        match added_profile(games, steam_app_id, Some(&executable_name)) {
+        match added_profile_with_case(
+            games,
+            steam_app_id,
+            Some(&executable_name),
+            self.model.read(cx).program_case(),
+        ) {
             Some(id) => cx.emit(AddGameEvent::Chosen(id)),
-            None => self.check(name, steam_app_id, vec![executable_name], window, cx),
+            None => {
+                self.check(name, steam_app_id, vec![executable_name], window, cx);
+                self.edit(cx, |draft| draft.path = program.picked_path);
+            }
         }
     }
 
@@ -243,6 +254,7 @@ impl AddGame {
         self.model.update(cx, Model::dismiss_problem);
         self.form.set_offset(point(px(0.), px(0.)));
         self.draft = Some(Draft {
+            path: None,
             name: field,
             steam_app_id,
             programs,
@@ -269,16 +281,23 @@ impl AddGame {
     }
 
     fn browse(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(choose) = self.model.read(cx).choose_program() else {
-            return;
-        };
-        let chosen = choose(window, None);
+        let chosen = super::programs::pick_launch_program(self.model.read(cx), window, cx);
         let model = self.model.clone();
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             // The dialog may be closed by now, and then nobody waits for the answer.
             let _ = this.update_in(cx, |add, window, cx| match chosen {
-                Ok(Some(program)) => add.choose_program(program, window, cx),
+                Ok(Some(mut program)) => {
+                    if let (Some(path), Some(found)) = (&program.picked_path, &add.found)
+                        && let Some(game) = path.to_str().and_then(|path| {
+                            crate::programs::installed_steam_game(path, &found.steam)
+                        })
+                    {
+                        program.steam_app_id = Some(game.app_id);
+                        program.name = game.name.clone();
+                    }
+                    add.choose_program(program, window, cx)
+                }
                 Ok(None) => {}
                 Err(error) => model.update(cx, |model, cx| model.complain(error, cx)),
             });
@@ -303,12 +322,19 @@ impl AddGame {
         }
     }
 
+    fn conflict(&self, draft: &Draft, cx: &App) -> Option<String> {
+        draft
+            .programs
+            .iter()
+            .find_map(|name| self.model.read(cx).conflict(None, name))
+    }
+
     /// The game to add, unless something is missing.
     fn complete(&self, draft: &Draft, status: &AppStatus, cx: &App) -> Option<NewGame> {
         let name = draft.name.read(cx).text().trim().to_owned();
         let watches = status.capabilities.physical_switching;
         let missing = name.is_empty()
-            || watches && draft.programs.is_empty()
+            || watches && (draft.programs.is_empty() || self.conflict(draft, cx).is_some())
             || new_game_problem(status, self.model.read(cx).displays()).is_some();
         (!missing).then(|| NewGame {
             name,
@@ -331,10 +357,11 @@ impl AddGame {
             return;
         };
         let copy_from = draft.copy_from;
+        let path = draft.path.clone();
         self.edit(cx, |draft| draft.adding = true);
         let adding = self
             .model
-            .update(cx, |model, cx| model.add_with_settings(game, copy_from, cx));
+            .update(cx, |model, cx| model.add_program(game, copy_from, path, cx));
         let model = self.model.clone();
         cx.spawn(async move |this, cx| {
             let added = adding.await;
@@ -416,17 +443,24 @@ impl AddGame {
                                     cx.emit(AddGameEvent::Closed);
                                 }),
                             ))
-                            .children(self.model.read(cx).choose_program().map(|_| {
-                                outlined("browse-for-game", "Browse for its .exe")
-                                    .px(px(13.))
-                                    .py(px(8.))
-                                    .press(
-                                        true,
-                                        cx.listener(|add, _, window, cx| {
-                                            add.browse(window, cx);
-                                        }),
-                                    )
-                            })),
+                            .child({
+                                outlined(
+                                    "browse-for-game",
+                                    if self.model.read(cx).choose_program().is_some() {
+                                        "Browse for its .exe"
+                                    } else {
+                                        "Choose program"
+                                    },
+                                )
+                                .px(px(13.))
+                                .py(px(8.))
+                                .press(
+                                    true,
+                                    cx.listener(|add, _, window, cx| {
+                                        add.browse(window, cx);
+                                    }),
+                                )
+                            }),
                     ),
             )
             .into_any_element()
@@ -453,7 +487,13 @@ impl AddGame {
                 let steam_icon = || self.steam_icons.get(&program.steam_app_id?);
                 let icon = icon.as_ref().or_else(steam_icon);
                 let picture = picture_of(&program.name, icon);
-                let added = added_profile(games, program.steam_app_id, Some(file)).is_some();
+                let added = added_profile_with_case(
+                    games,
+                    program.steam_app_id,
+                    Some(file),
+                    self.model.read(cx).program_case(),
+                )
+                .is_some();
                 let program = program.clone();
                 game_row(id, picture, &program.name, file, added)
                     .press(
@@ -556,21 +596,30 @@ impl AddGame {
             parts.push(switches(draft, cx).into_any_element());
         }
         // A running game can change the screen on Enter, even before the form scrolls.
-        let warning = self.changes_at_once(draft, status).then(|| {
-            let name = draft.name.read(cx).text().trim();
-            let name = if name.is_empty() || name.chars().count() > 40 {
-                "This game"
-            } else {
-                name
-            };
-            let warning =
-                format!("{name} is running, so your screen changes as soon as you add it.");
-            note("changes-now", Tone::Live, warning)
-                .debug_selector(|| "changes-now".into())
-                .flex_none()
-                .mx(px(18.))
-                .my(px(6.))
-        });
+        let warning = if let Some(message) = self.conflict(draft, cx) {
+            Some(
+                note("program-conflict", Tone::Bad, message)
+                    .flex_none()
+                    .mx(px(18.))
+                    .my(px(6.)),
+            )
+        } else {
+            self.changes_at_once(draft, status, cx).then(|| {
+                let name = draft.name.read(cx).text().trim();
+                let name = if name.is_empty() || name.chars().count() > 40 {
+                    "This game"
+                } else {
+                    name
+                };
+                let warning =
+                    format!("{name} is running, so your screen changes as soon as you add it.");
+                note("changes-now", Tone::Live, warning)
+                    .debug_selector(|| "changes-now".into())
+                    .flex_none()
+                    .mx(px(18.))
+                    .my(px(6.))
+            })
+        };
         let form = scroll_area("form", &self.form, parts, window, cx, |form| {
             form.size_full().gap(px(15.)).px(px(18.)).pb(px(16.))
         });
@@ -647,10 +696,16 @@ impl AddGame {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let display = default_display(self.model.read(cx).displays());
+        let displays = self.model.read(cx).displays();
+        let display = default_display(displays);
         let name = display.map_or_else(
             || "Shape".into(),
-            |display| format!("Shape on {}", display.name),
+            |display| {
+                format!(
+                    "Shape on {}",
+                    crate::words::monitor_label(display, displays)
+                )
+            },
         );
         let usable = !draft.adding;
         let shapes = self.shapes(cx).into_iter().map(|shape| {
@@ -663,7 +718,7 @@ impl AddGame {
         field(name, div().flex().flex_wrap().gap(px(4.)).children(shapes))
     }
 
-    fn changes_at_once(&self, draft: &Draft, status: &AppStatus) -> bool {
+    fn changes_at_once(&self, draft: &Draft, status: &AppStatus, cx: &App) -> bool {
         let running = self.found.iter().flat_map(|found| &found.running);
         let mut running = running.map(|program| program.executable_name.as_str());
         status.capabilities.physical_switching
@@ -672,7 +727,13 @@ impl AddGame {
             && draft.switch_on_start
             && running.any(|running| {
                 let mut programs = draft.programs.iter();
-                programs.any(|program| same_program(program, running))
+                programs.any(|program| {
+                    crate::process::executable_matches(
+                        program,
+                        running,
+                        self.model.read(cx).program_case(),
+                    )
+                })
             })
     }
 }

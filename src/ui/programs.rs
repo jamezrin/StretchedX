@@ -13,7 +13,7 @@ use super::{
     text_field::{TextField, TextFieldEvent},
     theme::{INK, RAIL, RAISE, SOFT},
 };
-use crate::programs::{same_program, typed_program_name};
+use crate::programs::typed_program_name;
 
 type Change = Rc<dyn Fn(Vec<String>, &mut Window, &mut App)>;
 
@@ -112,7 +112,13 @@ impl Adding {
     fn add(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.typed.update(cx, |typed, cx| typed.set_text("", cx));
         self.open = false;
-        if !self.programs.iter().any(|known| same_program(known, &name)) {
+        if !self.programs.iter().any(|known| {
+            if self.exe_only {
+                crate::programs::same_program(known, &name)
+            } else {
+                known == &name
+            }
+        }) {
             self.programs.push(name);
             (self.change)(self.programs.clone(), window, cx);
         }
@@ -268,4 +274,40 @@ impl RenderOnce for ProgramsField {
                     )
             })
     }
+}
+
+pub(super) fn pick_launch_program(
+    model: &super::model::Model,
+    window: &Window,
+    cx: &gpui::App,
+) -> futures::future::BoxFuture<
+    'static,
+    Result<Option<crate::programs::Program>, crate::error::AppError>,
+> {
+    if let Some(choose) = model.choose_program() {
+        return choose(window, None);
+    }
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Choose program".into()),
+    });
+    Box::pin(async move {
+        let failed = || {
+            crate::error::AppError::validation("picker_failed", "The program picker couldn’t open.")
+        };
+        let Some(path) = paths
+            .await
+            .map_err(|_| failed())?
+            .map_err(|_| failed())?
+            .and_then(|mut paths| paths.pop())
+        else {
+            return Ok(None);
+        };
+        let mut program =
+            crate::programs::Program::at(path.to_str().ok_or_else(failed)?, None, None, &[]);
+        program.picked_path = Some(path);
+        Ok(Some(program))
+    })
 }

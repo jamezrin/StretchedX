@@ -127,9 +127,11 @@ impl DisplayBackend for FakeBackend {
             current_mode: DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?,
             available_modes: vec![DisplayMode::new(Resolution::new(2560, 1440)?, 240_000)?],
             primary: true,
+            position: None,
             scaling_driver: None,
             scaling_on: false,
             vibrance_driver: None,
+            hdr: None,
         }])
     }
 
@@ -299,11 +301,14 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
         summary: summary.into(),
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
+        hdr: Vec::new(),
     }
 }
 
 pub fn profile(id: Uuid, executable: &str) -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id,
         game: Game {
@@ -313,6 +318,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: executable.into(),
             }],
+            launch: None,
             artwork: None,
         },
         target_display_id: "display-1".into(),
@@ -324,6 +330,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             fullscreen: true,
             use_driver_scaling: false,
             color_vibrance: None,
+            hdr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -354,9 +361,11 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         current_mode: modes[0],
         available_modes: modes,
         primary: id == "display-1",
+        position: None,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        hdr: None,
     }
 }
 

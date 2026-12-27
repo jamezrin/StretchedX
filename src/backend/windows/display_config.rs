@@ -131,6 +131,7 @@ impl DisplayBackend for WindowsDisplayBackend {
             summary: format!("Windows DisplayConfig snapshot with {path_count} active path(s)"),
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
+            hdr: Vec::new(),
         })
     }
 
@@ -361,6 +362,22 @@ pub(super) fn connected_monitors() -> Result<Vec<Monitor>, AppError> {
             source_device_name: target.source_device_name,
         })
         .collect())
+}
+
+/// Windows can reassign adapter and target numbers after a display change.
+pub(super) fn active_target(id: &str) -> Result<(LUID, u32), AppError> {
+    let topology = capture_topology(Awareness::Plain)?;
+    let mut matching = topology
+        .targets
+        .iter()
+        .filter(|target| target.stable_id.eq_ignore_ascii_case(id));
+    let (Some(target), None) = (matching.next(), matching.next()) else {
+        return Err(AppError::validation(
+            "display_target_not_found",
+            "The monitor could not be identified in the active display configuration.",
+        ));
+    };
+    Ok((luid(target.key.adapter_id), target.key.target_id))
 }
 
 pub(super) fn connected_monitor(id: &str) -> Result<Monitor, AppError> {
@@ -860,8 +877,7 @@ fn display_from_target(
             None,
         )
     })?;
-    let primary = source_mode(snapshot, path)
-        .is_some_and(|mode| mode.position.x == 0 && mode.position.y == 0);
+    let position = source_mode(snapshot, path).map(|mode| (mode.position.x, mode.position.y));
 
     Ok(Display {
         id: target.stable_id.clone(),
@@ -872,10 +888,12 @@ fn display_from_target(
         ),
         current_mode,
         available_modes,
-        primary,
+        primary: position == Some((0, 0)),
+        position,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        hdr: None,
     })
 }
 

@@ -25,14 +25,17 @@ use crate::{
     automation::AutomationEvent,
     domain::{Display, ExecutableMatcher, Game, GameProfile},
     error::{AppError, ErrorCategory},
-    integrations::steam::SteamGame,
+    integrations::{discord::ShowOnDiscord, steam::SteamGame},
     programs::{Picture, Program},
-    rules::new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
+    rules::{
+        new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
+        presets::{self, PresetChange},
+    },
     settings::{AppSettings, PauseChoice, RestoreShortcut},
     storage::PictureStore,
     switching::DESKTOP_NOT_BACK,
     update::{Release, Update},
-    words::{RestoreAction, desktop_not_restored, explain, restore_action},
+    words::{Presence, RestoreAction, desktop_not_restored, explain, presence, restore_action},
 };
 
 use super::games::decode;
@@ -53,6 +56,7 @@ pub enum Command {
     Restore,
     RestoreShortcut,
     Pause(Option<PauseChoice>),
+    Preset(Uuid, String),
     Quit,
     /// Quits and starts again, as the new version if there is one.
     Restart,
@@ -130,6 +134,8 @@ pub struct System {
     pub find_picture: FindPicture,
     /// `None` where this program cannot replace itself.
     pub updates: Option<Updates>,
+    /// `None` where Discord cannot be told about a game.
+    pub show_on_discord: Option<ShowOnDiscord>,
 }
 
 impl Default for System {
@@ -149,6 +155,7 @@ impl Default for System {
             find_program: Arc::new(|_| None),
             find_picture: Arc::new(|_, _| None),
             updates: None,
+            show_on_discord: None,
         }
     }
 }
@@ -202,6 +209,12 @@ pub struct Model {
     /// The icons of programs that someone chose since the app started, by their names in lower case.
     icons: BTreeMap<String, Arc<Vec<u8>>>,
     running: BTreeSet<Uuid>,
+    program_path: Option<std::path::PathBuf>,
+    launching: BTreeSet<Uuid>,
+    children: BTreeSet<Uuid>,
+    /// What Discord was told last.
+    presence: Option<Presence>,
+    removing: BTreeSet<Uuid>,
     selected: Option<Uuid>,
     problem: Option<Problem>,
     problems: Vec<AppError>,
@@ -240,6 +253,11 @@ impl Model {
             looks: BTreeMap::new(),
             icons: BTreeMap::new(),
             running: BTreeSet::new(),
+            program_path: std::env::current_exe().ok(),
+            launching: BTreeSet::new(),
+            children: BTreeSet::new(),
+            presence: None,
+            removing: BTreeSet::new(),
             selected: None,
             problem: None,
             problems: Vec::new(),
@@ -275,6 +293,7 @@ impl Model {
                     Err(error) => model.report(error, Origin::Action, cx),
                 }
                 model.ready = true;
+                model.tell_discord();
             }
             Err(error) => model.report(error, Origin::Action, cx),
         });
@@ -316,6 +335,84 @@ impl Model {
     /// The games that automation switched for. One that is being tested is not among them.
     pub fn running(&self) -> &BTreeSet<Uuid> {
         &self.running
+    }
+
+    pub fn dynamic_options(&self) -> Option<String> {
+        crate::launch::steam_options(
+            self.program_path.as_deref()?,
+            self.selected()?.game.steam_app_id?,
+        )
+    }
+
+    pub fn launching(&self, id: Uuid) -> bool {
+        self.launching.contains(&id)
+    }
+
+    pub fn playing(&self, id: Uuid) -> bool {
+        self.running.contains(&id) || self.children.contains(&id)
+    }
+
+    pub fn launch(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        if self.playing(id) || !self.launching.insert(id) {
+            return;
+        }
+        let saved = self.save(cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let request = if saved.await.is_ok() {
+                this.update(cx, |model, _| {
+                    if model.playing(id) {
+                        return None;
+                    }
+                    crate::launch::Request::for_game(
+                        find(&model.saved_profiles, id)?,
+                        model.status()?,
+                    )
+                })
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            match request {
+                Some(crate::launch::Request::Steam(url)) => {
+                    let _ = this.update(cx, |_, cx| cx.open_url(&url));
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                }
+                Some(crate::launch::Request::Standalone { profile, wrapped }) => {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { crate::launch::start(&profile, wrapped) })
+                        .await;
+                    match result {
+                        Ok(mut child) => {
+                            let (tx, rx) = futures::channel::oneshot::channel();
+                            // Waiting must not hold up the UI or runtime shutdown.
+                            std::thread::spawn(move || {
+                                let _ = child.wait();
+                                let _ = tx.send(());
+                            });
+                            let _ = this.update(cx, |model, cx| {
+                                model.children.insert(id);
+                                cx.notify();
+                            });
+                            let _ = rx.await;
+                        }
+                        Err(error) => {
+                            let _ = this.update(cx, |model, cx| model.complain(error, cx));
+                        }
+                    }
+                }
+                None => {}
+            }
+            let _ = this.update(cx, |model, cx| {
+                model.launching.remove(&id);
+                model.children.remove(&id);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn selected(&self) -> Option<&GameProfile> {
@@ -367,6 +464,99 @@ impl Model {
     /// Whether the app can go on without its window, but with nothing to show for it.
     pub fn can_run_unseen(&self) -> bool {
         !self.system.has_tray && self.service.runs_in_background()
+    }
+
+    pub(super) fn program_case(&self) -> crate::process::ExecutableCaseSensitivity {
+        use crate::process::ExecutableCaseSensitivity;
+        if self.exe_only() {
+            ExecutableCaseSensitivity::Insensitive
+        } else {
+            ExecutableCaseSensitivity::Sensitive
+        }
+    }
+
+    pub(super) fn conflict(&self, except: Option<Uuid>, program: &str) -> Option<String> {
+        if !self.watches() {
+            return None;
+        }
+        let other = crate::rules::new_game::program_conflict(
+            self.profiles(),
+            except,
+            program,
+            self.program_case(),
+        )?;
+        Some(crate::words::program_conflict(program, &other.game.name))
+    }
+
+    pub(super) fn set_launch_program(
+        &mut self,
+        id: Uuid,
+        program: Program,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = program.picked_path else {
+            return;
+        };
+        let Some(profile) = self
+            .selected()
+            .filter(|p| p.id == id && p.game.steam_app_id.is_none())
+        else {
+            return;
+        };
+        let seed = profile.game.executable_matchers.is_empty();
+        if seed && let Some(message) = self.conflict(Some(id), &program.executable_name) {
+            self.complain(AppError::validation("program_conflict", message), cx);
+            return;
+        }
+        self.edit(
+            |profile| {
+                let game = &mut profile.game;
+                if seed {
+                    game.executable_matchers.push(ExecutableMatcher {
+                        executable_name: program.executable_name,
+                    });
+                }
+                let arguments = game
+                    .launch
+                    .take()
+                    .map(|target| target.arguments)
+                    .unwrap_or_default();
+                game.launch = Some(Box::new(crate::domain::profile::LaunchProgram {
+                    path,
+                    arguments,
+                }));
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn set_programs(&mut self, id: Uuid, programs: Vec<String>, cx: &mut Context<Self>) {
+        // A file picker can answer after someone chose another game.
+        let Some(game) = self.selected().filter(|game| game.id == id) else {
+            return;
+        };
+        // Keep old conflicts editable, especially when removing one of several shared names.
+        for program in &programs {
+            if !game
+                .game
+                .executable_matchers
+                .iter()
+                .any(|known| known.executable_name == *program)
+                && let Some(message) = self.conflict(Some(id), program)
+            {
+                self.complain(AppError::validation("program_conflict", message), cx);
+                return;
+            }
+        }
+        self.edit(
+            |game| {
+                game.game.executable_matchers = programs
+                    .into_iter()
+                    .map(|executable_name| ExecutableMatcher { executable_name })
+                    .collect()
+            },
+            cx,
+        );
     }
 
     pub fn exe_only(&self) -> bool {
@@ -477,6 +667,7 @@ impl Model {
             }
             AppEvent::DesktopRecovered => self.refresh_displays(cx),
         }
+        self.tell_discord();
         cx.notify();
     }
 
@@ -490,6 +681,60 @@ impl Model {
         if let Some(id) = self.selected {
             self.edit_game(id, change, cx);
         }
+    }
+
+    pub fn change_preset(
+        &mut self,
+        change: PresetChange,
+        cx: &mut Context<Self>,
+    ) -> Result<(), AppError> {
+        let id = self.selected.ok_or_else(|| {
+            AppError::validation("preset_not_found", "That preset is no longer available.")
+        })?;
+        self.change_game_preset(id, change, cx)
+    }
+
+    pub(super) fn preset_locked(&self, id: Uuid) -> bool {
+        self.busy || self.locked(id) || self.removing.contains(&id)
+    }
+
+    pub(super) fn choose_from_tray(&mut self, id: Uuid, name: String, cx: &mut Context<Self>) {
+        // A click can arrive after the game started or the menu was replaced.
+        if self.preset_locked(id)
+            || !find(&self.profiles, id)
+                .is_some_and(|game| game.presets.iter().any(|preset| preset.name == name))
+        {
+            return;
+        }
+        if let Err(error) = self.change_game_preset(id, PresetChange::Select(name), cx) {
+            self.complain(error, cx);
+        }
+    }
+
+    fn change_game_preset(
+        &mut self,
+        id: Uuid,
+        change: PresetChange,
+        cx: &mut Context<Self>,
+    ) -> Result<(), AppError> {
+        if self.locked(id) || self.removing.contains(&id) {
+            return Err(AppError::validation(
+                "profile_in_use",
+                "The game’s settings are in use.",
+            ));
+        }
+        let game = self
+            .profiles
+            .iter_mut()
+            .find(|game| game.id == id)
+            .ok_or_else(|| {
+                AppError::validation("preset_not_found", "That preset is no longer available.")
+            })?;
+        presets::change(game, change)?;
+        self.over(Origin::Action);
+        drop(self.save(cx));
+        cx.notify();
+        Ok(())
     }
 
     /// Whether games are watched here, so that one can be paused.
@@ -507,7 +752,7 @@ impl Model {
         self.edit_game(id, change, cx);
     }
 
-    fn edit_game(
+    pub(super) fn edit_game(
         &mut self,
         id: Uuid,
         change: impl FnOnce(&mut GameProfile),
@@ -523,6 +768,25 @@ impl Model {
         }
         drop(self.save(cx));
         cx.notify();
+    }
+
+    /// Whether Discord can show which game is played. Without watching for games nobody knows that.
+    pub fn can_show_on_discord(&self) -> bool {
+        self.system.show_on_discord.is_some() && self.watches()
+    }
+
+    /// Tells Discord which game's settings are on, if that changed. A test is not a game.
+    fn tell_discord(&mut self) {
+        let Some(show) = &self.system.show_on_discord else {
+            return;
+        };
+        let wanted = self.settings.show_on_discord;
+        let mut playing = self.running.iter().filter(|_| wanted);
+        let playing = playing.find_map(|id| find(&self.saved_profiles, *id).map(presence));
+        if playing != self.presence {
+            self.presence.clone_from(&playing);
+            show(playing);
+        }
     }
 
     pub fn supports_restore_shortcut(&self) -> bool {
@@ -587,6 +851,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) {
         change(&mut self.settings);
+        self.tell_discord();
         drop(self.save(cx));
         cx.notify();
     }
@@ -694,6 +959,7 @@ impl Model {
                     if changed {
                         self.restore_registration(cx);
                     }
+                    self.tell_discord();
                 }
             }
         }
@@ -710,13 +976,37 @@ impl Model {
         copy_from: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AppError>> {
+        self.add_program(game, copy_from, None, cx)
+    }
+    pub(super) fn add_program(
+        &mut self,
+        game: NewGame,
+        copy_from: Option<Uuid>,
+        path: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AppError>> {
         let Some(status) = &self.status else {
             return Task::ready(Ok(()));
         };
+        if let Some(message) = game
+            .programs
+            .iter()
+            .find_map(|name| self.conflict(None, name))
+        {
+            return Task::ready(Err(AppError::validation("program_conflict", message)));
+        }
         let mut profile = match new_game_profile(&game, status, &self.displays) {
             Ok(profile) => profile,
             Err(error) => return Task::ready(Err(error)),
         };
+        if profile.game.steam_app_id.is_none() {
+            profile.game.launch = path.map(|path| {
+                Box::new(crate::domain::profile::LaunchProgram {
+                    path,
+                    arguments: Vec::new(),
+                })
+            });
+        }
         if let Some(id) = copy_from {
             // The monitor may have changed since the dialog offered this game.
             let Some(source) = self.copy_sources().find(|source| source.id == id) else {
@@ -747,6 +1037,8 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: Uuid, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        self.removing.insert(id);
+        cx.notify();
         let saves = self.save(cx);
         let service = self.service.clone();
         let runtime = self.runtime.clone();
@@ -755,6 +1047,7 @@ impl Model {
             let _ = saves.await;
             let removed = ask(&runtime, async move { service.delete_profile(id).await }).await;
             this.update(cx, |model, cx| {
+                model.removing.remove(&id);
                 if removed.is_ok() {
                     model.forget(id, cx);
                 }
@@ -786,6 +1079,16 @@ impl Model {
                 .set_pause(choice.map(PauseChoice::starting_now))
                 .await
         });
+    }
+
+    pub fn can_test(&self) -> bool {
+        let (Some(game), Some(status)) = (self.selected(), self.status()) else {
+            return false;
+        };
+        !self.busy()
+            && status.capabilities.physical_switching
+            && restore_action(status).is_none()
+            && crate::rules::choices::target_display(game, self.displays(), false).is_some()
     }
 
     pub fn test(&mut self, cx: &mut Context<Self>) {

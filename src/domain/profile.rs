@@ -20,7 +20,17 @@ pub struct Game {
     pub name: String,
     pub steam_app_id: Option<u32>,
     pub executable_matchers: Vec<ExecutableMatcher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Box<LaunchProgram>>,
     pub artwork: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchProgram {
+    pub path: std::path::PathBuf,
+    #[serde(default)]
+    pub arguments: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -35,10 +45,53 @@ pub struct GameProfile {
     pub schema_version: u32,
     pub id: Uuid,
     pub game: Game,
+    /// The active preset uses the original display fields, so older profiles keep their settings.
+    pub preset_name: String,
+    /// All other presets for this game.
+    pub presets: Vec<DisplayPreset>,
     pub target_display_id: String,
     pub display_settings: DisplaySettings,
     pub automation_rules: AutomationRules,
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayPreset {
+    pub name: String,
+    pub target_display_id: String,
+    pub display_settings: DisplaySettings,
+}
+
+fn default_preset_name() -> String {
+    "Default".into()
+}
+
+pub(crate) fn validate_preset_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), AppError> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if name.trim().is_empty() {
+            return Err(AppError::validation(
+                "preset_name_empty",
+                "Give the preset a name.",
+            ));
+        }
+        if name.chars().count() > 40 {
+            return Err(AppError::validation(
+                "preset_name_too_long",
+                "Use 40 characters or fewer for the preset name.",
+            ));
+        }
+        if !seen.insert(name.trim().to_lowercase()) {
+            return Err(AppError::validation(
+                "preset_name_taken",
+                "This game already has a preset with that name.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -47,6 +100,10 @@ struct GameProfileData {
     schema_version: u32,
     id: Uuid,
     game: Game,
+    #[serde(default = "default_preset_name")]
+    preset_name: String,
+    #[serde(default)]
+    presets: Vec<DisplayPreset>,
     target_display_id: String,
     display_settings: DisplaySettings,
     automation_rules: AutomationRules,
@@ -61,19 +118,36 @@ impl<'de> Deserialize<'de> for GameProfile {
         let data = GameProfileData::deserialize(deserializer)?;
         validate_schema_version(data.schema_version).map_err(serde::de::Error::custom)?;
 
-        Ok(Self {
+        let profile = Self {
             schema_version: SCHEMA_VERSION,
             id: data.id,
             game: data.game,
+            preset_name: data.preset_name,
+            presets: data.presets,
             target_display_id: data.target_display_id,
             display_settings: data.display_settings,
             automation_rules: data.automation_rules,
             enabled: data.enabled,
-        })
+        };
+        profile
+            .validate_presets()
+            .map_err(serde::de::Error::custom)?;
+        Ok(profile)
     }
 }
 
 impl GameProfile {
+    fn validate_presets(&self) -> Result<(), AppError> {
+        validate_preset_names(
+            std::iter::once(self.preset_name.as_str())
+                .chain(self.presets.iter().map(|p| p.name.as_str())),
+        )?;
+        for preset in &self.presets {
+            preset.display_settings.validate()?;
+        }
+        Ok(())
+    }
+
     /// Whether the game is left alone when it starts. Everything set for it is kept.
     pub fn paused(&self) -> bool {
         !self.automation_rules.apply_on_process_start
@@ -91,6 +165,7 @@ impl GameProfile {
                 "A game profile needs a game name.",
             ));
         }
+        self.validate_presets()?;
         self.display_settings.validate()
     }
 
@@ -131,6 +206,9 @@ pub struct DisplaySettings {
     /// in the graphics driver while this game's settings are on. `None` leaves it untouched.
     #[serde(default)]
     pub color_vibrance: Option<u8>,
+    /// Whether to turn HDR on or off for this preset. None leaves the monitor alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<bool>,
     /// Keep the scale of the desktop while this game's settings are on. A game then sees fewer
     /// pixels than its size on a scaled desktop, but everything next to it stays as large.
     #[serde(default)]
@@ -255,6 +333,8 @@ mod tests {
 
         pub fn stretch_profile() -> GameProfile {
             GameProfile {
+                preset_name: "Default".into(),
+                presets: Vec::new(),
                 schema_version: SCHEMA_VERSION,
                 id: Uuid::nil(),
                 game: Game {
@@ -264,6 +344,7 @@ mod tests {
                     executable_matchers: vec![ExecutableMatcher {
                         executable_name: "RustClient.exe".into(),
                     }],
+                    launch: None,
                     artwork: None,
                 },
                 target_display_id: "display-1".into(),
@@ -275,6 +356,7 @@ mod tests {
                     fullscreen: true,
                     use_driver_scaling: false,
                     color_vibrance: None,
+                    hdr: None,
                     keep_desktop_scale: false,
                     turn_off_other_monitors: false,
                 },

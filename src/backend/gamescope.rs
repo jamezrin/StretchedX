@@ -170,6 +170,14 @@ impl DisplayBackend for GamescopeBackend {
     /// Creates the text users can paste into Steam's per-game launch-options field.
     /// No Steam file is changed by this operation.
     fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {
+        let mut arguments = self.arguments(settings)?;
+        arguments.push("%command%".into());
+        Ok(format!("gamescope {}", arguments.join(" ")))
+    }
+}
+
+impl GamescopeBackend {
+    pub fn arguments(&self, settings: &DisplaySettings) -> Result<Vec<String>, AppError> {
         validate_resolution(settings)?;
         require(
             self.capabilities.game_resolution,
@@ -195,7 +203,6 @@ impl DisplayBackend for GamescopeBackend {
         }
 
         let mut arguments = vec![
-            "gamescope".to_owned(),
             "-w".to_owned(),
             settings.game_resolution.width.to_string(),
             "-h".to_owned(),
@@ -228,9 +235,9 @@ impl DisplayBackend for GamescopeBackend {
         if settings.fullscreen {
             arguments.push("-f".to_owned());
         }
-        arguments.extend(["--".to_owned(), "%command%".to_owned()]);
+        arguments.push("--".to_owned());
 
-        Ok(arguments.join(" "))
+        Ok(arguments)
     }
 }
 

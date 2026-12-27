@@ -8,6 +8,7 @@ use stretchedx_lib::{
         AutomationRules, BackendCapabilities, Display, DisplayMode, DisplaySettings,
         ExecutableMatcher, Game, GameProfile, Resolution, SCHEMA_VERSION, ScalingMode,
     },
+    process::ExecutableCaseSensitivity::{Insensitive, Sensitive},
     programs::{same_program, typed_program_name},
     rules::{
         choices::{
@@ -15,7 +16,11 @@ use stretchedx_lib::{
             derive_vibrance_choice, rate_choices, screen_for, screen_of, size_choices, typed_size,
             typed_vibrance,
         },
-        new_game::{NewGame, added_profile, new_game_problem, new_game_profile, new_game_shapes},
+        new_game::{
+            NewGame, added_profile, added_profile_with_case, new_game_problem, new_game_profile,
+            new_game_shapes, program_conflict,
+        },
+        presets::{PresetChange, change},
         shapes::{
             AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
@@ -124,6 +129,7 @@ fn native_settings(native: &str, hertz: Option<u32>) -> DisplaySettings {
         fullscreen: true,
         use_driver_scaling: false,
         color_vibrance: None,
+        hdr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -150,9 +156,11 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         current_mode: current,
         available_modes: modes.to_vec(),
         primary: false,
+        position: None,
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        hdr: None,
     }
 }
 
@@ -200,6 +208,8 @@ fn quad_hd_display(id: &str, hertz: u32) -> Display {
 
 fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProfile {
     GameProfile {
+        preset_name: "Default".into(),
+        presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
         id: Uuid::new_v4(),
         game: Game {
@@ -212,6 +222,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
                     executable_name: name.into(),
                 })
                 .collect(),
+            launch: None,
             artwork: None,
         },
         target_display_id: "main".into(),
@@ -935,6 +946,59 @@ fn a_game_that_was_already_added_is_recognised() {
 }
 
 #[test]
+fn conflicts_use_the_same_file_names_and_case_rules_as_the_watcher() {
+    let games = [profile("Rust", None, &["launcher.exe", "RustClient.exe"])];
+    assert_eq!(
+        program_conflict(&games, None, r"C:\Games\rustclient.EXE", Insensitive),
+        Some(&games[0])
+    );
+    assert_eq!(
+        program_conflict(&games, None, "rustclient.exe", Sensitive),
+        None
+    );
+    assert_eq!(
+        program_conflict(&games, None, "/games/RustClient.exe", Sensitive),
+        Some(&games[0])
+    );
+    assert_eq!(
+        added_profile_with_case(&games, None, Some("rustclient.exe"), Sensitive),
+        None
+    );
+}
+
+#[test]
+fn editing_a_game_ignores_its_own_programs_but_finds_other_saved_matches() {
+    let games = [
+        profile("One", None, &["play.exe", "one.exe"]),
+        profile("Two", None, &["play.exe"]),
+    ];
+    let editing = Some(games[0].id);
+    assert_eq!(
+        program_conflict(&games, editing, "one.exe", Insensitive),
+        None
+    );
+    assert_eq!(
+        program_conflict(&games, editing, "play.exe", Insensitive),
+        Some(&games[1])
+    );
+}
+
+#[test]
+fn steam_identity_takes_priority_over_a_shared_program() {
+    let games = [
+        profile("One", Some(1), &["play.exe"]),
+        profile("Two", Some(2), &["other.exe"]),
+    ];
+    let lookup = |app| added_profile_with_case(&games, Some(app), Some("play.exe"), Insensitive);
+    assert_eq!(lookup(2), Some(games[1].id));
+    assert_eq!(lookup(3), None);
+    assert_eq!(
+        added_profile_with_case(&games, None, Some("play.exe"), Sensitive),
+        Some(games[0].id)
+    );
+}
+
+#[test]
 fn the_main_monitor_is_the_default_one() {
     let side = display("side", "1920x1080", &[], mode("1920x1080", 60_000));
     let main = Display {
@@ -999,4 +1063,72 @@ fn vibrance_choice_distinguishes_unchanged_presets_and_custom_levels() {
     assert_eq!(derive_vibrance_choice(None), VibranceChoice::Unchanged);
     assert_eq!(derive_vibrance_choice(Some(75)), VibranceChoice::Preset(75));
     assert_eq!(derive_vibrance_choice(Some(82)), VibranceChoice::Custom);
+}
+
+#[test]
+fn switching_presets_restores_each_monitor_and_its_settings_but_keeps_game_rules() {
+    let mut game = profile("Rust", Some(252_490), &["RustClient.exe"]);
+    let original = game.clone();
+    change(&mut game, PresetChange::Create("  Wide  ".into())).unwrap();
+    assert_eq!(game.preset_name, "Wide");
+    assert_eq!(game.display_settings, original.display_settings);
+    assert_eq!(game.target_display_id, original.target_display_id);
+
+    game.target_display_id = "side".into();
+    game.display_settings.game_resolution = size("1280x960");
+    game.display_settings.color_vibrance = Some(80);
+    game.display_settings.turn_off_other_monitors = true;
+    game.automation_rules.only_in_front = true;
+    change(&mut game, PresetChange::Rename("WIDE".into())).unwrap();
+    let wide = game.clone();
+
+    change(&mut game, PresetChange::Select("Default".into())).unwrap();
+    assert_eq!(game.display_settings, original.display_settings);
+    assert_eq!(game.target_display_id, original.target_display_id);
+    assert!(game.automation_rules.only_in_front);
+    change(&mut game, PresetChange::Select("WIDE".into())).unwrap();
+    assert_eq!(game, wide);
+}
+
+#[test]
+fn removing_a_preset_activates_the_first_remaining_one_and_keeps_at_least_one() {
+    let mut game = profile("Rust", None, &[]);
+    let original = game.clone();
+    change(&mut game, PresetChange::Create("Side".into())).unwrap();
+    game.target_display_id = "side".into();
+    change(&mut game, PresetChange::Create("Third".into())).unwrap();
+    change(&mut game, PresetChange::Remove).unwrap();
+    assert_eq!(game.preset_name, "Default");
+    assert_eq!(game.target_display_id, original.target_display_id);
+    change(&mut game, PresetChange::Remove).unwrap();
+    assert_eq!(game.preset_name, "Side");
+    assert_eq!(game.target_display_id, "side");
+    let last = game.clone();
+    assert_eq!(
+        change(&mut game, PresetChange::Remove).unwrap_err().code(),
+        "last_preset"
+    );
+    assert_eq!(game, last);
+}
+
+#[test]
+fn invalid_preset_choices_leave_the_game_untouched() {
+    let mut game = profile("Rust", None, &[]);
+    change(&mut game, PresetChange::Create("Écran".into())).unwrap();
+    let before = game.clone();
+    for (action, code) in [
+        (PresetChange::Create(" écran ".into()), "preset_name_taken"),
+        (PresetChange::Create("default".into()), "preset_name_taken"),
+        (PresetChange::Rename("DEFAULT".into()), "preset_name_taken"),
+        (PresetChange::Rename(" \t".into()), "preset_name_empty"),
+        (
+            PresetChange::Create("界".repeat(41)),
+            "preset_name_too_long",
+        ),
+        (PresetChange::Select("Missing".into()), "preset_not_found"),
+    ] {
+        assert_eq!(change(&mut game, action).unwrap_err().code(), code);
+        assert_eq!(game, before);
+    }
+    change(&mut game, PresetChange::Rename("界".repeat(40))).unwrap();
 }

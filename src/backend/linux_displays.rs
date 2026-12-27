@@ -4,6 +4,7 @@
 //! compositor. It is only used to offer sensible choices; nothing here changes a display.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io,
     os::fd::{AsFd, BorrowedFd},
@@ -56,19 +57,33 @@ fn graphics_cards() -> Vec<(String, std::path::PathBuf)> {
 
 fn read_connectors(card_name: &str, path: &Path) -> io::Result<Vec<Connector>> {
     let card = Card(OpenOptions::new().read(true).write(true).open(path)?);
+    // Kernel card numbers can change across boots. Prefer the device's bus address.
+    let device = fs::canonicalize(format!("/sys/class/drm/{card_name}/device")).ok();
+    let identity = device
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or(card_name);
     let mut connectors = Vec::new();
     for handle in card.resource_handles()?.connectors() {
         // The cached state is enough. A forced probe can stall or blank a monitor.
         let info = card.get_connector(*handle, false)?;
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
         if info.state() != State::Connected {
+            // An empty port still matters when another card has a port of the same name.
+            connectors.push(Connector {
+                card: identity.into(),
+                name,
+                ..Default::default()
+            });
             continue;
         }
-        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
         let current = info
             .current_encoder()
             .and_then(|encoder| card.get_encoder(encoder).ok()?.crtc())
             .and_then(|crtc| card.get_crtc(crtc).ok()?.mode());
         connectors.push(Connector {
+            card: identity.into(),
             edid: fs::read(format!("/sys/class/drm/{card_name}-{name}/edid")).unwrap_or_default(),
             name,
             current: current.and_then(display_mode),
@@ -97,8 +112,9 @@ fn display_mode(mode: control::Mode) -> Option<DisplayMode> {
     DisplayMode::new(resolution, mode.vrefresh() * 1_000).ok()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Connector {
+    card: String,
     name: String,
     edid: Vec<u8>,
     current: Option<DisplayMode>,
@@ -107,6 +123,10 @@ struct Connector {
 }
 
 fn displays_from(mut connectors: Vec<Connector>) -> Vec<Display> {
+    let mut ports = BTreeMap::new();
+    for connector in &connectors {
+        *ports.entry(connector.name.clone()).or_insert(0) += 1;
+    }
     if connectors
         .iter()
         .any(|connector| connector.current.is_some())
@@ -125,7 +145,11 @@ fn displays_from(mut connectors: Vec<Connector>) -> Vec<Display> {
             connector.modes.dedup();
             Some(Display {
                 name: monitor_name(&connector.edid).unwrap_or_else(|| connector.name.clone()),
-                id: connector.name,
+                id: if ports[&connector.name] > 1 {
+                    format!("{}:{}", connector.card, connector.name)
+                } else {
+                    connector.name
+                },
                 native_resolution: Resolution::native_from(
                     connector.preferred.map(|mode| mode.resolution),
                     current_mode.resolution,
@@ -133,9 +157,11 @@ fn displays_from(mut connectors: Vec<Connector>) -> Vec<Display> {
                 current_mode,
                 available_modes: connector.modes,
                 primary: false,
+                position: None,
                 scaling_driver: None,
                 scaling_on: false,
                 vibrance_driver: None,
+                hdr: None,
             })
         })
         .collect::<Vec<_>>();
@@ -192,6 +218,7 @@ mod tests {
 
     fn connector(name: &str, current: Option<DisplayMode>, modes: &[DisplayMode]) -> Connector {
         Connector {
+            card: "card0".into(),
             name: name.into(),
             edid: Vec::new(),
             current,
@@ -292,6 +319,21 @@ mod tests {
         )]);
 
         assert_eq!(displays[0].native_resolution, current.resolution);
+    }
+
+    #[test]
+    fn matching_ports_on_two_cards_stay_distinct_when_one_is_unplugged() {
+        let current = mode(1920, 1080, 60);
+        let first = connector("DP-1", Some(current), &[current]);
+        let mut second = first.clone();
+        second.card = "card1".into();
+        let both = displays_from(vec![first.clone(), second.clone()]);
+        assert_ne!(both[0].id, both[1].id);
+        second.current = None;
+        second.modes.clear();
+        let one = displays_from(vec![first, second]);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].id, both[0].id);
     }
 
     #[test]

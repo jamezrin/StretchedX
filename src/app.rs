@@ -431,6 +431,8 @@ impl AppService {
                 vibrance_failures.emit(AppEvent::DriverVibrance(error));
             })
             .with_outcomes(record);
+            let backend =
+                crate::backend::hdr::HdrBackend::new(backend, crate::backend::windows::WindowsHdr);
             Self::new(
                 paths,
                 Arc::new(backend),
