@@ -27,7 +27,7 @@ const KEEPS_RUNNING: &str = "Stretched X stays in the tray and goes on watching 
 const IGNORES: &str = "Going to one of these is not leaving a game, so the screen stays as it is. Alt+Tab, the Start menu and well-known screenshot tools, such as Snipping Tool and ShareX, never count.";
 const LOOKS: &str = "Stretched X asks GitHub for a new version while its window is open. It sends nothing about you or your games. Without this it only looks when you tell it to.";
 const PRERELEASES: &str = "Offers new versions before they are finished, so you can try them early. They can have more problems. You also get every finished version.";
-const SHOWS_ON_DISCORD: &str = "While a game’s settings are on, others see its name and size and that you use Stretched X. It appears next to what Discord shows about the game itself.";
+const SHOWS_ON_DISCORD: &str = "While a game’s settings are on, others see its name, picture and size and that you use Stretched X. It appears next to what Discord shows about the game itself.";
 
 impl Shell {
     pub(super) fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -1,4 +1,4 @@
-//! The small picture that Steam shows for a game in its own list.
+//! The pictures that Steam has of a game: the small one in its own list, and the cover.
 //!
 //! Valve does not document where Steam keeps these and has moved them before, so callers must do
 //! without one.
@@ -7,6 +7,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+use super::{steam_program::app_info, vdf::VdfValue};
+
+/// Where Steam's own programs load the pictures of games from.
+const PICTURES: &str = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps";
 
 /// The bytes of a JPEG file, 32 pixels wide.
 pub fn find_icon(steam_roots: &[PathBuf], app_id: u32) -> Option<Vec<u8>> {
@@ -30,4 +35,28 @@ fn in_own_folder(folder: &Path) -> Option<PathBuf> {
                 name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
     })
+}
+
+/// Where on the internet the cover of a game is, or else the picture at the top of its shop page.
+/// Nothing is loaded. The address of a newer game has a part that only Steam knows, so it cannot be
+/// made from the number alone.
+pub fn cover_address(steam_roots: &[PathBuf], app_id: u32) -> Option<String> {
+    steam_roots.iter().find_map(|root| {
+        let app = app_info(root, app_id)?;
+        let common = app.get("common")?;
+        let cover = || {
+            let covers = common.get("library_assets_full")?.get("library_capsule")?;
+            in_some_language(covers.get("image")?)
+        };
+        let file = cover().or_else(|| in_some_language(common.get("header_image")?))?;
+        Some(format!("{PICTURES}/{app_id}/{file}"))
+    })
+}
+
+/// The English file, because others see it, or else the first.
+fn in_some_language(files: &VdfValue) -> Option<&str> {
+    let first = || files.entries()?.first().map(|(_, file)| file);
+    let file = files.get("english").or_else(first)?.as_str()?;
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+    (!file.is_empty() && file.bytes().all(is_plain)).then_some(file)
 }

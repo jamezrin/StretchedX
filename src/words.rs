@@ -868,6 +868,8 @@ pub fn activity(
 pub struct Presence {
     pub details: String,
     pub state: String,
+    /// Whose picture goes with it. Other games have none that Discord could load.
+    pub steam_app_id: Option<u32>,
 }
 
 pub fn presence(profile: &GameProfile) -> Presence {
@@ -889,5 +891,6 @@ pub fn presence(profile: &GameProfile) -> Presence {
         } else {
             shown
         },
+        steam_app_id: profile.game.steam_app_id,
     }
 }

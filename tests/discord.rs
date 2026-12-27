@@ -39,6 +39,7 @@ fn example() -> Presence {
     Presence {
         details: "Example Game with Stretched X".into(),
         state: "1920 × 1440, stretched to 2560 × 1440".into(),
+        steam_app_id: Some(252_490),
     }
 }
 
@@ -217,12 +218,22 @@ fn discord_hears_about_the_game_and_the_connection_ends_with_it() {
         say(&mut stream, 3, &json!({ "still": "there" }));
         heard.send(hear(&mut stream)).unwrap();
         say(&mut stream, 1, &json!({ "evt": null, "nonce": nonce }));
-        heard.send(hear(&mut stream)).unwrap();
+        while let Some((kind, told)) = hear(&mut stream) {
+            let nonce = told["nonce"].clone();
+            heard.send(Some((kind, told))).unwrap();
+            say(&mut stream, 1, &json!({ "evt": null, "nonce": nonce }));
+        }
+        heard.send(None).unwrap();
     });
     let next = || messages.recv_timeout(Duration::from_secs(20)).unwrap();
-    let discord = Discord::new("123", place);
+    let discord = Discord::new("123", place, |app_id| {
+        (app_id == 7).then(|| "https://example.com/cover.jpg".into())
+    });
 
-    discord.show(Some(example()));
+    discord.show(Some(Presence {
+        steam_app_id: Some(7),
+        ..example()
+    }));
 
     assert_eq!(next(), Some((0, json!({ "v": 1, "client_id": "123" }))));
     let (kind, told) = next().unwrap();
@@ -231,7 +242,20 @@ fn discord_hears_about_the_game_and_the_connection_ends_with_it() {
     let activity = &told["args"]["activity"];
     assert_eq!(activity["details"], example().details);
     assert_eq!(activity["state"], example().state);
+    let picture = |told: &Value| told["args"]["activity"]["assets"]["large_image"].clone();
+    assert_eq!(picture(&told), "https://example.com/cover.jpg");
     assert_eq!(next(), Some((4, json!({ "still": "there" }))));
+
+    // Neither a Steam game without a cover nor any other game is left with a question mark.
+    for steam_app_id in [Some(8), None] {
+        discord.show(Some(Presence {
+            steam_app_id,
+            ..example()
+        }));
+        let (_, told) = next().unwrap();
+        let picture = picture(&told);
+        assert!(picture.as_str().unwrap().ends_with("/assets/icon.png"));
+    }
 
     discord.show(None);
     assert_eq!(next(), None);
