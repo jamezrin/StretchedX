@@ -12,6 +12,18 @@
         "text": "Choose popular stretched sizes such as 1728 × 1080 and 1566 × 1080, or type a shape such as 1.45:1 instead of a size."
       },
       {
+        "kind": "improved",
+        "text": "On Windows, add programs under Programs to ignore in Settings. Going to one of them no longer changes the screen of a game that has its settings only while it’s in front."
+      },
+      {
+        "kind": "fixed",
+        "text": "Taking a screenshot with a well-known tool, such as Snipping Tool or ShareX, no longer changes the screen of a game that has its settings only while it’s in front."
+      },
+      {
+        "kind": "fixed",
+        "text": "The mouse wheel now scrolls lists such as the switching history wherever the pointer is, and you can drag the scroll bar."
+      },
+      {
         "kind": "fixed",
         "text": "Discord now shows the cover of your Steam game instead of a question mark. Other games get the Stretched X icon."
       }
