@@ -32,7 +32,7 @@ Add `?t=12.7` to the address to hold one moment of the film. `film(t)` in `src/f
 | `src/sound.js` | The sound. It is on, but browsers hold it back until the first click, tap or key |
 | `src/main.js` | Playing, scrolling, the slider and the download links |
 
-- **Downloads** need no change for a release. The links go to the newest release, and straight to its file once GitHub's API answers. They look for names that end in `-windows-x64-setup.exe` and `-linux-x64.tar.gz`.
+- **Downloads** need no change for a release. The links go to the newest release, and straight to its file once GitHub's API answers. A release whose `latest.json` was deleted is passed over. They look for names that end in `-windows-x64-setup.exe` and `-linux-x64.tar.gz`.
 - **`public/404.html`** has to stay. Without it Cloudflare answers for a missing file with the home page, and can keep that as the file for hours.
 - **Reduced motion** skips the film and shows its last shot. Without WebGL the page shows `public/still.jpg`.
 - `public/icon.svg` and `public/app.png` are copies from `assets/` and `docs/design/`.

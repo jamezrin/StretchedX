@@ -35,6 +35,7 @@ function finish() {
 
 function start() {
   picture.target.reset()
+  sound.forget()
   scrollTo({ top: 0, behavior: 'instant' })
   playing = true
   t = 0
@@ -95,9 +96,9 @@ function tick(now) {
   if (playing) {
     clock = t = Math.max(0, (now - begun) / 1000) * SPEED
     if (t >= END) finish()
-  } else clock += dt
+  } else if (!still.matches) clock += dt
   const seconds = clock
-  look = look.map((v, i) => v + (aim[i] - v) * Math.min(1, dt * 3))
+  if (!still.matches) look = look.map((v, i) => v + (aim[i] - v) * Math.min(1, dt * 3))
 
   let shot, near = 0
   if (playing || asked) shot = film(asked ? (t = +asked) : t)
@@ -295,9 +296,11 @@ for (const a of document.querySelectorAll('[data-download="yours"]')) {
   a.textContent = `Download for ${linux ? 'Linux' : 'Windows'}`
 }
 // The links go to the newest release as they are. If GitHub answers, they go straight to the file.
-fetch('https://api.github.com/repos/jamezrin/StretchedX/releases/latest')
+// A release without latest.json was taken back (see RELEASING.md), so the one before it is offered.
+fetch('https://api.github.com/repos/jamezrin/StretchedX/releases?per_page=20')
   .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-  .then(({ tag_name, assets }) => {
+  .then((releases) => {
+    const { tag_name, assets } = releases.find((r) => !r.draft && !r.prerelease && r.assets.some((a) => a.name === 'latest.json'))
     const file = {
       windows: assets.find((a) => a.name.endsWith('-windows-x64-setup.exe')),
       linux: assets.find((a) => a.name.endsWith('-linux-x64.tar.gz')),
@@ -323,9 +326,15 @@ document.fonts.ready.then(() => {
   if (asked) {
     root.dataset.film = +asked >= END ? 'done' : 'playing'
     wake()
-  } else if (!picture || still.matches || scrollY > innerHeight / 2 || location.hash) {
-    finish()
-    wake()
-  } else picture.ready.then(start)
-  if (picture && !asked && !muted) sound.on()
+  } else {
+    // Looked at again once the figure is there: by then somebody may have gone on to the downloads.
+    const begin = () => {
+      if (picture && !still.matches && scrollY <= innerHeight / 2 && !location.hash) return start()
+      finish()
+      wake()
+    }
+    if (picture) picture.ready.then(begin)
+    else begin()
+  }
+  if (picture && !asked && sound.wanted) sound.on()
 })

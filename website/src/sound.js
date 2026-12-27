@@ -4,6 +4,8 @@
 
 export function createSound(cues, speed, changed) {
   let ctx, out, room, noise, drone, wind, wanted = true, last = 0, level = 0
+  const later = new Set()
+  const wait = (ms, what) => later.add(setTimeout(what, ms))
   const audible = () => wanted && ctx?.state === 'running'
 
   function start() {
@@ -118,9 +120,9 @@ export function createSound(cues, speed, changed) {
     dead() {
       tone('sine', 120, 26, 1.1, envelope(0.9, 0.003, 1.5))
       // Cubes on a hard floor.
-      for (let i = 0; i < 14; i++) setTimeout(() => tone('triangle', 500 + Math.random() * 900, 260, 0.03, envelope(0.07, 0.001, 0.05, 0.7)), 350 + Math.random() * 900)
-      setTimeout(() => { for (const f of [146.8, 220, 293.7, 440]) tone('triangle', f, f, 1.6, envelope(0.11, 0.25, 2, 0.8)) }, 1900)
-      setTimeout(() => hiss('bandpass', 300, 5200, 0.9, envelope(0.25, 0.85, 0.1)), 4600)
+      for (let i = 0; i < 14; i++) wait(350 + Math.random() * 900, () => tone('triangle', 500 + Math.random() * 900, 260, 0.03, envelope(0.07, 0.001, 0.05, 0.7)))
+      wait(1900, () => { for (const f of [146.8, 220, 293.7, 440]) tone('triangle', f, f, 1.6, envelope(0.11, 0.25, 2, 0.8)) })
+      wait(4600, () => hiss('bandpass', 300, 5200, 0.9, envelope(0.25, 0.85, 0.1)))
     },
     chord() {
       for (const f of [73.4, 110, 146.8, 220, 293.7]) tone('sawtooth', f, f * 1.0005, 5, envelope(0.045, 0.02, 5.5, 0.9))
@@ -161,6 +163,11 @@ export function createSound(cues, speed, changed) {
     },
     /** Something that is not in the script. */
     now(name) { if (audible()) play[name]() },
+    /** Drops what is still to come of a last hit. */
+    forget() {
+      later.forEach(clearTimeout)
+      later.clear()
+    },
     /** While the film is out of sight. */
     hush() { fade(0, 0.3) },
   }
