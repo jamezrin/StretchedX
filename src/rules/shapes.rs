@@ -13,21 +13,40 @@ const SCALING_PREFERENCE: [ScalingMode; 5] = [
 /// Real modes are rounded, such as 1366×768 for 16:9, so shapes match within one percent.
 const ASPECT_TOLERANCE: f64 = 0.01;
 
+/// Stretched sizes that many players use: a width and height for the shape, and which part of the
+/// monitor's height. On a 1080p monitor they are 1728, 1680, 1566, 1440 and 1280 wide.
+const POPULAR: [((f64, f64), f64); 5] = [
+    ((16., 10.), 1.),
+    ((16., 10.), 35. / 36.),
+    ((1.45, 1.), 1.),
+    ((4., 3.), 1.),
+    ((4., 3.), 8. / 9.),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AspectShape {
     R16x9,
     R16x10,
+    /// Known as true stretched, from 1566 × 1080.
+    R145x100,
     R4x3,
     R5x4,
 }
 
 impl AspectShape {
-    pub const ALL: [Self; 4] = [Self::R16x9, Self::R16x10, Self::R4x3, Self::R5x4];
+    pub const ALL: [Self; 5] = [
+        Self::R16x9,
+        Self::R16x10,
+        Self::R145x100,
+        Self::R4x3,
+        Self::R5x4,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::R16x9 => "16:9",
             Self::R16x10 => "16:10",
+            Self::R145x100 => "1.45:1",
             Self::R4x3 => "4:3",
             Self::R5x4 => "5:4",
         }
@@ -37,6 +56,7 @@ impl AspectShape {
         match self {
             Self::R16x9 => 16. / 9.,
             Self::R16x10 => 16. / 10.,
+            Self::R145x100 => 1.45,
             Self::R4x3 => 4. / 3.,
             Self::R5x4 => 5. / 4.,
         }
@@ -66,8 +86,10 @@ pub struct Screen {
     pub native: Resolution,
     /// Empty when the monitor could not be detected.
     pub modes: Vec<DisplayMode>,
-    /// Gamescope draws a game at any size. Windows can only use the monitor's own modes.
+    /// Gamescope draws a game at any size.
     pub any_game_size: bool,
+    /// A game may ask for a size that is not in `modes`, although it may not work.
+    pub unlisted_sizes: bool,
     /// The monitor runs at the game's size, so the refresh rates are those at that size.
     pub signal_follows_game: bool,
 }
@@ -85,6 +107,11 @@ impl Screen {
     pub fn has_size(&self, size: Resolution) -> bool {
         self.modes.iter().any(|mode| mode.resolution == size)
     }
+
+    /// Whether a game's size may not work here, because the monitor does not list it.
+    pub fn may_refuse(&self, size: Resolution) -> bool {
+        self.unlisted_sizes && !self.modes.is_empty() && !self.has_size(size)
+    }
 }
 
 fn aspect(size: Resolution) -> f64 {
@@ -99,18 +126,54 @@ pub fn shape_resolution(shape: AspectShape, screen: &Screen) -> Option<Resolutio
         return None;
     }
     if screen.any_game_size {
-        // Even sizes only: some games and encoders refuse an odd width.
-        let width = (f64::from(native.height) * wanted / 2.).round() as u32 * 2;
-        return Resolution::new(width, native.height).ok();
+        return largest_with(wanted, native);
     }
-    screen
+    let listed = screen
         .modes
         .iter()
         .map(|mode| mode.resolution)
         .filter(|size| size.is_valid())
         .filter(|size| size.width <= native.width && size.height <= native.height)
         .filter(|size| (aspect(*size) / wanted - 1.).abs() <= ASPECT_TOLERANCE)
-        .max_by_key(|size| u64::from(size.width) * u64::from(size.height))
+        .max_by_key(|size| u64::from(size.width) * u64::from(size.height));
+    listed.or_else(|| {
+        screen
+            .unlisted_sizes
+            .then(|| largest_with(wanted, native))
+            .flatten()
+    })
+}
+
+/// The largest size of a shape that fits on a screen, for any width divided by height.
+pub fn largest_with(ratio: f64, native: Resolution) -> Option<Resolution> {
+    if !native.is_valid() || !ratio.is_finite() || ratio <= 0. {
+        return None;
+    }
+    let (width, height) = if ratio < aspect(native) {
+        (even(f64::from(native.height) * ratio), native.height)
+    } else {
+        (native.width, even(f64::from(native.width) / ratio))
+    };
+    Resolution::new(width.min(native.width), height.min(native.height)).ok()
+}
+
+/// Some games and encoders refuse an odd width.
+fn even(length: f64) -> u32 {
+    (length / 2.).round() as u32 * 2
+}
+
+/// The popular stretched sizes that can be asked for on this screen.
+pub fn popular_sizes(screen: &Screen) -> Vec<Resolution> {
+    let native = screen.native;
+    if !native.is_valid() || !(screen.any_game_size || screen.unlisted_sizes) {
+        return Vec::new();
+    }
+    POPULAR
+        .into_iter()
+        .map(|((width, height), part)| (width / height, f64::from(native.height) * part))
+        .filter(|(ratio, _)| *ratio < aspect(native) * (1. - ASPECT_TOLERANCE))
+        .filter_map(|(ratio, height)| Resolution::new(even(height * ratio), even(height)).ok())
+        .collect()
 }
 
 pub fn available_shapes(screen: &Screen) -> Vec<AspectShape> {

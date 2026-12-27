@@ -13,7 +13,11 @@ use super::{
     theme::{BAD, LINE, PANEL, SOFT, STRONG},
     title_bar,
 };
-use crate::{domain::GpuVendor, rules::choices::target_display, words::test_question};
+use crate::{
+    domain::{DisplaySettings, GpuVendor},
+    rules::choices::target_display,
+    words::{monitor_label, size, test_question, unlisted_size},
+};
 
 const VEIL: u32 = 0x1113_13c7;
 
@@ -75,11 +79,24 @@ pub struct Question {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum About {
     Preview(Uuid),
+    /// Whether to use [`Shell::proposed`].
+    UnlistedSize,
     Test,
     Removal(Uuid),
     OtherMonitors,
     Stretching,
     Licences,
+}
+
+/// Settings that someone chose for a game, and still has to agree to.
+#[derive(Clone)]
+pub struct Proposed {
+    pub game: Uuid,
+    pub preset: String,
+    pub display_id: String,
+    pub settings: DisplaySettings,
+    /// The sizes are chosen one by one.
+    pub custom: bool,
 }
 
 impl Question {
@@ -104,6 +121,7 @@ impl Shell {
     pub(super) fn question(&self, question: &Question, cx: &Context<Self>) -> AnyElement {
         match question.about {
             About::Preview(id) => preview(question, id, self.model.read(cx), cx).into_any_element(),
+            About::UnlistedSize => self.unlisted_size(question, cx).into_any_element(),
             About::Test => self.test_question(question, cx).into_any_element(),
             About::Removal(id) => self.removal(question, id, cx).into_any_element(),
             About::OtherMonitors => other_monitors(question, cx).into_any_element(),
@@ -146,6 +164,60 @@ impl Shell {
             answers,
         )
         .role(Role::AlertDialog)
+    }
+
+    /// Warns before a game gets a size that may not work.
+    fn unlisted_size(&self, question: &Question, cx: &Context<Self>) -> Stateful<Div> {
+        let model = self.model.read(cx);
+        let proposed = self.proposed.as_ref();
+        let display = proposed.and_then(|proposed| {
+            let mut displays = model.displays().iter();
+            displays.find(|display| display.id == proposed.display_id)
+        });
+        let (Some(proposed), Some(display)) = (proposed, display) else {
+            return ask(
+                question,
+                "This size can’t be used now",
+                text!("The game’s monitor isn’t connected."),
+                [close(question, cx)],
+            );
+        };
+        let monitor = monitor_label(display, model.displays());
+        let about = unlisted_size(&monitor, display.size_driver).into_iter();
+        let about = about.enumerate();
+        let about = about.map(|(index, line)| div().child(text!(id = ("unlisted", index), line)));
+        let about = div().flex().flex_col().gap(px(8.)).children(about);
+        let usable = !model.locked(proposed.game);
+        let cancel = question.first(answer("cancel-size", "Cancel"), true).press(
+            true,
+            cx.listener(|shell, _, window, cx| shell.close_dialog(window, cx)),
+        );
+        let go_on = answer("use-size", "Continue").press(
+            usable,
+            cx.listener(|shell, _, window, cx| {
+                shell.use_proposed(window, cx);
+            }),
+        );
+        let test = primary("test-size", "Test for 15 seconds")
+            .px(px(14.))
+            .py(px(8.))
+            .press(
+                usable && model.can_test(),
+                cx.listener(|shell, _, window, cx| {
+                    if shell.use_proposed(window, cx) {
+                        shell.model.update(cx, Model::test);
+                    }
+                }),
+            );
+        let title = format!("Use {}?", size(proposed.settings.game_resolution));
+        ask(question, title, about, [cancel, go_on, test]).role(Role::AlertDialog)
+    }
+
+    /// Whether it was still for the chosen game, and is used now.
+    fn use_proposed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.close_dialog(window, cx);
+        let proposed = self.proposed.take();
+        proposed.is_some_and(|proposed| self.accept(proposed, cx))
     }
 
     fn removal(

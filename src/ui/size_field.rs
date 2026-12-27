@@ -11,12 +11,9 @@ use super::{
     text_field::{TextField, TextFieldEvent},
     theme::BAD,
 };
-use crate::{
-    domain::Resolution,
-    rules::choices::{SizeProblem, typed_size},
-    words::size_problem,
-};
+use crate::{domain::Resolution, rules::choices::SizeProblem, words::size_problem};
 
+type Read = Rc<dyn Fn(&str) -> Result<Resolution, SizeProblem>>;
 type Change = Rc<dyn Fn(Resolution, &mut Window, &mut App)>;
 
 /// A list with a text field behind it, then other lists.
@@ -25,26 +22,31 @@ pub struct SizeField {
     /// Another key starts afresh, with nothing typed.
     key: SharedString,
     label: &'static str,
+    hint: &'static str,
     list: Select,
     others: Option<Select>,
     usable: bool,
+    read: Read,
     change: Change,
 }
 
 pub fn size_field(
     key: impl Into<SharedString>,
-    label: &'static str,
+    (label, hint): (&'static str, &'static str),
     list: Select,
     others: Option<Select>,
     usable: bool,
+    read: impl Fn(&str) -> Result<Resolution, SizeProblem> + 'static,
     change: impl Fn(Resolution, &mut Window, &mut App) + 'static,
 ) -> SizeField {
     SizeField {
         key: key.into(),
         label,
+        hint,
         list,
         others,
         usable,
+        read: Rc::new(read),
         change: Rc::new(change),
     }
 }
@@ -52,18 +54,20 @@ pub fn size_field(
 struct Typing {
     typed: Entity<TextField>,
     problem: Option<SizeProblem>,
+    read: Read,
     change: Change,
     _events: Subscription,
 }
 
 impl Typing {
     fn new(
-        label: &'static str,
+        (label, hint): (&'static str, &'static str),
+        read: Read,
         change: Change,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let typed = cx.new(|cx| TextField::new(label, "or type its size", cx));
+        let typed = cx.new(|cx| TextField::new(label, hint, cx));
         let events = cx.subscribe_in(&typed, window, |typing, _, event, window, cx| match event {
             TextFieldEvent::Submitted | TextFieldEvent::Left => typing.take(window, cx),
             TextFieldEvent::Changed => {
@@ -74,6 +78,7 @@ impl Typing {
         Self {
             typed,
             problem: None,
+            read,
             change,
             _events: events,
         }
@@ -85,7 +90,7 @@ impl Typing {
         if text.is_empty() {
             return self.clear(cx);
         }
-        match typed_size(&text) {
+        match (self.read)(&text) {
             Ok(size) => {
                 self.clear(cx);
                 (self.change)(size, window, cx);
@@ -109,22 +114,28 @@ impl RenderOnce for SizeField {
         let Self {
             key,
             label,
+            hint,
             list,
             others,
             usable,
+            read,
             change,
         } = self;
-        let first = change.clone();
-        let typing =
-            window.use_keyed_state(key, cx, |window, cx| Typing::new(label, first, window, cx));
-        typing.update(cx, |typing, _| typing.change = change);
+        let first = (read.clone(), change.clone());
+        let typing = window.use_keyed_state(key, cx, |window, cx| {
+            Typing::new((label, hint), first.0, first.1, window, cx)
+        });
+        typing.update(cx, |typing, _| {
+            typing.read = read;
+            typing.change = change;
+        });
         let (typed, problem) = {
             let typing = typing.read(cx);
             (typing.typed.clone(), typing.problem.filter(|_| usable))
         };
         let field = usable.then(|| {
             div()
-                .w(px(130.))
+                .w(px(164.))
                 .flex_none()
                 .on_action(move |_: &Dismiss, _, cx| {
                     if typing.read(cx).typed.read(cx).text().is_empty() {

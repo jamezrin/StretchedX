@@ -61,6 +61,10 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
             "Couldn't change color vibrance".to_owned(),
             "Your game still has its display settings, but color vibrance couldn't be applied or verified.",
         ),
+        AppEvent::DriverSize(_) => (
+            "Your graphics driver still has a game's size".to_owned(),
+            "Your desktop is back. Open Stretched X to see what to check.",
+        ),
         AppEvent::DesktopRecovered => (
             "Your desktop is back to normal".to_owned(),
             "Stretched X closed while a game profile was active, so it restored your display.",

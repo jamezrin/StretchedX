@@ -13,8 +13,8 @@ use stretchedx_lib::{
     rules::{
         choices::{
             RateChoice, SizeProblem, VibranceChoice, VibranceProblem, default_display,
-            derive_vibrance_choice, rate_choices, screen_for, screen_of, size_choices, typed_size,
-            typed_vibrance,
+            derive_vibrance_choice, game_size_choices, rate_choices, screen_for, screen_of,
+            size_choices, typed_game_size, typed_size, typed_vibrance,
         },
         new_game::{
             NewGame, added_profile, added_profile_with_case, new_game_problem, new_game_profile,
@@ -22,9 +22,9 @@ use stretchedx_lib::{
         },
         presets::{PresetChange, change},
         shapes::{
-            AspectShape::{self, R4x3, R5x4, R16x9, R16x10},
+            AspectShape::{self, R4x3, R5x4, R16x9, R16x10, R145x100},
             Screen, Shape, apply_shape, available_shapes, derive_shape, move_to_screen,
-            shape_resolution, with_sizes,
+            popular_sizes, shape_resolution, with_sizes,
         },
     },
 };
@@ -50,6 +50,7 @@ fn monitor(native: &str, list: &str) -> Screen {
             .map(|text| mode(text, 60_000))
             .collect(),
         any_game_size: false,
+        unlisted_sizes: false,
         signal_follows_game: false,
     }
 }
@@ -60,6 +61,7 @@ fn wrapped(native: &str) -> Screen {
         native: size(native),
         modes: Vec::new(),
         any_game_size: true,
+        unlisted_sizes: false,
         signal_follows_game: false,
     }
 }
@@ -160,6 +162,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         scaling_driver: None,
         scaling_on: false,
         vibrance_driver: None,
+        size_driver: None,
         hdr: None,
     }
 }
@@ -306,6 +309,7 @@ fn a_launch_wrapper_fills_the_monitors_height() {
         offered(&wrapped("1920x1080")),
         shapes(&[
             (R16x10, "1728x1080"),
+            (R145x100, "1566x1080"),
             (R4x3, "1440x1080"),
             (R5x4, "1350x1080")
         ])
@@ -314,6 +318,7 @@ fn a_launch_wrapper_fills_the_monitors_height() {
         offered(&wrapped("2560x1440")),
         shapes(&[
             (R16x10, "2304x1440"),
+            (R145x100, "2088x1440"),
             (R4x3, "1920x1440"),
             (R5x4, "1800x1440")
         ])
@@ -322,6 +327,7 @@ fn a_launch_wrapper_fills_the_monitors_height() {
         offered(&wrapped("3840x2160")),
         shapes(&[
             (R16x10, "3456x2160"),
+            (R145x100, "3132x2160"),
             (R4x3, "2880x2160"),
             (R5x4, "2700x2160")
         ])
@@ -331,13 +337,18 @@ fn a_launch_wrapper_fills_the_monitors_height() {
         shapes(&[
             (R16x9, "2560x1440"),
             (R16x10, "2304x1440"),
+            (R145x100, "2088x1440"),
             (R4x3, "1920x1440"),
             (R5x4, "1800x1440")
         ])
     );
     assert_eq!(
         offered(&wrapped("2560x1600")),
-        shapes(&[(R4x3, "2134x1600"), (R5x4, "2000x1600")])
+        shapes(&[
+            (R145x100, "2320x1600"),
+            (R4x3, "2134x1600"),
+            (R5x4, "2000x1600")
+        ])
     );
 }
 
@@ -522,6 +533,7 @@ fn two_different_sizes_always_get_a_scaling() {
             modes: vec![mode("1280x960", 60_000)],
             native: size("1920x1200"),
             any_game_size: true,
+            unlisted_sizes: false,
             signal_follows_game: false,
         },
         &windows(),
@@ -568,6 +580,7 @@ fn a_launch_wrapper_keeps_any_custom_game_size() {
     };
     let screen = Screen {
         any_game_size: true,
+        unlisted_sizes: false,
         ..full_hd()
     };
 
@@ -599,6 +612,94 @@ fn a_size_is_read_as_people_write_it() {
     ] {
         assert_eq!(typed_size(text), Err(SizeProblem::Unclear), "{text}");
     }
+}
+
+#[test]
+fn a_typed_shape_becomes_the_largest_size_that_fits() {
+    for (native, text, expected) in [
+        ("1920x1080", "1.45:1", "1566x1080"),
+        ("2560x1440", "1.45:1", "2088x1440"),
+        ("1920x1080", "1.45", "1566x1080"),
+        ("1920x1080", "1,45", "1566x1080"),
+        ("1920x1080", " 4 : 3 ", "1440x1080"),
+        ("1920x1080", "16/10", "1728x1080"),
+        ("1920x1080", "16:9", "1920x1080"),
+        // Wider than the monitor.
+        ("2560x1440", "21:9", "2560x1098"),
+        // A size is still a size.
+        ("1920x1080", "1600x1080", "1600x1080"),
+    ] {
+        assert_eq!(
+            typed_game_size(text, size(native)),
+            Ok(size(expected)),
+            "{text}"
+        );
+    }
+    for text in [
+        "", "1600", "1.45:", ":1", "wide", "-1.45:1", "1.4.5", "1:2:3", "1e3:1",
+    ] {
+        let typed = typed_game_size(text, size("1920x1080"));
+        assert_eq!(typed, Err(SizeProblem::UnclearGame), "{text}");
+    }
+    for text in ["0:1", "1:0", "0:0", "1:100", "100:1", "0.0"] {
+        let typed = typed_game_size(text, size("1920x1080"));
+        assert_eq!(typed, Err(SizeProblem::OutOfRange), "{text}");
+    }
+}
+
+#[test]
+fn popular_stretched_sizes_follow_the_monitors_height() {
+    let popular = |screen: &Screen| -> Vec<String> {
+        let sizes = popular_sizes(screen).into_iter();
+        sizes
+            .map(|size| format!("{}x{}", size.width, size.height))
+            .collect()
+    };
+    let any = |screen: Screen| Screen {
+        unlisted_sizes: true,
+        ..screen
+    };
+    let on_full_hd = [
+        "1728x1080",
+        "1680x1050",
+        "1566x1080",
+        "1440x1080",
+        "1280x960",
+    ];
+    assert_eq!(popular(&any(full_hd())), on_full_hd);
+    assert_eq!(popular(&wrapped("1920x1080")), on_full_hd);
+    assert_eq!(
+        popular(&any(quad_hd())),
+        [
+            "2304x1440",
+            "2240x1400",
+            "2088x1440",
+            "1920x1440",
+            "1706x1280"
+        ]
+    );
+    // They are only offered where a game may have them, and where they are a stretch.
+    assert!(popular(&full_hd()).is_empty());
+    assert_eq!(
+        popular(&wrapped("1920x1200")),
+        ["1740x1200", "1600x1200", "1422x1066"]
+    );
+}
+
+#[test]
+fn shapes_without_a_listed_size_are_offered_where_one_can_be_asked_for() {
+    let screen = Screen {
+        unlisted_sizes: true,
+        ..full_hd()
+    };
+
+    assert_eq!(shape_resolution(R145x100, &full_hd()), None);
+    assert_eq!(shape_resolution(R145x100, &screen), Some(size("1566x1080")));
+    // One that the monitor lists comes first.
+    assert_eq!(shape_resolution(R16x10, &screen), Some(size("1680x1050")));
+    assert!(!screen.may_refuse(size("1680x1050")));
+    assert!(screen.may_refuse(size("1566x1080")));
+    assert!(!full_hd().may_refuse(size("1566x1080")));
 }
 
 #[test]
@@ -702,6 +803,7 @@ fn a_monitors_sizes_are_listed_once_and_in_order() {
         ]
         .concat(),
         any_game_size: false,
+        unlisted_sizes: false,
         signal_follows_game: false,
     };
 
@@ -709,6 +811,30 @@ fn a_monitors_sizes_are_listed_once_and_in_order() {
         size_choices(size("1920x1080"), &screen),
         [size("1280x960"), size("1920x1080")]
     );
+}
+
+#[test]
+fn only_a_game_can_get_a_size_that_the_monitor_does_not_list() {
+    let screen = Screen {
+        native: size("1920x1080"),
+        modes: at("1920x1080", &[60_000]),
+        any_game_size: false,
+        unlisted_sizes: true,
+        signal_follows_game: false,
+    };
+    let current = size("1920x1080");
+
+    assert_eq!(size_choices(current, &screen), [current]);
+    let game = game_size_choices(current, &screen);
+    for popular in [
+        "1728x1080",
+        "1680x1050",
+        "1566x1080",
+        "1440x1080",
+        "1280x960",
+    ] {
+        assert!(game.contains(&size(popular)), "{popular}");
+    }
 }
 
 #[test]

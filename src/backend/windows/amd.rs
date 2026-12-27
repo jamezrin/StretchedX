@@ -1,5 +1,5 @@
-//! AMD's own scaling setting, through ADLX. **Nobody has tried this on an AMD card yet**, which is
-//! why the window calls it experimental.
+//! AMD's own scaling setting, color saturation and custom sizes, through ADLX. **Nobody has tried
+//! this on an AMD card yet**, which is why the window calls it experimental.
 //!
 //! The declarations follow the C interface of <https://github.com/GPUOpen-LibrariesAndSDKs/ADLX>
 //! (MIT). Each table lists the functions before the ones used here only by their number.
@@ -20,12 +20,12 @@ use windows::{
 };
 
 use super::{
-    display_config::{connected_monitor, connected_monitors},
+    display_config::{connected_monitor, connected_monitors, lists_size_soon},
     load_system_library,
 };
 use crate::{
-    backend::{scaling::ScalingDriver, vibrance::VibranceDriver},
-    domain::GpuVendor,
+    backend::{scaling::ScalingDriver, sizes::SizeDriver, vibrance::VibranceDriver},
+    domain::{DisplayMode, GpuVendor, Resolution},
     error::AppError,
 };
 
@@ -33,6 +33,8 @@ type Status = i32;
 /// "OK", "already enabled" and "already initialized".
 const SUCCESSES: [Status; 3] = [0, 1, 2];
 const FULL_PANEL: i32 = 1;
+/// The timing is given number by number.
+const MANUAL_TIMING: i32 = 4;
 
 /// Skips functions of a table.
 type Skip<const COUNT: usize> = [*const c_void; COUNT];
@@ -75,6 +77,8 @@ struct DisplayServices {
     scaling_mode: GetOf<Object<DisplayServices>>,
     _after_scaling: Skip<3>,
     custom_color: GetOf<Object<DisplayServices>>,
+    _hdcp: Skip<1>,
+    custom_resolution: GetOf<Object<DisplayServices>>,
 }
 
 #[repr(C)]
@@ -124,6 +128,70 @@ struct CustomColor {
     saturation_range: Read<Object<CustomColor>, IntRange>,
     saturation: Read<Object<CustomColor>, i32>,
     set_saturation: Write<Object<CustomColor>, i32>,
+}
+
+#[repr(C)]
+struct CustomResolution {
+    _counted: Counted,
+    is_supported: Read<Object<CustomResolution>, u8>,
+    list: Get<Object<CustomResolution>>,
+    current: Get<Object<CustomResolution>>,
+    create: Write<Object<CustomResolution>, *mut Object<SizeEntry>>,
+    delete: Write<Object<CustomResolution>, *mut Object<SizeEntry>>,
+}
+
+#[repr(C)]
+struct SizeList {
+    _counted: Counted,
+    size: unsafe extern "system" fn(*mut Object<SizeList>) -> u32,
+    _between: Skip<7>,
+    at: unsafe extern "system" fn(*mut Object<SizeList>, u32, *mut *mut AnyObject) -> Status,
+}
+
+#[repr(C)]
+struct SizeEntry {
+    _counted: Counted,
+    value: Read<Object<SizeEntry>, SizeValue>,
+    set_value: Write<Object<SizeEntry>, SizeValue>,
+}
+
+/// `ADLX_CustomResolution`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SizeValue {
+    width: i32,
+    height: i32,
+    refresh_rate: i32,
+    presentation: i32,
+    timing_standard: i32,
+    pixel_clock: i32,
+    timing_flags: i32,
+    total: [i32; 2],
+    visible: [i32; 2],
+    front_porch: [i32; 2],
+    sync_width: [i32; 2],
+    polarity: [i32; 2],
+}
+
+impl SizeValue {
+    /// The same signal with a smaller picture in it, as AMD's own sample makes one. `None` when the
+    /// picture does not fit in it.
+    fn resized(self, size: Resolution) -> Option<Self> {
+        let width = i32::try_from(size.width).ok()?;
+        let height = i32::try_from(size.height).ok()?;
+        (width <= self.visible[0] && height <= self.visible[1]).then_some(Self {
+            width,
+            height,
+            timing_standard: MANUAL_TIMING,
+            visible: [width, height],
+            ..self
+        })
+    }
+
+    fn is(&self, size: Resolution) -> bool {
+        i64::from(self.width) == i64::from(size.width)
+            && i64::from(self.height) == i64::from(size.height)
+    }
 }
 
 /// An object that is released when it is no longer used.
@@ -395,6 +463,98 @@ impl Controls {
     }
 }
 
+/// A monitor's own sizes in the driver.
+struct SizeControls(Owned<CustomResolution>);
+
+impl SizeControls {
+    fn of(services: &Owned<DisplayServices>, display: &Owned<Display>) -> Result<Self, AppError> {
+        // SAFETY: both objects are alive, and `GetCustomResolution` returns an
+        // `IADLXDisplayCustomResolution`.
+        let sizes = unsafe {
+            Owned::from_with(size_failure, "GetCustomResolution", |object| {
+                (services.custom_resolution)(services.as_ptr(), display.as_ptr(), object)
+            })?
+        };
+        Ok(Self(sizes))
+    }
+
+    fn supported(&self) -> Result<bool, AppError> {
+        // SAFETY: the object is alive.
+        read_with(
+            size_failure,
+            "Custom sizes: IsSupported",
+            |supported| unsafe { (self.0.is_supported)(self.0.as_ptr(), supported) },
+        )
+        .map(|supported: u8| supported != 0)
+    }
+
+    fn value(entry: &Owned<SizeEntry>) -> Result<SizeValue, AppError> {
+        // SAFETY: the object is alive.
+        read_with(size_failure, "Custom size: GetValue", |value| unsafe {
+            (entry.value)(entry.as_ptr(), value)
+        })
+    }
+
+    fn all(&self, size: Resolution) -> Result<Vec<Owned<SizeEntry>>, AppError> {
+        // SAFETY: the objects are alive, and each function returns what its name in ADLX says.
+        let entries = unsafe {
+            let list = Owned::<SizeList>::from_with(size_failure, "GetResolutionList", |object| {
+                (self.0.list)(self.0.as_ptr(), object)
+            })?;
+            (0..(list.size)(list.as_ptr()))
+                .map(|index| {
+                    Owned::<SizeEntry>::from_with(
+                        size_failure,
+                        "At_DisplayResolutionList",
+                        |object| (list.at)(list.as_ptr(), index, object),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            if Self::value(&entry)?.is(size) {
+                found.push(entry);
+            }
+        }
+        Ok(found)
+    }
+
+    fn add(&self, size: Resolution) -> Result<(), AppError> {
+        // SAFETY: the object is alive, and the function returns an `IADLXDisplayResolution`.
+        let entry = unsafe {
+            Owned::<SizeEntry>::from_with(size_failure, "GetCurrentAppliedResolution", |object| {
+                (self.0.current)(self.0.as_ptr(), object)
+            })?
+        };
+        let value = Self::value(&entry)?
+            .resized(size)
+            .ok_or_else(|| size_failure("the size is larger than the signal", None))?;
+        // SAFETY: both objects are alive.
+        unsafe {
+            check_with(
+                size_failure,
+                "Custom size: SetValue",
+                (entry.set_value)(entry.as_ptr(), value),
+            )?;
+            check_with(
+                size_failure,
+                "CreateNewResolution",
+                (self.0.create)(self.0.as_ptr(), entry.as_ptr()),
+            )
+        }
+    }
+
+    fn remove(&self, size: Resolution) -> Result<(), AppError> {
+        for entry in self.all(size)? {
+            // SAFETY: both objects are alive.
+            let status = unsafe { (self.0.delete)(self.0.as_ptr(), entry.as_ptr()) };
+            check_with(size_failure, "DeleteResolution", status)?;
+        }
+        Ok(())
+    }
+}
+
 impl ColorControls {
     fn of(services: &Owned<DisplayServices>, display: &Owned<Display>) -> Result<Self, AppError> {
         // SAFETY: both objects are alive, and `GetCustomColor` returns an `IADLXDisplayCustomColor`.
@@ -561,6 +721,72 @@ impl VibranceDriver for AmdDriver {
     }
 }
 
+impl AmdDriver {
+    fn with_sizes<T>(
+        &self,
+        display_id: &str,
+        work: impl FnOnce(&SizeControls) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let monitor = connected_monitor(display_id)?;
+        let names = names(&connected_monitors()?);
+        self.with_displays(|services, displays| {
+            let display = the_only(&monitor.name, &names, &displays)
+                .ok_or_else(|| size_failure("cannot tell which monitor this is", None))?;
+            work(&SizeControls::of(services, display)?)
+        })
+    }
+}
+
+impl SizeDriver for AmdDriver {
+    fn vendor(&self) -> GpuVendor {
+        GpuVendor::Amd
+    }
+
+    fn monitors(&self) -> Result<Vec<String>, AppError> {
+        let monitors = connected_monitors()?;
+        let names = names(&monitors);
+        self.with_displays(|services, displays| {
+            let mut found = Vec::new();
+            for monitor in monitors {
+                let Some(display) = the_only(&monitor.name, &names, &displays) else {
+                    continue;
+                };
+                let Ok(sizes) = SizeControls::of(services, display) else {
+                    continue;
+                };
+                if sizes.supported()? {
+                    found.push(monitor.id);
+                }
+            }
+            Ok(found)
+        })
+    }
+
+    fn has(&self, display_id: &str, size: Resolution) -> Result<bool, AppError> {
+        self.with_sizes(display_id, |sizes| Ok(!sizes.all(size)?.is_empty()))
+    }
+
+    /// The driver only takes a signal of the same size, so `signal` is not used. The switch asks
+    /// for the monitor's own signal all the same.
+    fn add(
+        &self,
+        display_id: &str,
+        size: Resolution,
+        _signal: DisplayMode,
+    ) -> Result<(), AppError> {
+        self.with_sizes(display_id, |sizes| sizes.add(size))?;
+        if lists_size_soon(&connected_monitor(display_id)?, size) {
+            Ok(())
+        } else {
+            Err(size_failure("Windows does not list the added size", None))
+        }
+    }
+
+    fn remove(&self, display_id: &str, size: Resolution) -> Result<(), AppError> {
+        self.with_sizes(display_id, |sizes| sizes.remove(size))
+    }
+}
+
 /// Maps a `0..=100` vibrance percentage (`50` is neutral) to AMD's saturation range.
 fn saturation_for_percent(range: IntRange, percent: u8) -> i32 {
     let min = i64::from(range.min_value);
@@ -624,6 +850,10 @@ fn vibrance_failure(what: &str, status: Option<Status>) -> AppError {
     driver_error("amd_vibrance_failed", what, status)
 }
 
+fn size_failure(what: &str, status: Option<Status>) -> AppError {
+    driver_error("amd_size_failed", what, status)
+}
+
 fn driver_error(error_code: &'static str, what: &str, status: Option<Status>) -> AppError {
     let code = status.map_or_else(String::new, |status| {
         format!(" failed with status {status}")
@@ -653,6 +883,14 @@ mod tests {
         assert_eq!(number(offset_of!(DisplayServices, gpu_scaling)), 11);
         assert_eq!(number(offset_of!(DisplayServices, scaling_mode)), 12);
         assert_eq!(number(offset_of!(DisplayServices, custom_color)), 16);
+        assert_eq!(number(offset_of!(DisplayServices, custom_resolution)), 18);
+        assert_eq!(number(offset_of!(CustomResolution, list)), 4);
+        assert_eq!(number(offset_of!(CustomResolution, current)), 5);
+        assert_eq!(number(offset_of!(CustomResolution, create)), 6);
+        assert_eq!(number(offset_of!(CustomResolution, delete)), 7);
+        assert_eq!(number(offset_of!(SizeList, at)), 11);
+        assert_eq!(number(offset_of!(SizeEntry, set_value)), 4);
+        assert_eq!(size_of::<SizeValue>(), 17 * 4);
         assert_eq!(number(offset_of!(DisplayList, size)), 3);
         assert_eq!(number(offset_of!(DisplayList, at)), 11);
         assert_eq!(number(offset_of!(Display, name)), 6);
@@ -662,6 +900,25 @@ mod tests {
         assert_eq!(number(offset_of!(CustomColor, saturation_range)), 8);
         assert_eq!(number(offset_of!(CustomColor, saturation)), 9);
         assert_eq!(number(offset_of!(CustomColor, set_saturation)), 10);
+    }
+
+    #[test]
+    fn an_added_size_keeps_the_signals_totals() {
+        let full = SizeValue {
+            width: 1920,
+            height: 1080,
+            refresh_rate: 144,
+            total: [2080, 1120],
+            visible: [1920, 1080],
+            ..SizeValue::default()
+        };
+        let size = |width, height| Resolution { width, height };
+
+        let smaller = full.resized(size(1566, 1080)).unwrap();
+        assert!(smaller.is(size(1566, 1080)) && !smaller.is(size(1920, 1080)));
+        assert_eq!(smaller.visible, [1566, 1080]);
+        assert_eq!((smaller.total, smaller.refresh_rate), ([2080, 1120], 144));
+        assert_eq!(full.resized(size(2560, 1080)), None);
     }
 
     #[test]

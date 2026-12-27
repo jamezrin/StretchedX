@@ -13,7 +13,7 @@ use super::{
         Dismiss, LIST, NextControl, NextItem, Press, PreviousControl, PreviousItem, backdrop,
         button, menu_list, move_focus,
     },
-    dialogs::{About, Question, problem, veil},
+    dialogs::{About, Proposed, Question, problem, veil},
     model::{Command, Model},
     presets::Presets,
     text_field,
@@ -89,6 +89,8 @@ pub struct Shell {
     pub(super) menu: Option<Menu>,
     /// The game's sizes are chosen one by one, although they make up a shape.
     pub(super) custom: bool,
+    /// What waits for an answer to [`About::UnlistedSize`].
+    pub(super) proposed: Option<Proposed>,
     /// The game's color vibrance is typed by hand, although it may match a preset.
     pub(super) custom_vibrance: bool,
     /// The game that was chosen last time anything changed.
@@ -150,6 +152,7 @@ impl Shell {
             page,
             menu: None,
             custom: false,
+            proposed: None,
             custom_vibrance: false,
             chosen: None,
             games_scroll: ScrollHandle::new(),

@@ -59,6 +59,8 @@ fn new_game_screen(status: &AppStatus, displays: &[Display]) -> Screen {
         ),
         modes: display.map_or_else(Vec::new, |display| display.available_modes.clone()),
         any_game_size: status.launch_only(),
+        // Only the game's page explains what an unlisted size means.
+        unlisted_sizes: false,
         signal_follows_game: status.capabilities.signal_follows_game,
     }
 }
@@ -149,7 +151,8 @@ pub fn can_copy_settings(source: &GameProfile, status: &AppStatus, displays: &[D
         (settings.output_resolution, settings.game_resolution)
     };
     let modes = &display.available_modes;
-    modes.iter().any(|mode| mode.resolution == other)
+    // Someone already agreed to a game size that this monitor does not list.
+    (can.takes_unlisted_game_sizes() || modes.iter().any(|mode| mode.resolution == other))
         && modes.iter().any(|mode| {
             mode.resolution == signal
                 && settings

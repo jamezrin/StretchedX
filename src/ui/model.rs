@@ -662,7 +662,9 @@ impl Model {
                 };
                 self.report(error, origin, cx);
             }
-            AppEvent::DriverScaling(error) | AppEvent::DriverVibrance(error) => {
+            AppEvent::DriverScaling(error)
+            | AppEvent::DriverSize(error)
+            | AppEvent::DriverVibrance(error) => {
                 self.report(error, Origin::Driver, cx);
             }
             AppEvent::DesktopRecovered => self.refresh_displays(cx),

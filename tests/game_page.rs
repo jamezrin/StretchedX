@@ -31,6 +31,14 @@ fn main_monitor() -> Display {
     display("display-1", "LG UltraGear", &sizes)
 }
 
+/// The main monitor on a graphics card whose driver Stretched X can add sizes to.
+fn helped_by(vendor: GpuVendor) -> Display {
+    Display {
+        size_driver: Some(vendor),
+        ..main_monitor()
+    }
+}
+
 fn side_monitor() -> Display {
     display("display-2", "Dell U2422H", &[(1920, 1080), (1440, 1080)])
 }
@@ -129,10 +137,10 @@ async fn only_shapes_that_the_monitor_can_show_are_offered(cx: &mut TestAppConte
     let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
     let mut view = screen.window(cx);
 
-    let shapes = ["Native", "16:9", "16:10", "4:3", "5:4", "Custom"];
+    let shapes = ["Native", "16:9", "16:10", "1.45:1", "4:3", "5:4", "Custom"];
     let offered = shapes.map(|shape| view.says_exactly(shape));
 
-    assert_eq!(offered, [true, false, true, true, false, true]);
+    assert_eq!(offered, [true, false, true, true, true, true, true]);
 }
 
 #[gpui::test]
@@ -164,14 +172,29 @@ async fn sizes_can_be_chosen_one_by_one(cx: &mut TestAppContext) {
         view.all("ListBoxOption"),
         [
             "1280 × 960",
+            "1706 × 1280",
+            "1800 × 1440",
             "1920 × 1080",
             "1920 × 1440",
+            "2088 × 1440",
+            "2240 × 1400",
             "2304 × 1440",
             "2560 × 1440"
         ]
     );
     view.press("game-size-0");
     view.press("screen-size");
+    assert_eq!(
+        view.all("ListBoxOption"),
+        [
+            "1280 × 960",
+            "1920 × 1080",
+            "1920 × 1440",
+            "2304 × 1440",
+            "2560 × 1440"
+        ],
+        "a screen only gets what the monitor lists"
+    );
     view.press("screen-size-1");
 
     let game = saved(&screen, cx).await;
@@ -186,38 +209,144 @@ async fn a_game_size_can_be_typed(cx: &mut TestAppContext) {
     let mut view = screen.window(cx);
     view.press("shape-Custom");
 
-    view.press("Type a game size");
+    view.press("Type a game size or shape");
     view.cx.simulate_input("1600x1080");
     view.keys("enter");
+    view.press("use-size");
 
     let saved_game = saved(&screen, cx).await;
     assert_eq!(sizes(&saved_game), [size(1600, 1080), size(2560, 1440)]);
     assert_eq!(view.value("Game size"), "1600 × 1080");
-    assert_eq!(view.value("Type a game size"), "");
-    // It is kept, and the page says what is missing for it to work.
-    assert!(view.says("LG UltraGear doesn’t list 1600 × 1080."));
+    assert_eq!(view.value("Type a game size or shape"), "");
+    // Once agreed to, the page has nothing more to say about it.
+    assert!(!view.says("doesn’t list"));
+    assert_eq!(view.focus(), "Type a game size or shape");
 
     // A size that makes up a shape does not take the field away from under the cursor.
     view.cx.simulate_input("1920 1440");
     view.keys("enter");
+    assert!(view.all("AlertDialog").is_empty());
     assert_eq!(view.value("Game size"), "1920 × 1440");
-    assert_eq!(view.focus(), "Type a game size");
-    assert!(!view.says("doesn’t list"));
+    assert_eq!(view.focus(), "Type a game size or shape");
+}
+
+#[gpui::test]
+async fn a_shape_can_be_typed(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+    view.press("shape-Custom");
+    view.press("Type a game size or shape");
+
+    view.cx.simulate_input("1.5:1");
+    view.keys("enter");
+
+    assert_eq!(view.the("AlertDialog"), "Use 2160 × 1440?");
+    view.press("use-size");
+    let game = saved(&screen, cx).await;
+    assert_eq!(sizes(&game), [size(2160, 1440), size(2560, 1440)]);
+}
+
+#[gpui::test]
+async fn a_size_that_may_not_work_has_to_be_agreed_to(cx: &mut TestAppContext) {
+    let monitor = helped_by(GpuVendor::Nvidia);
+    let screen = open(backend(vec![monitor]), vec![game("Rust")], cx).await;
+    let before = screen.on_disk();
+    let mut view = screen.window(cx);
+
+    view.press("shape-1.45:1");
+    assert_eq!(view.the("AlertDialog"), "Use 2088 × 1440?");
+    assert!(view.says("LG UltraGear doesn’t list this size"));
+    assert!(view.says("adds it to your NVIDIA driver"));
+    assert_eq!(view.focus(), "Cancel");
+    view.keys("escape");
+    assert!(view.all("AlertDialog").is_empty());
+    view.press("shape-1.45:1");
+    view.press("cancel-size");
+    assert_eq!(chosen(&mut view), ["4:3", "Stretch"]);
+    saved(&screen, cx).await;
+    assert_eq!(screen.on_disk(), before);
+
+    view.press("shape-1.45:1");
+    view.press("use-size");
+    assert_eq!(chosen(&mut view), ["1.45:1", "Stretch"]);
+    let game = saved(&screen, cx).await;
+    assert_eq!(sizes(&game), [size(2088, 1440), size(2560, 1440)]);
+
+    // Neither the same size again nor one that the monitor lists has to be agreed to.
+    for shape in ["shape-1.45:1", "shape-4:3"] {
+        view.press(shape);
+        assert!(view.all("AlertDialog").is_empty());
+    }
+}
+
+#[gpui::test]
+async fn a_size_that_may_not_work_can_be_tested_at_once(cx: &mut TestAppContext) {
+    let backend = backend(vec![helped_by(GpuVendor::Amd)]);
+    let screen = open(backend.clone(), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+
+    view.press("shape-1.45:1");
+    assert!(view.says("experimental on AMD"));
+    view.press("test-size");
+
+    let mut view = screen.see(cx, |view| view.has("end-test")).await;
+    assert!(view.says("seconds"));
+    let asked = backend.applied.lock().unwrap().clone();
+    let asked: Vec<Resolution> = asked.iter().map(|asked| asked.game_resolution).collect();
+    assert_eq!(asked, [size(2088, 1440)]);
+    assert_eq!(sizes(&saved(&screen, cx).await)[0], size(2088, 1440));
+}
+
+#[gpui::test]
+async fn a_warning_says_when_no_driver_can_help(cx: &mut TestAppContext) {
+    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let mut view = screen.window(cx);
+
+    view.press("shape-1.45:1");
+
+    assert!(view.says("can’t add sizes to this graphics driver"));
+}
+
+#[gpui::test]
+async fn another_monitor_may_not_know_the_size_either(cx: &mut TestAppContext) {
+    let mut known = main_monitor();
+    let mut mode = known.available_modes[0];
+    mode.resolution = size(2088, 1440);
+    known.available_modes.push(mode);
+    let mut stretched = game("Rust");
+    stretched.display_settings.game_resolution = size(2088, 1440);
+    let screen = open(backend(vec![known, side_monitor()]), vec![stretched], cx).await;
+    let mut view = screen.window(cx);
+
+    view.press("monitor");
+    view.press("monitor-1");
+    assert_eq!(view.the("AlertDialog"), "Use 1566 × 1080?");
+    assert!(view.says("Dell U2422H doesn’t list this size"));
+    view.press("cancel-size");
+    assert_eq!(view.value("Monitor"), "LG UltraGear");
+    assert_eq!(saved(&screen, cx).await.target_display_id, "display-1");
+
+    view.press("monitor");
+    view.press("monitor-1");
+    view.press("use-size");
+    let game = saved(&screen, cx).await;
+    assert_eq!(game.target_display_id, "display-2");
+    assert_eq!(sizes(&game), [size(1566, 1080), size(1920, 1080)]);
 }
 
 #[gpui::test]
 async fn a_typed_size_counts_without_enter(cx: &mut TestAppContext) {
-    let screen = open(backend(vec![main_monitor()]), vec![game("Rust")], cx).await;
+    let screen = open(backend(vec![main_monitor()]), vec![native_game("Rust")], cx).await;
     let mut view = screen.window(cx);
     view.cx.update(|window, _| window.activate_window());
     view.press("shape-Custom");
-    view.press("Type a game size");
-    view.cx.simulate_input("1600x1080");
+    view.press("Type a game size or shape");
+    view.cx.simulate_input("1920x1440");
 
     view.press("shape-Custom");
 
     let game = saved(&screen, cx).await;
-    assert_eq!(game.display_settings.game_resolution, size(1600, 1080));
+    assert_eq!(game.display_settings.game_resolution, size(1920, 1440));
 }
 
 #[gpui::test]
@@ -227,15 +356,15 @@ async fn a_size_that_makes_no_sense_is_explained_and_not_saved(cx: &mut TestAppC
     let mut view = screen.window(cx);
     view.press("shape-Custom");
     let below = view.place("scaling-Fit");
-    view.press("Type a game size");
+    view.press("Type a game size or shape");
 
     view.cx.simulate_input("1600");
     view.keys("enter");
     assert_eq!(
         view.the("Alert"),
-        "Type a width and a height, such as 1600 × 1080."
+        "Type a size such as 1600 × 1080, or a shape such as 1.45:1."
     );
-    assert_eq!(view.value("Type a game size"), "1600");
+    assert_eq!(view.value("Type a game size or shape"), "1600");
     assert_eq!(view.place("scaling-Fit"), below);
 
     // Typing on takes the complaint away.
@@ -248,7 +377,7 @@ async fn a_size_that_makes_no_sense_is_explained_and_not_saved(cx: &mut TestAppC
     );
 
     view.keys("escape");
-    assert_eq!(view.value("Type a game size"), "");
+    assert_eq!(view.value("Type a game size or shape"), "");
     assert!(view.all("Alert").is_empty());
     saved(&screen, cx).await;
     assert_eq!(screen.on_disk(), before);

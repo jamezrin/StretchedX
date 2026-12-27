@@ -353,7 +353,8 @@ async fn only_setups_that_the_connected_screen_can_use_are_offered_or_copied(
     app.ready(cx).await;
 
     app.model.read_with(cx, |model, _| {
-        assert_eq!(model.copy_sources().collect::<Vec<_>>(), [&rust]);
+        // Apex has a size that the monitor does not list, which its player agreed to.
+        assert_eq!(model.copy_sources().collect::<Vec<_>>(), [&rust, &games[3]]);
     });
     let new_game = NewGame {
         name: "Quake".into(),
