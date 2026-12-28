@@ -5,6 +5,10 @@
       {
         "kind": "new",
         "text": "Presets can turn variable refresh rate on or off on GNOME and, experimentally, with AMD FreeSync on Windows. Existing games keep your current setting."
+      },
+      {
+        "kind": "new",
+        "text": "Create a desktop shortcut for any display preset. Opening it starts the game and remembers that preset for next time."
       }
     ]
   },

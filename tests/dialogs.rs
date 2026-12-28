@@ -538,3 +538,64 @@ async fn disconnecting_the_monitor_invalidates_the_open_preview(cx: &mut TestApp
     assert!(!view.has("dialog"));
     assert!(backend.calls().is_empty());
 }
+
+#[gpui::test]
+async fn the_keyboard_can_create_a_shortcut_for_default_after_its_id_is_saved(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::{Arc, Mutex};
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let output = recorded.clone();
+    let mut system = support::system();
+    system.create_shortcut = Some(Arc::new(move |program, shortcut| {
+        assert_eq!(program, std::env::current_exe().unwrap());
+        output
+            .lock()
+            .unwrap()
+            .push((shortcut.name.clone(), shortcut.profile, shortcut.preset));
+        Ok(())
+    }));
+    let rust = game("Rust");
+    let id = rust.id;
+    let screen = support::screen::open_with(system, FakeBackend::default(), vec![rust], cx).await;
+    let mut view = window(&screen, cx);
+    view.press("presets");
+    for _ in 0..8 {
+        view.keys("tab");
+        if view.focus() == "Create desktop shortcut" {
+            break;
+        }
+    }
+    assert_eq!(view.focus(), "Create desktop shortcut");
+    view.keys("enter");
+    screen
+        .see(cx, |view| view.says("Desktop shortcut created"))
+        .await;
+    let saved = screen.on_disk();
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        [(
+            "Rust – Default".to_string(),
+            id,
+            saved[0].preset_id.unwrap()
+        )]
+    );
+}
+
+#[gpui::test]
+async fn a_denied_desktop_write_is_explained_in_the_dialog(cx: &mut TestAppContext) {
+    let mut system = support::system();
+    system.create_shortcut = Some(std::sync::Arc::new(|_, _| {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }));
+    let screen =
+        support::screen::open_with(system, FakeBackend::default(), vec![game("Rust")], cx).await;
+    let mut view = window(&screen, cx);
+    view.press("presets");
+    view.press("preset-shortcut");
+    screen
+        .see(cx, |view| {
+            view.says("Check that you can save files on your desktop")
+        })
+        .await;
+}

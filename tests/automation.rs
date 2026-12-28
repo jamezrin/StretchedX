@@ -151,6 +151,7 @@ fn snapshot(state: &str) -> DisplaySnapshot {
 
 fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,

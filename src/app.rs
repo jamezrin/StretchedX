@@ -1565,6 +1565,15 @@ impl AppService {
             })
     }
 
+    /// Launch-only backends keep the source idle until a launch needs it.
+    pub(crate) async fn launch_processes(&self) -> Option<ProcessSnapshot> {
+        let idle = self.inner.idle_source.lock().await.clone();
+        match idle {
+            Some(source) => source.snapshot().await.ok(),
+            None => self.running_programs().await,
+        }
+    }
+
     /// Lists the programs that run now, or nothing when that is unknown.
     async fn running_programs(&self) -> Option<ProcessSnapshot> {
         let source = {

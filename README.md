@@ -67,6 +67,12 @@ Open **Presets** on the game’s page. Your current settings start as **Default*
 
 Choose **Active preset** to switch setups before starting the game. The Gamescope wrapper uses the active preset automatically. Only static launch options need copying again. Stretched X never edits Steam’s files.
 
+To start a game with a particular setup, select it in **Presets** and choose [**Create desktop shortcut**](docs/design/preset-shortcut.png). This works for **Default** too. For a game outside Steam, choose its program on the game’s page first. Open **Game – Preset** on the desktop to start Stretched X if needed, save that preset as the active choice and launch the game. Your pauses still apply. Renaming a preset keeps the shortcut working under its old name. Create a new shortcut if you delete and recreate the preset or move Stretched X.
+
+On Linux, your desktop may ask you to trust the shortcut or choose **Allow Launching**. For Steam with Gamescope, paste the **Paste this once** line into Steam so the game reads the active preset. Static options always use the settings you last pasted. If you move Stretched X, update the line in Steam too.
+
+Stretched X holds the preset for 30 seconds while Steam starts. If Steam is still updating or waiting for you to sign in, wait for the game to open before switching presets. Stretched X checks running programs by name when it can. It can miss a game started elsewhere if the program list is unavailable, the launcher changes names or no matching program is set.
+
 On Windows, right-click the Stretched X icon next to the clock and choose **Presets**, then the game and the setup you want. The menu lists games with more than one preset and marks the active choice. Games whose settings are in use are unavailable. Choosing a preset saves it for the next switch, even with the window closed. It leaves the desktop as it is.
 
 ## Choose between matching monitors

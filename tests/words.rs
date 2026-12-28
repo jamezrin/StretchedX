@@ -41,6 +41,7 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
 
 fn game(name: &str) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,

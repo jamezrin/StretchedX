@@ -633,6 +633,16 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         "preset_name_taken" => {
             "This game already has a preset with that name. Choose another name."
         }
+        "shortcut_missing" => {
+            "Couldn’t find the saved game or preset. Create the shortcut again from Display presets."
+        }
+        "launch_changed" => "The game’s settings changed. Check them and launch the game again.",
+        "launch_running" => {
+            "This game is starting or already running. Close it before trying again."
+        }
+        "launch_ambiguous" => "More than one game matches. Remove the duplicate before launching.",
+        "shortcut_expired" => "The shortcut took too long. Open it again.",
+        "launch_program" => "Choose a program on the game’s page before creating a shortcut.",
         "preset_not_found" => "That preset is no longer available.",
         "last_preset" => "Keep at least one preset for this game.",
         "launch_failed" => {
@@ -932,3 +942,10 @@ pub fn presence(profile: &GameProfile) -> Presence {
         steam_app_id: profile.game.steam_app_id,
     }
 }
+
+pub const DESKTOP_CREATED: &str = "Desktop shortcut created.";
+pub const DESKTOP_FAILED: &str =
+    "Couldn’t create the shortcut. Check that you can save files on your desktop.";
+pub const OLD_LISTENER: &str =
+    "The running version didn’t launch the game. Quit Stretched X and use the shortcut again.";
+pub const LAUNCH_UNCONFIRMED: &str = "Stretched X couldn’t confirm delivery. An older version may be running. Check the game before trying again.";

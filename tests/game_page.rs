@@ -1285,7 +1285,7 @@ async fn launching_through_steam_waits_for_the_saved_shape(cx: &mut TestAppConte
     assert!(view.says_exactly("Launching…"));
     let profile = saved(&screen, cx).await;
     assert_eq!(profile.display_settings.game_resolution, size(2560, 1440));
-    cx.run_until_parked();
+    screen.wait(cx, |cx| cx.opened_url().is_some()).await;
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }
 
