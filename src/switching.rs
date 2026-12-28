@@ -98,14 +98,20 @@ pub fn undoing_all<'a>(
     mut snapshots: impl Iterator<Item = &'a DisplaySnapshot>,
 ) -> Option<DisplaySnapshot> {
     let mut baseline = snapshots.next()?.clone();
+    let mut intermediate = Vec::new();
     for later in snapshots {
         if baseline.backend_id == crate::backend::choice::PERSISTENT_ID {
+            // Either side of a nested apply or pop can be on screen after a crash.
+            intermediate.push(baseline.payload["expected"].take());
             baseline.payload["expected"] = later.payload["expected"].clone();
         }
         baseline.also_undo_driver_scaling_of(later);
         baseline.also_undo_driver_vibrance_of(later);
         baseline.also_undo_hdr_of(later);
         baseline.also_undo_sizes_of(later);
+    }
+    if !intermediate.is_empty() {
+        baseline.payload["intermediate"] = serde_json::Value::Array(intermediate);
     }
     Some(baseline)
 }

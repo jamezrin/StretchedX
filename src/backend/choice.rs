@@ -48,23 +48,15 @@ struct Ways {
     standard: Way,
     alternative: Option<Way>,
     uses_alternative: AtomicBool,
-    recovery_only: Option<Arc<dyn DisplayBackend>>,
+    probing: AtomicBool,
     #[cfg(target_os = "linux")]
     wrapper: std::sync::Mutex<Option<std::fs::File>>,
 }
 
 impl Choice {
     pub fn new(standard: Way, alternative: Option<Way>) -> Self {
-        Self::with_recovery(standard, alternative, None)
-    }
-
-    pub fn with_recovery(
-        standard: Way,
-        alternative: Option<Way>,
-        recovery_only: Option<Arc<dyn DisplayBackend>>,
-    ) -> Self {
         Self(Arc::new(Ways {
-            recovery_only,
+            probing: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             wrapper: Default::default(),
             standard,
@@ -73,7 +65,39 @@ impl Choice {
         }))
     }
 
+    /// Keep the route to a saved desktop even if outputs have not settled at sign-in.
+    pub async fn probe(standard: Way, alternative: Way) -> Self {
+        let choice = Self::new(standard, Some(alternative));
+        choice.0.probing.store(true, Ordering::Release);
+        for attempt in 0..3 {
+            if attempt != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            }
+            if choice.retry_probe().await {
+                break;
+            }
+        }
+        choice
+    }
+
+    pub async fn retry_probe(&self) -> bool {
+        if self.0.probing.load(Ordering::Acquire)
+            && let Some(way) = &self.0.alternative
+            && way.backend.list_displays().await.is_ok()
+        {
+            return self.0.probing.swap(false, Ordering::AcqRel);
+        }
+        false
+    }
+
     pub fn switching(&self) -> Option<Switching> {
+        if self.0.probing.load(Ordering::Acquire) {
+            return None;
+        }
+        self.permission()
+    }
+
+    fn permission(&self) -> Option<Switching> {
         self.0.alternative.as_ref().map(|way| {
             if way.descriptor.kind == BackendKind::Plasma {
                 Switching::Persistent
@@ -84,14 +108,14 @@ impl Choice {
     }
 
     pub fn wanted(&self, settings: &AppSettings) -> bool {
-        self.switching()
+        self.permission()
             .is_some_and(|choice| choice.enabled(settings))
     }
 
     /// The Steam wrapper must know whether switching actually runs, including after a
     /// failed recovery. A process lock cannot outlive a crash and needs no display probe.
     pub fn select(&self, settings: &AppSettings, _path: &std::path::Path, blocked: bool) {
-        let enabled = !blocked && self.wanted(settings);
+        let enabled = !blocked && self.switching().is_some() && self.wanted(settings);
 
         #[cfg(target_os = "linux")]
         if let Some(choice) = self.switching() {
@@ -105,7 +129,19 @@ impl Choice {
                     .write(true)
                     .open(choice.lock_path(_path))
                     .ok()
-                    .filter(|file| file.try_lock().is_ok());
+                    .filter(|file| {
+                        // The wrapper briefly takes the lock to check whether it is held.
+                        for _ in 0..3 {
+                            match file.try_lock() {
+                                Ok(()) => return true,
+                                Err(std::fs::TryLockError::WouldBlock) => {
+                                    std::thread::sleep(std::time::Duration::from_millis(5))
+                                }
+                                Err(_) => return false,
+                            }
+                        }
+                        file.try_lock().is_ok()
+                    });
                 if held.is_none() {
                     tracing::warn!("could not tell the Steam wrapper about monitor switching");
                     self.0.uses_alternative.store(false, Ordering::Release);
@@ -123,7 +159,6 @@ impl Choice {
             .chain([&self.0.standard])
             .find(|way| way.descriptor.kind == BackendKind::Plasma)
             .map(|way| way.backend.as_ref())
-            .or(self.0.recovery_only.as_deref())
             .ok_or_else(|| {
                 AppError::recovery(
                     "plasma_unavailable",
@@ -216,10 +251,6 @@ impl Choice {
         };
         if let Some(plasma) = Plasma::session() {
             let backend = Arc::new(plasma);
-            if backend.list_displays().await.is_err() {
-                // Keep a route for Restore desktop after the tool or monitor returns.
-                return Ok(Self::with_recovery(standard, None, Some(backend)));
-            }
             let way = Way::new(
                 backend,
                 BackendDescriptor {
@@ -228,7 +259,7 @@ impl Choice {
                 },
             )
             .await?;
-            return Ok(Self::new(standard, Some(way)));
+            return Ok(Self::probe(standard, way).await);
         }
         let alternative = if !super::plasma::on_kde() && SessionBus::is_there().await {
             Some(

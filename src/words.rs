@@ -605,6 +605,12 @@ pub const MANUAL_REPAIR: &str = "Your display settings have changed since the ga
 
 fn known_problem(error: &AppError) -> Option<&'static str> {
     Some(match error.code() {
+        "monitor_overlap" => {
+            "This size would overlap another monitor. Choose a smaller size or move the monitors apart in Display Settings."
+        }
+        "ambiguous_mode" => {
+            "This monitor’s current mode can’t be restored exactly. Choose another mode in Display Settings."
+        }
         "plasma_unavailable" => RETRY_PLASMA,
         "desktop_repaired" => MANUAL_REPAIR,
         "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,

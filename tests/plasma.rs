@@ -2,7 +2,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, os::unix::fs::symlink, time::Duration};
 use stretchedx_lib::{
     backend::{DisplayBackend, plasma::Plasma},
     storage::RecoveryJournal,
@@ -25,6 +25,13 @@ struct Lab(TempDir);
 impl Lab {
     fn new() -> Self {
         let lab = Self(tempfile::tempdir().unwrap());
+        // Never open the executable for writing while parallel tests may fork.
+        // An inherited writable descriptor can briefly make exec return ETXTBSY.
+        symlink(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/kscreen-doctor"),
+            lab.0.path().join("doctor"),
+        )
+        .unwrap();
         lab.write(&[output("DP-1", 1)]);
         lab.identity("DP-1", 1);
         lab.script(
@@ -33,6 +40,8 @@ test -s recovery.json || exit 1
 echo "$@" >> calls
 mode=${1##*.}
 sed -i "0,/\"currentModeId\":\"[0-9]*\"/s//\"currentModeId\":\"$mode\"/" state
+if test -e renumber; then sed -i 's/"priority":1/"priority":2/g;s/"priority":0/"priority":1/g' state; rm renumber; fi
+sed -i 's/"priority":3/"priority":2/g' state
 test ! -e fail"#,
         );
         lab
@@ -54,13 +63,7 @@ test ! -e fail"#,
         fs::write(path.join("edid"), data).unwrap();
     }
     fn script(&self, code: &str) {
-        let path = self.0.path().join("doctor");
-        fs::write(
-            &path,
-            format!("#!/bin/sh\ncd \"$(dirname \"$0\")\"\n{code}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(self.0.path().join("response"), code).unwrap();
     }
     fn backend(&self) -> Plasma {
         Plasma::new(
@@ -317,7 +320,6 @@ async fn invalid_reports_and_unsupported_layouts_never_reach_a_write() {
         ("rotation", json!(0)),
         ("scale", json!(0)),
         ("clones", json!([2])),
-        ("priority", json!(0)),
         ("replicationSource", json!(1)),
     ] {
         let mut monitor = output("DP-1", 1);
@@ -394,4 +396,200 @@ async fn game_exit_and_shutdown_both_restore_the_desktop() {
             143985
         );
     }
+}
+
+#[tokio::test]
+async fn priority_numbers_may_change_without_reordering_the_monitors() {
+    for priorities in [vec![0], vec![0, 1], vec![1, 3]] {
+        let lab = Lab::new();
+        if priorities[0] == 0 {
+            fs::write(lab.0.path().join("renumber"), "").unwrap();
+        }
+        let mut outputs = vec![];
+        for (i, p) in priorities.iter().enumerate() {
+            let name = format!("DP-{}", i + 1);
+            lab.identity(&name, i as u8 + 1);
+            let mut monitor = output(&name, i as u32 + 1);
+            monitor["priority"] = json!(p);
+            outputs.push(monitor);
+        }
+        lab.write(&outputs);
+        let backend = lab.backend();
+        assert!(backend.list_displays().await.unwrap()[0].primary);
+        let saved = switch(&backend, &lab.journal(), &lab.game().await, &[])
+            .await
+            .unwrap();
+        backend.restore(&saved).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn both_nested_crash_windows_restore_the_first_desktop_even_when_the_second_game_uses_it() {
+    for native in [true, false] {
+        for after_pop in [true, false] {
+            let lab = Lab::new();
+            let backend = lab.backend();
+            let mut game = lab.game().await;
+            let first = switch(&backend, &lab.journal(), &game, &[]).await.unwrap();
+            if native {
+                game.display_settings.game_resolution = support::size(2560, 1440);
+            }
+            game.display_settings.refresh_rate_millihertz =
+                Some(if native { 143985 } else { 120000 });
+            let second = backend.snapshot(&game).await.unwrap();
+            let transition =
+                stretchedx_lib::switching::undoing_all([&first, &second].into_iter()).unwrap();
+            lab.journal().write(&transition).unwrap();
+            if after_pop {
+                backend.apply(&game, &second).await.unwrap();
+                backend.restore(&second).await.unwrap();
+            }
+            lab.restart(true).await;
+            assert!(lab.journal().load().unwrap().is_none());
+            assert_eq!(
+                backend.list_displays().await.unwrap()[0]
+                    .current_mode
+                    .refresh_rate_millihertz,
+                143985
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_modes_are_excluded_without_blocking_a_neighbour() {
+    let lab = Lab::new();
+    lab.identity("DP-2", 2);
+    let mut second = output("DP-2", 2);
+    let mut duplicate = second["modes"][0].clone();
+    duplicate["id"] = json!("9");
+    second["modes"].as_array_mut().unwrap().push(duplicate);
+    let mut first = output("DP-1", 1);
+    let mut duplicate = first["modes"][2].clone();
+    duplicate["id"] = json!("8");
+    first["modes"].as_array_mut().unwrap().push(duplicate);
+    lab.write(&[first, second]);
+    let mut game = lab.game().await;
+    let backend = lab.backend();
+    let displays = backend.list_displays().await.unwrap();
+    assert_eq!(displays[0].available_modes.len(), 2);
+    let saved = switch(&backend, &lab.journal(), &game, &[]).await.unwrap();
+    backend.restore(&saved).await.unwrap();
+    game.display_settings.refresh_rate_millihertz = Some(120000);
+    assert!(backend.snapshot(&game).await.is_err());
+    game.target_display_id = displays[1].id.clone();
+    assert!(backend.snapshot(&game).await.is_err());
+}
+
+#[tokio::test]
+async fn a_neighbour_disabled_by_hand_stays_off_after_confirmed_recovery() {
+    let lab = Lab::new();
+    lab.identity("DP-2", 2);
+    lab.write(&[output("DP-1", 1), output("DP-2", 2)]);
+    switch(&lab.backend(), &lab.journal(), &lab.game().await, &[])
+        .await
+        .unwrap();
+    let mut first = output("DP-1", 1);
+    first["currentModeId"] = json!("2");
+    lab.write(&[first, output("DP-2", 0)]);
+    let app = lab.restart(true).await;
+    assert_eq!(
+        app.get_status().await.recovery_issue,
+        Some(stretchedx_lib::backend::choice::RecoveryIssue::Repaired)
+    );
+    app.replace_repaired_desktop().await.unwrap();
+    assert_eq!(lab.backend().list_displays().await.unwrap().len(), 1);
+    assert!(lab.journal().load().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_overlap_explains_which_choice_to_change() {
+    let lab = Lab::new();
+    let mut first = output("DP-1", 1);
+    first["currentModeId"] = json!("2");
+    let mut second = output("DP-2", 2);
+    second["pos"]["x"] = json!(1536);
+    lab.identity("DP-2", 2);
+    lab.write(&[first, second]);
+    let mut game = lab.game().await;
+    game.display_settings.game_resolution = support::size(2560, 1440);
+    game.display_settings.refresh_rate_millihertz = None;
+    assert_eq!(
+        lab.backend().snapshot(&game).await.unwrap_err().code(),
+        "monitor_overlap"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_probe_can_recover_after_reconnection_or_a_successful_restore() {
+    for pending in [false, true] {
+        let lab = Lab::new();
+        if pending {
+            switch(&lab.backend(), &lab.journal(), &lab.game().await, &[])
+                .await
+                .unwrap();
+        }
+        fs::write(
+            lab.0.path().join("settings.json"),
+            r#"{"switchPlasma":true}"#,
+        )
+        .unwrap();
+        let standard = Way::new(
+            Arc::new(support::gamescope(vec![])),
+            BackendDescriptor::test("Gamescope"),
+        )
+        .await
+        .unwrap();
+        let way = Way::new(
+            Arc::new(lab.backend()),
+            BackendDescriptor {
+                kind: BackendKind::Plasma,
+                name: "Plasma".into(),
+            },
+        )
+        .await
+        .unwrap();
+        fs::remove_file(lab.0.path().join("card0-DP-1/edid")).unwrap();
+        let choice = Choice::probe(standard, way).await;
+        lab.identity("DP-1", 1);
+        let app = AppService::with_choice(
+            AppPaths::in_directory(lab.0.path()),
+            choice,
+            Arc::new(NoopEventSink),
+        )
+        .await
+        .unwrap();
+        assert!(app.get_status().await.launch_only());
+        assert!(!app.is_not_needed_unseen().await);
+        if !pending {
+            app.list_displays().await.unwrap();
+        }
+        assert!(app.runs_in_background());
+        assert!(lab.journal().load().unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn the_startup_probe_retries_while_outputs_settle() {
+    let lab = Lab::new();
+    lab.script("if [ ! -e asked ]; then touch asked; exit 1; fi\ncat state");
+    let standard = Way::new(
+        Arc::new(support::gamescope(vec![])),
+        BackendDescriptor::test("Gamescope"),
+    )
+    .await
+    .unwrap();
+    let way = Way::new(
+        Arc::new(lab.backend()),
+        BackendDescriptor {
+            kind: BackendKind::Plasma,
+            name: "Plasma".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        Choice::probe(standard, way).await.switching(),
+        Some(stretchedx_lib::settings::Switching::Persistent)
+    );
 }

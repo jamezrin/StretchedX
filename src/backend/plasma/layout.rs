@@ -149,11 +149,11 @@ impl Desktop {
                 mode: None,
             };
             if output.enabled {
-                if output.priority == 0 || !priorities.insert(output.priority) {
+                if !priorities.insert(output.priority) {
                     return Err(unavailable());
                 }
                 let mut listed = BTreeMap::new();
-                let mut available_modes = Vec::new();
+                let mut ambiguous = Vec::new();
                 for mode in output.modes {
                     let rate = (mode.refresh_rate * 1000.).round();
                     if !mode.size.is_valid()
@@ -164,15 +164,21 @@ impl Desktop {
                         return Err(unavailable());
                     }
                     let value = DisplayMode::new(mode.size, rate as u32)?;
-                    if listed.insert(mode.id, value).is_some() || available_modes.contains(&value) {
+                    if listed.values().any(|other| *other == value) {
+                        ambiguous.push(value);
+                    }
+                    if listed.insert(mode.id, value).is_some() {
                         return Err(unavailable());
                     }
-                    available_modes.push(value);
                 }
                 let current_mode = *listed
                     .get(&output.current_mode_id)
                     .ok_or_else(unavailable)?;
                 monitor.mode = Some(current_mode);
+                // KScreen can report the same size and rate for different timings.
+                // Keep the observed mode for comparison, never select an ambiguous ID.
+                listed.retain(|_, mode| !ambiguous.contains(mode));
+                let available_modes = listed.values().copied().collect();
                 let preferred = output
                     .preferred_modes
                     .iter()
@@ -186,7 +192,7 @@ impl Desktop {
                     ),
                     current_mode,
                     available_modes,
-                    primary: output.priority == 1,
+                    primary: false,
                     position: Some((monitor.position.x, monitor.position.y)),
                     scaling_driver: None,
                     scaling_on: false,
@@ -198,8 +204,19 @@ impl Desktop {
             }
             layout.insert(id, monitor);
         }
-        if !priorities.contains(&1) {
+        if priorities.is_empty() {
             return Err(unavailable());
+        }
+        // KWin may start at zero or leave gaps. KScreen renumbers on apply.
+        for monitor in layout.values_mut() {
+            monitor.priority = if monitor.mode.is_some() {
+                1 + priorities.range(..monitor.priority).count() as u32
+            } else {
+                0
+            };
+        }
+        for display in &mut displays {
+            display.primary = layout[&display.id].priority == 1;
         }
         validate(&layout)?;
         displays.sort_by_key(|d| !d.primary);
@@ -220,6 +237,15 @@ impl Desktop {
             .ok_or_else(|| {
                 AppError::validation("display_target_not_found", "Choose a connected monitor.")
             })?;
+        if !self.modes[id]
+            .values()
+            .any(|mode| Some(*mode) == monitor.mode)
+        {
+            return Err(AppError::validation(
+                "ambiguous_mode",
+                "The current mode is ambiguous.",
+            ));
+        }
         let rate = settings.refresh_rate_millihertz;
         let wanted = rate.unwrap_or(monitor.mode.unwrap().refresh_rate_millihertz);
         let mode = self.modes[id]
@@ -236,31 +262,45 @@ impl Desktop {
                 )
             })?;
         monitor.mode = Some(*mode);
-        validate(&layout)?;
+        validate(&layout).map_err(|_| {
+            AppError::validation(
+                "monitor_overlap",
+                "The requested mode overlaps another output.",
+            )
+        })?;
         Ok(layout)
     }
 
     /// Even after confirmation, only undo modes the game changed. A player may
     /// have fixed a neighbour or moved the screens in the meantime.
-    pub fn restoration(&self, original: &Layout, expected: &Layout) -> Result<Layout, AppError> {
-        if self.layout.len() != original.len() || original.len() != expected.len() {
+    pub fn restoration<'a>(
+        &self,
+        original: &Layout,
+        layers: impl Iterator<Item = &'a Layout>,
+    ) -> Result<Layout, AppError> {
+        if self.layout.len() != original.len() {
             return Err(unavailable());
         }
         let mut target = self.layout.clone();
-        for (id, monitor) in &mut target {
-            let before = original.get(id).ok_or_else(unavailable)?;
-            let game = expected.get(id).ok_or_else(unavailable)?;
-            let mut check = before.clone();
-            check.mode = game.mode;
-            if monitor.port != before.port
-                || &check != game
-                || monitor.mode.is_some() != before.mode.is_some()
-                || game.mode.is_some() != before.mode.is_some()
-            {
+        // The union of changes matters even when the top game uses the desktop mode.
+        for layer in layers {
+            if layer.len() != original.len() {
                 return Err(unavailable());
             }
-            if before.mode != game.mode {
-                monitor.mode = before.mode;
+            for (id, monitor) in &mut target {
+                let before = original.get(id).ok_or_else(unavailable)?;
+                let game = layer.get(id).ok_or_else(unavailable)?;
+                let mut check = before.clone();
+                check.mode = game.mode;
+                if monitor.port != before.port
+                    || &check != game
+                    || game.mode.is_some() != before.mode.is_some()
+                {
+                    return Err(unavailable());
+                }
+                if before.mode != game.mode {
+                    monitor.mode = before.mode;
+                }
             }
         }
         Ok(target)

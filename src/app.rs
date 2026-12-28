@@ -632,6 +632,14 @@ impl AppService {
         self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
+        // A foreground refresh after reconnecting can make switching available again.
+        let idle = {
+            let status = self.inner.status.read().await;
+            !status.automation_paused && status.recovery == RecoveryState::None
+        };
+        if idle && self.inner.backend.retry_probe().await {
+            self.restart_automation(RestoreReason::User).await?;
+        }
         self.inner.backend.list_displays().await
     }
 
@@ -1103,6 +1111,7 @@ impl AppService {
             status.automation_paused = false;
         }
         if reason != RestoreReason::Shutdown {
+            self.inner.backend.retry_probe().await;
             let settings = self.get_settings().await;
             self.inner
                 .backend
@@ -1474,7 +1483,9 @@ impl AppService {
         }
         self.recover_at_startup().await;
         // A successful restore can re-enable the watcher that was blocked at sign-in.
-        !self.runs_in_background() && self.inner.status.read().await.recovery == RecoveryState::None
+        !self.runs_in_background()
+            && !self.inner.backend.wanted(&self.get_settings().await)
+            && self.inner.status.read().await.recovery == RecoveryState::None
     }
 
     /// Whether to begin without a window. `asked` is set for a start at sign-in.

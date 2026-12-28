@@ -29,6 +29,8 @@ pub fn unavailable() -> AppError {
 struct Saved {
     original: Layout,
     expected: Layout,
+    #[serde(default)]
+    intermediate: Vec<Layout>,
 }
 
 fn saved(snapshot: &DisplaySnapshot) -> Result<Saved, AppError> {
@@ -119,8 +121,11 @@ impl Plasma {
         if now.layout == saved.original {
             return Ok(());
         }
-        let target = now.restoration(&saved.original, &saved.expected)?;
-        if now.layout != saved.expected && !confirmed {
+        let target = now.restoration(
+            &saved.original,
+            saved.intermediate.iter().chain([&saved.expected]),
+        )?;
+        if now.layout != saved.expected && !saved.intermediate.contains(&now.layout) && !confirmed {
             return Err(AppError::validation(
                 "desktop_repaired",
                 "The monitor settings have changed since the game started.",
@@ -156,6 +161,7 @@ impl DisplayBackend for Plasma {
         let expected = desktop.plan(profile)?;
         let payload = serde_json::to_value(Saved {
             original: desktop.layout,
+            intermediate: Vec::new(),
             expected,
         })
         .map_err(|_| unavailable())?;

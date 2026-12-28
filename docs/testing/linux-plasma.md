@@ -4,9 +4,11 @@
 
 Gamescope stays selected until the player accepts the persistence warning. GNOME and Plasma have separate settings. The Steam wrapper checks the matching setting and a lock held by the running app while that choice is active. The operating system releases the lock on a crash. The wrapper never needs to open the recovery file.
 
-On Plasma 6 Wayland, Stretched X asks `kscreen-doctor --json` for the layout. It matches each connected port to one DRM connector with a checksummed EDID and serial, then uses a fingerprint as the monitor ID. Missing or duplicate identities, mirroring, ambiguous modes and overlapping layouts are unsupported. The saved layout includes disabled monitors. Only enabled monitors appear as choices.
+On Plasma 6 Wayland, Stretched X asks `kscreen-doctor --json` for the layout. It matches each connected port to one DRM connector with a checksummed EDID and serial, then uses a fingerprint as the monitor ID. Missing or duplicate identities, mirroring and overlapping layouts are unsupported. The EDID block count must match the base block. HDMI extension-count overrides are not supported. Modes sharing a size and refresh rate are omitted. A monitor already using such a mode cannot be switched, but its neighbours can. Enabled monitors are compared in priority order because KScreen can renumber them on apply. The saved layout includes disabled monitors. Only enabled monitors appear as choices.
 
 KScreen mode numbers can change. Stretched X looks up the current number by size and refresh rate in millihertz just before each change. It sends mode arguments only, then reads the layout back. There is a gap between the query and the command during which a monitor can be unplugged. A failed verification starts rollback. If the screen no longer matches, the recovery file stays.
+
+During nested switches the recovery file includes the original desktop and each game layout. Recovery accepts any of those game layouts automatically and undoes the modes changed by any layer. If the player changed a connected neighbour, confirmation leaves that neighbour alone. At sign-in, a failed probe gets two short retries. Returning to the window after reconnecting a monitor or completing recovery lets Stretched X check again.
 
 ## Automated checks
 
