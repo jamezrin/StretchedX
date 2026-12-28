@@ -5,8 +5,87 @@ use std::{
     process::{Child, Command},
 };
 
+/// Shared by the launch button, the display layer and its deadline. Each attempt
+/// gets a new channel so a late cancellation can never affect another launch.
+#[derive(Clone)]
+pub struct LaunchToken(tokio::sync::watch::Sender<LaunchState>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum LaunchState {
+    Ready,
+    Dispatched,
+    Ended,
+}
+
+impl Default for LaunchToken {
+    fn default() -> Self {
+        Self(tokio::sync::watch::channel(LaunchState::Ready).0)
+    }
+}
+
+impl LaunchToken {
+    pub fn cancel(&self) {
+        self.finish();
+    }
+
+    pub(crate) fn finish(&self) -> bool {
+        self.0.send_replace(LaunchState::Ended) != LaunchState::Ended
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        *self.0.borrow() == LaunchState::Ended
+    }
+
+    pub(crate) async fn wait(&self) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|state| *state == LaunchState::Ended)
+            .await;
+    }
+
+    fn claim(&self) -> bool {
+        self.0.send_if_modified(|state| {
+            if *state != LaunchState::Ready {
+                return false;
+            }
+            *state = LaunchState::Dispatched;
+            true
+        })
+    }
+}
+
+pub struct Prepared {
+    pub(crate) request: Request,
+    pub(crate) token: LaunchToken,
+    pub(crate) switched: bool,
+}
+
+impl Prepared {
+    pub fn cancel(&self) {
+        self.token.cancel();
+    }
+
+    pub fn dispatch<T>(
+        self,
+        launch: impl FnOnce(Request) -> Result<T, AppError>,
+    ) -> Result<Option<T>, AppError> {
+        if !self.token.claim() {
+            return Ok(None);
+        }
+        launch(self.request)
+            .map(Some)
+            .inspect_err(|_| self.token.cancel())
+    }
+}
+
 pub enum Request {
     Steam(String),
+    Launcher(crate::integrations::launchers::Target),
     Standalone {
         profile: Box<GameProfile>,
         wrapped: bool,
@@ -18,7 +97,18 @@ impl Request {
         if let Some(id) = profile.game.steam_app_id {
             return crate::integrations::steam::launch_url(id).map(Self::Steam);
         }
-        profile.game.launch.as_ref()?;
+        if profile.game.launch.is_none() {
+            return profile
+                .game
+                .launcher
+                .as_deref()
+                .cloned()
+                .map(Self::Launcher);
+        }
+        let path = &profile.game.launch.as_ref()?.path;
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
         Some(Self::Standalone {
             profile: Box::new(profile.clone()),
             wrapped: status.launch_only(),
@@ -140,4 +230,90 @@ pub fn wrap(args: Vec<std::ffi::OsString>) -> std::process::ExitCode {
     let _ = Command::new(program).args(rest).exec();
     eprintln!("Stretched X couldn’t start the game.");
     ExitCode::FAILURE
+}
+
+pub(crate) fn unavailable() -> AppError {
+    AppError::validation(
+        "shortcut_missing",
+        "The saved game or preset is unavailable.",
+    )
+}
+
+/// The wrapper can only identify a Steam game by its app number. Refuse an ambiguous
+/// mapping before changing either profile.
+pub(crate) fn unique(profiles: &[GameProfile], id: uuid::Uuid) -> Result<&GameProfile, AppError> {
+    let mut matches = profiles.iter().filter(|p| p.id == id);
+    let game = matches.next().ok_or_else(unavailable)?;
+    if matches.next().is_some()
+        || game.game.steam_app_id.is_some_and(|app| {
+            profiles
+                .iter()
+                .any(|other| other.id != id && other.game.steam_app_id == Some(app))
+        })
+    {
+        return Err(AppError::validation(
+            "launch_ambiguous",
+            "More than one game matches.",
+        ));
+    }
+    Ok(game)
+}
+
+pub(crate) fn changed() -> AppError {
+    AppError::validation("launch_changed", "Settings changed during launch.")
+}
+
+/// Re-read the same file the Steam wrapper reads. A refused or superseded save must
+/// never dispatch the previous setup, even if it is still visible in the window.
+pub(crate) async fn verify(
+    service: &crate::app::AppService,
+    expected: GameProfile,
+) -> Result<(), AppError> {
+    use crate::{app::RecoveryState, process::ExecutableCaseSensitivity};
+    if let Some(snapshot) = service.launch_processes().await {
+        let names = expected
+            .game
+            .executable_matchers
+            .iter()
+            .map(|m| m.executable_name.as_str());
+        if !snapshot
+            .matching_process_ids(names, ExecutableCaseSensitivity::platform_default())
+            .is_empty()
+        {
+            return Err(AppError::validation(
+                "launch_running",
+                "This game is running.",
+            ));
+        }
+    }
+    let status = service.get_status().await;
+    // A deferred Plasma restore blocks monitor changes, but Gamescope leaves the desktop alone.
+    let deferred = status.launch_only() && status.recovery_issue.is_some();
+    let recovery_blocks_launch = status.restore_failed
+        || status.automation_paused
+        || matches!(
+            status.recovery,
+            RecoveryState::Pending { .. } | RecoveryState::Failed { .. }
+        );
+    if status.shutting_down || (!deferred && recovery_blocks_launch) {
+        return Err(AppError::validation(
+            "display_change_active",
+            "Restore the desktop first.",
+        ));
+    }
+    if (status.active_profile_ids.contains(&expected.id)
+        && expected.automation_rules.restore_on_final_process_exit)
+        || status.test_seconds_remaining.is_some()
+    {
+        return Err(AppError::validation(
+            "profile_in_use",
+            "The settings are in use.",
+        ));
+    }
+    let profiles = service.list_profiles().await?;
+    if unique(&profiles, expected.id)? != &expected {
+        return Err(changed());
+    }
+    expected.validate_for_saving()?;
+    Ok(())
 }

@@ -61,6 +61,14 @@ pub fn for_event(event: &AppEvent, game: Option<&str>) -> Option<Notice> {
             "Couldn't change color vibrance".to_owned(),
             "Your game still has its display settings, but color vibrance couldn't be applied or verified.",
         ),
+        AppEvent::Vrr(error) if error.code() == crate::backend::vrr::NOT_PUT_BACK => (
+            "Couldn’t restore variable refresh rate".into(),
+            "Your desktop is back. Check variable refresh rate in your display settings.",
+        ),
+        AppEvent::Vrr(_) => (
+            "Couldn’t apply variable refresh rate".into(),
+            "Switching continues with the available refresh setting.",
+        ),
         AppEvent::DriverSize(_) => (
             "Your graphics driver still has a game's size".to_owned(),
             "Your desktop is back. Open Stretched X to see what to check.",

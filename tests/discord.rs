@@ -260,3 +260,36 @@ fn discord_hears_about_the_game_and_the_connection_ends_with_it() {
     discord.show(None);
     assert_eq!(next(), None);
 }
+
+#[gpui::test]
+async fn discord_only_sees_play_between_preparation_and_another_launch(cx: &mut TestAppContext) {
+    let (system, told) = with_discord();
+    let id = Uuid::new_v4();
+    let mut game = profile(id, "game.exe");
+    game.automation_rules.switch_before_launching = true;
+    game.automation_rules.restore_on_final_process_exit = false;
+    let app = app_in(
+        TempDir::new().unwrap(),
+        FakeBackend::default(),
+        vec![game],
+        system,
+        cx,
+    );
+    app.ready(cx).await;
+    app.watch();
+    turn(&app, true, cx);
+    app.model.update(cx, |m, cx| m.launch_game(id, None, cx));
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert!(told.borrow().is_empty());
+    app.programs.start("game.exe");
+    app.until(cx, |m| m.playing(id) && !m.launching(id)).await;
+    assert_eq!(*told.borrow(), [Some(example())]);
+    app.programs.stop("game.exe");
+    app.until(cx, |m| !m.playing(id) && m.locked(id)).await;
+    app.model.update(cx, |m, cx| m.launch_game(id, None, cx));
+    app.until(cx, |m| m.status().unwrap().pending_launch == Some(id))
+        .await;
+    assert_eq!(*told.borrow(), [Some(example()), None]);
+    app.model.update(cx, |m, _| m.cancel_launch(id));
+    app.until(cx, |m| !m.locked(id)).await;
+}

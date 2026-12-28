@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{Display, DisplayMode, DisplaySettings, Resolution},
+    domain::{Display, DisplayMode, DisplaySettings, Resolution, Vrr},
     error::AppError,
 };
 
@@ -193,6 +193,29 @@ impl Layout {
                 .all(|area| other.areas.iter().any(|same| area.same_as(same)))
     }
 
+    /// Only mode identifiers and the variable flag may differ. Never forgive a
+    /// changed size, rate, scale, monitor, picture or arrangement.
+    pub(super) fn same_except_vrr(&self, other: &Self) -> bool {
+        let mut normalized = self.clone();
+        for output in normalized
+            .areas
+            .iter_mut()
+            .flat_map(|area| &mut area.outputs)
+        {
+            if let Some(actual) = other
+                .areas
+                .iter()
+                .flat_map(|area| &area.outputs)
+                .find(|o| o.monitor == output.monitor)
+                && actual.mode.variable != output.mode.variable
+            {
+                output.mode.variable = actual.mode.variable;
+                output.mode.id.clone_from(&actual.mode.id);
+            }
+        }
+        normalized.same_as(other)
+    }
+
     /// Whether GNOME takes monitors in these places: from the corner, all in touch, none on top of
     /// another.
     fn holds_together(&self) -> bool {
@@ -314,6 +337,21 @@ impl Desktop {
                     vibrance_driver: None,
                     size_driver: None,
                     hdr: None,
+                    vrr: if area.outputs.len() == 1 && usable(monitor).any(|m| m.id.variable) {
+                        let variants = |variable| {
+                            usable(monitor)
+                                .filter(|m| m.id.variable == variable)
+                                .map(shown_mode)
+                                .collect()
+                        };
+                        Some(Vrr::Modes {
+                            enabled: output.mode.variable,
+                            fixed: variants(false),
+                            variable: variants(true),
+                        })
+                    } else {
+                        None
+                    },
                 });
             }
         }
@@ -325,7 +363,7 @@ impl Desktop {
         &self,
         display_id: &str,
         settings: &DisplaySettings,
-    ) -> Result<Layout, AppError> {
+    ) -> Result<(Layout, bool), AppError> {
         let (size, rate) = (settings.game_resolution, settings.refresh_rate_millihertz);
         let mut layout = self.layout.clone();
         let index = layout
@@ -351,7 +389,7 @@ impl Desktop {
         };
         let mode = self
             .monitor(&output.monitor)
-            .and_then(|monitor| mode_for(monitor, &output.mode, size, rate))
+            .and_then(|monitor| mode_for(monitor, &output.mode, size, rate, settings.vrr))
             .ok_or_else(|| {
                 AppError::validation(
                     "unsupported_display_mode",
@@ -362,6 +400,9 @@ impl Desktop {
                 )
             })?;
         output.mode = mode.id.clone();
+        let mismatch = settings
+            .vrr
+            .is_some_and(|wanted| wanted != output.mode.variable);
 
         if !self.one_scale_for_all {
             // A scaled desktop hands the game fewer pixels than it asked for.
@@ -381,13 +422,43 @@ impl Desktop {
             }
         }
         if settings.turn_off_other_monitors {
-            return Ok(layout.only(index));
+            return Ok((layout.only(index), mismatch));
         }
-        Ok(layout.rearranged(index, before))
+        Ok((layout.rearranged(index, before), mismatch))
+    }
+
+    /// If Mutter rejects a variant, try the same layout with the current
+    /// refresh policy. Only substitute usable modes at exactly the planned rate.
+    pub(super) fn retaining_policy(&self, mut layout: Layout) -> Layout {
+        for area in &mut layout.areas {
+            for output in &mut area.outputs {
+                let Some(current) = self
+                    .layout
+                    .areas
+                    .iter()
+                    .flat_map(|area| &area.outputs)
+                    .find(|o| o.monitor == output.monitor)
+                else {
+                    continue;
+                };
+                if current.mode.variable != output.mode.variable
+                    && let Some(monitor) = self.monitor(&output.monitor)
+                    && let Some(mode) = usable(monitor).find(|m| {
+                        m.id.variable == current.mode.variable
+                            && m.id.resolution == output.mode.resolution
+                            && m.id.refresh_rate_millihertz == output.mode.refresh_rate_millihertz
+                            && m.scales.iter().any(|scale| same_scale(*scale, area.scale))
+                    })
+                {
+                    output.mode = mode.id.clone();
+                }
+            }
+        }
+        layout
     }
 
     /// A saved layout for the monitors as they are plugged in now, or why it does not fit them.
-    pub fn refitted(&self, saved: &Layout) -> Result<Layout, String> {
+    pub fn refitted(&self, saved: &Layout) -> Result<(Layout, bool), String> {
         let outputs = saved.areas.iter().flat_map(|area| &area.outputs);
         let known: Vec<&MonitorId> = outputs
             .map(|output| &output.monitor)
@@ -417,26 +488,41 @@ impl Desktop {
         };
 
         let mut layout = saved.clone();
-        for output in layout.areas.iter_mut().flat_map(|area| &mut area.outputs) {
-            let monitor = now(&output.monitor)?;
-            let saved = &output.mode;
-            let same = |mode: &&Mode| {
-                mode.id.resolution == saved.resolution
-                    && mode.id.refresh_rate_millihertz == saved.refresh_rate_millihertz
-                    && mode.id.variable == saved.variable
-            };
-            let mut modes = monitor.modes.iter();
-            let mode = modes
-                .find(|mode| mode.id == *saved)
-                .or_else(|| monitor.modes.iter().find(same))
-                .ok_or("a monitor no longer has the mode it was in")?;
-            output.mode = mode.id.clone();
-            output.monitor = monitor.id.clone();
+        let mut mismatch = false;
+        for area in &mut layout.areas {
+            let area_scale = area.scale;
+            for output in &mut area.outputs {
+                let monitor = now(&output.monitor)?;
+                let saved = &output.mode;
+                let same = |mode: &&Mode| {
+                    mode.id.resolution == saved.resolution
+                        && mode.id.refresh_rate_millihertz == saved.refresh_rate_millihertz
+                };
+                let mut modes = monitor.modes.iter();
+                let mode = modes
+                    .find(|mode| mode.id == *saved)
+                    .or_else(|| {
+                        monitor
+                            .modes
+                            .iter()
+                            .filter(same)
+                            .find(|m| m.id.variable == saved.variable)
+                    })
+                    .or_else(|| {
+                        usable(monitor)
+                            .filter(same)
+                            .find(|m| m.scales.iter().any(|scale| same_scale(*scale, area_scale)))
+                    })
+                    .ok_or("a monitor no longer has the mode it was in")?;
+                mismatch |= mode.id.variable != saved.variable;
+                output.mode = mode.id.clone();
+                output.monitor = monitor.id.clone();
+            }
         }
         for id in layout.off.iter_mut().chain(&mut layout.for_lease) {
             *id = now(id)?.id.clone();
         }
-        Ok(layout)
+        Ok((layout, mismatch))
     }
 }
 
@@ -460,17 +546,22 @@ fn mode_for<'a>(
     now: &ModeId,
     size: Resolution,
     rate: Option<u32>,
+    requested: Option<bool>,
 ) -> Option<&'a Mode> {
     let wanted = rate.unwrap_or(now.refresh_rate_millihertz);
-    usable(monitor)
-        .filter(|mode| mode.id.resolution == size)
-        .filter(|mode| rate.is_none_or(|rate| mode.id.refresh_rate_millihertz == rate))
-        .min_by_key(|mode| {
-            (
-                mode.id.refresh_rate_millihertz.abs_diff(wanted),
-                mode.id.variable != now.variable,
-            )
-        })
+    let choose = |variant: Option<bool>| {
+        usable(monitor)
+            .filter(|mode| variant.is_none_or(|v| v == mode.id.variable))
+            .filter(|mode| mode.id.resolution == size)
+            .filter(|mode| rate.is_none_or(|rate| mode.id.refresh_rate_millihertz == rate))
+            .min_by_key(|mode| {
+                (
+                    mode.id.refresh_rate_millihertz.abs_diff(wanted),
+                    mode.id.variable != now.variable,
+                )
+            })
+    };
+    choose(requested).or_else(|| choose(None))
 }
 
 fn same_scale(left: f64, right: f64) -> bool {

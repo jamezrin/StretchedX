@@ -108,6 +108,7 @@ pub fn undoing_all<'a>(
         baseline.also_undo_driver_scaling_of(later);
         baseline.also_undo_driver_vibrance_of(later);
         baseline.also_undo_hdr_of(later);
+        baseline.also_undo_vrr_of(later);
         baseline.also_undo_sizes_of(later);
     }
     if !intermediate.is_empty() {

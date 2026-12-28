@@ -249,6 +249,9 @@ async fn a_game_prepared_for_gamescope_only_needs_a_program_and_a_monitor(cx: &m
         let screen = open_with(linux(), backend, vec![prepared], cx).await;
         let mut view = switch_the_monitor(&screen, cx).await;
 
+        // The extra automation row can put the program field below the fixed footer.
+        view.cx
+            .simulate_resize(gpui::size(gpui::px(984.), gpui::px(800.)));
         for monitor in [monitor_first, !monitor_first] {
             if monitor {
                 view.press("monitor");

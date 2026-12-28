@@ -46,6 +46,7 @@ use crate::{
 const AMD_REPORT: &str =
     "https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml";
 const LABELS: gpui::Pixels = px(82.);
+const VRR_LABEL: gpui::Pixels = px(132.);
 const BEZEL: gpui::Pixels = px(5.);
 /// Room for the monitor's picture, whatever its shape.
 const MONITOR: (f32, f32) = (260., 146.25);
@@ -322,6 +323,8 @@ impl Shell {
         let dynamic = model.dynamic_options();
         let playing = model.playing(game.id);
         let pending = model.launching(game.id);
+        let id = game.id;
+        let cancellable = model.cancelling_available(id);
         let saving = model.saving();
 
         let mut parts = vec![head(&page, cx).into_any_element()];
@@ -335,7 +338,14 @@ impl Shell {
         parts.push(stage(&page.game.display_settings, window, cx).into_any_element());
         parts.push(self.fields(&page, window, cx).into_any_element());
         let steam = page.game.game.steam_app_id;
-        let target = steam.is_some() || page.game.game.launch.is_some();
+        let launcher = page
+            .game
+            .game
+            .launcher
+            .as_ref()
+            .filter(|_| page.game.game.launch.is_none());
+        let target = steam.is_some() || page.game.game.launch.is_some() || launcher.is_some();
+        let profile_id = page.game.id;
         let mut actions = div();
         if let Some(options) = &launch {
             if steam.is_some() {
@@ -368,8 +378,53 @@ impl Shell {
             parts.push(self.automatic(&page, window, cx).into_any_element());
             actions = for_the_screen(page.game.id, can_test, cx);
         }
-        if steam.is_none() && target {
-            parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
+        if let Some(launcher) = launcher {
+            let label = launcher.provider().label();
+            let mut setup = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(text!(format!("Launch with {label}")))
+                .child(
+                    foot_outlined("change-program", "Change program")
+                        .press(page.usable, cx.listener(choose_click)),
+                );
+            if let Some(options) = &launch {
+                setup = setup.child(text!(crate::words::launcher_setup(launcher.provider())));
+                match options {
+                    Ok(options) => {
+                        let prefix = options.trim_end_matches(" %command%").to_owned();
+                        setup = setup.child(text!(prefix.clone())).child(copy_button(
+                            "copy-prefix",
+                            "Copy Gamescope command",
+                            Some(prefix),
+                            cx,
+                        ));
+                    }
+                    Err(error) => setup = setup.child(text!(explain(error))),
+                }
+            }
+            parts.push(setup.into_any_element());
+        } else if steam.is_none() && target {
+            let mut fields = program_fields(&page, &self.model, window, cx);
+            if let Some(original) = &page.game.game.launcher {
+                let label = format!("Launch with {} instead", original.provider().label());
+                fields = fields.child(link("use-launcher", label, SOFT).press(
+                    page.usable,
+                    cx.listener(|shell, _, _, cx| {
+                        shell.edit(cx, |profile| profile.game.launch = None);
+                    }),
+                ));
+            }
+            parts.push(fields.into_any_element());
+        }
+        if cancellable {
+            actions = div().child(foot_outlined("cancel-launch", "Cancel switch").press(
+                true,
+                cx.listener(move |shell, _, _, cx| {
+                    shell.model.update(cx, |model, _| model.cancel_launch(id))
+                }),
+            ));
         }
         let label = if playing {
             "Running"
@@ -384,7 +439,9 @@ impl Shell {
             !playing && !pending,
             cx.listener(move |shell, _, window, cx| {
                 if target {
-                    shell.model.update(cx, Model::launch)
+                    shell
+                        .model
+                        .update(cx, |model, cx| model.launch_game(profile_id, None, cx))
                 } else {
                     choose_target(shell, window, cx)
                 }
@@ -393,7 +450,7 @@ impl Shell {
         let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
             body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
         });
-        let copied = matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied || dynamic.as_ref()==Some(copied));
+        let copied = matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied || dynamic.as_ref()==Some(copied) || (launcher.is_some() && shown.trim_end_matches(" %command%")==copied));
         let said = if saving {
             "Saving…"
         } else if copied {
@@ -441,6 +498,38 @@ impl Shell {
                 let display = (!page.launch_only)
                     .then(|| target_display(&page.game, &page.displays, false))
                     .flatten();
+                let vrr = crate::rules::choices::vrr_choices(display, settings, &page.can);
+                let fields = fields.when(
+                    !page.launch_only && (vrr.current.is_some() || settings.vrr.is_some()),
+                    |fields| {
+                        let choices = [
+                            (None, "Keep current"),
+                            (Some(true), "On"),
+                            (Some(false), "Off"),
+                        ];
+                        let buttons = choices
+                            .into_iter()
+                            .filter(|(value, _)| value.is_none_or(|on| vrr.offers(on)))
+                            .map(|(value, label)| {
+                                segment("vrr", label, settings.vrr == value, page.usable, window)
+                                    .press(
+                                        page.usable,
+                                        cx.listener(move |shell, _, _, cx| {
+                                            shell
+                                                .edit(cx, |game| game.display_settings.vrr = value);
+                                        }),
+                                    )
+                            });
+                        fields
+                            .child(
+                                group_with_width("vrr", "Variable refresh rate", VRR_LABEL)
+                                    .child(div().flex().flex_wrap().gap(px(4.)).children(buttons)),
+                            )
+                            .children(crate::words::vrr_note(vrr, settings.vrr).map(|note| {
+                                note_below().ml(VRR_LABEL + px(12.)).child(text!(note))
+                            }))
+                    },
+                );
                 let fields = fields.when(display.is_some_and(|d| d.hdr.is_some()), |fields| {
                     fields.child(hdr(page, window, cx))
                 });
@@ -815,6 +904,31 @@ impl Shell {
                         )
                     }),
             )
+            .when(
+                page.can.physical_switching
+                    && page.can.snapshot_restoration
+                    && (game.game.steam_app_id.is_some()
+                        || game.game.launch.is_some()
+                        || game.game.launcher.is_some()),
+                |panel| {
+                    panel.child(
+                        switch(
+                            "switch-before-launch",
+                            "Switch before launching",
+                            rules.switch_before_launching,
+                        )
+                        .press(
+                            page.usable,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.edit(cx, |game| {
+                                    let rules = &mut game.automation_rules;
+                                    rules.switch_before_launching = !rules.switch_before_launching;
+                                })
+                            }),
+                        ),
+                    )
+                },
+            )
             .children(page.can.follows_front.then(|| when(page, window, cx)))
             .child(
                 group(
@@ -1154,6 +1268,10 @@ fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
 
 /// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.
 fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
+    group_with_width(id, name, LABELS)
+}
+
+fn group_with_width(id: &'static str, name: &'static str, width: gpui::Pixels) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Group)
@@ -1165,7 +1283,7 @@ fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
             div()
                 .flex()
                 .items_center()
-                .w(LABELS)
+                .w(width)
                 .min_h(px(34.))
                 .flex_none()
                 .text_color(rgb(SOFT))
@@ -1557,7 +1675,7 @@ fn in_the_middle(title: &'static str, about: &'static str) -> Div {
 
 fn no_games(launch_only: bool, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let invitation = if launch_only {
-        "Choose a Steam game or a program to run with Gamescope."
+        "Choose an installed game or a program to run with Gamescope."
     } else {
         "Add a game from any launcher. Stretched X changes your screen when it starts and puts it back when it closes."
     };

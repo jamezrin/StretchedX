@@ -41,6 +41,7 @@ use uuid::Uuid;
 pub struct FakeBackend {
     pub calls: Arc<Mutex<Vec<String>>>,
     pub applied: Arc<Mutex<Vec<DisplaySettings>>>,
+    pub required_journal: Option<std::path::PathBuf>,
     pub fail_apply: Arc<AtomicBool>,
     pub fail_restore: Arc<AtomicBool>,
     /// The saved desktop belongs to monitors that are not connected.
@@ -133,6 +134,7 @@ impl DisplayBackend for FakeBackend {
             vibrance_driver: None,
             size_driver: None,
             hdr: None,
+            vrr: None,
         }])
     }
 
@@ -154,6 +156,13 @@ impl DisplayBackend for FakeBackend {
             .lock()
             .unwrap()
             .push(format!("apply:{}", profile.id));
+        if let Some(path) = &self.required_journal {
+            let saved = stretchedx_lib::storage::RecoveryJournal::new(path)
+                .load()
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.summary, _before.summary);
+        }
         if self.fail_apply.load(Ordering::Acquire) {
             return Err(AppError::backend(
                 "fake_apply_failed",
@@ -303,12 +312,14 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
         hdr: Vec::new(),
+        vrr: Vec::new(),
         added_sizes: Vec::new(),
     }
 }
 
 pub fn profile(id: Uuid, executable: &str) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -320,6 +331,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: executable.into(),
             }],
+            launcher: None,
             launch: None,
             artwork: None,
         },
@@ -333,6 +345,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             use_driver_scaling: false,
             color_vibrance: None,
             hdr: None,
+            vrr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -341,6 +354,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             restore_on_final_process_exit: true,
             only_in_front: false,
             wait_before_switching: false,
+            switch_before_launching: false,
         },
         enabled: true,
     }
@@ -369,6 +383,7 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         vibrance_driver: None,
         size_driver: None,
         hdr: None,
+        vrr: None,
     }
 }
 

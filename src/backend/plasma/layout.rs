@@ -199,6 +199,7 @@ impl Desktop {
                     vibrance_driver: None,
                     size_driver: None,
                     hdr: None,
+                    vrr: None,
                 });
                 modes.insert(id.clone(), listed);
             }

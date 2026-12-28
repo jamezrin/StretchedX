@@ -132,6 +132,7 @@ fn native_settings(native: &str, hertz: Option<u32>) -> DisplaySettings {
         use_driver_scaling: false,
         color_vibrance: None,
         hdr: None,
+        vrr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -164,6 +165,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         vibrance_driver: None,
         size_driver: None,
         hdr: None,
+        vrr: None,
     }
 }
 
@@ -178,6 +180,8 @@ fn status(capabilities: BackendCapabilities) -> AppStatus {
         recovery_issue: None,
         automation_paused: false,
         user_pause: None,
+        running_profile_ids: BTreeSet::new(),
+        pending_launch: None,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
@@ -212,6 +216,7 @@ fn quad_hd_display(id: &str, hertz: u32) -> Display {
 
 fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -226,6 +231,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
                     executable_name: name.into(),
                 })
                 .collect(),
+            launcher: None,
             launch: None,
             artwork: None,
         },
@@ -236,6 +242,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
             restore_on_final_process_exit: true,
             only_in_front: false,
             wait_before_switching: false,
+            switch_before_launching: false,
         },
         enabled: true,
     }
@@ -1258,4 +1265,31 @@ fn invalid_preset_choices_leave_the_game_untouched() {
         assert_eq!(game, before);
     }
     change(&mut game, PresetChange::Rename("界".repeat(40))).unwrap();
+}
+
+#[test]
+fn legacy_presets_get_permanent_ids_only_when_requested() {
+    let mut game = profile("Game", None, &[]);
+    change(&mut game, PresetChange::Create("Wide".into())).unwrap();
+    let mut legacy = serde_json::to_value(&game).unwrap();
+    legacy.as_object_mut().unwrap().remove("presetId");
+    legacy["presets"][0].as_object_mut().unwrap().remove("id");
+    let mut game: GameProfile = serde_json::from_value(legacy).unwrap();
+    assert_eq!(game.preset_id, None);
+    assert_eq!(game.presets[0].id, None);
+    game.ensure_preset_ids();
+    let wide = game.preset_id.unwrap();
+    let default = game.presets[0].id.unwrap();
+    assert_ne!(wide, default);
+    change(&mut game, PresetChange::Rename("Tall".into())).unwrap();
+    game = serde_json::from_value(serde_json::to_value(game).unwrap()).unwrap();
+    assert_eq!(game.preset_id, Some(wide));
+    change(&mut game, PresetChange::Select("Default".into())).unwrap();
+    assert_eq!(game.preset_id, Some(default));
+    change(&mut game, PresetChange::Remove).unwrap();
+    assert_eq!(game.preset_id, Some(wide));
+    change(&mut game, PresetChange::Create("Default".into())).unwrap();
+    assert!(![default, wide].contains(&game.preset_id.unwrap()));
+    game.preset_id = Some(wide);
+    assert!(serde_json::from_value::<GameProfile>(serde_json::to_value(game).unwrap()).is_err());
 }

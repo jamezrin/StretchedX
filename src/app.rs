@@ -205,6 +205,8 @@ pub struct AppStatus {
     pub automation_paused: bool,
     /// Separate from recovery and tests. Resuming must never clear either safety stop.
     pub user_pause: Option<Pause>,
+    pub running_profile_ids: BTreeSet<Uuid>,
+    pub pending_launch: Option<Uuid>,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
     /// Putting the desktop back was tried and did not work, so the screen may still be changed.
@@ -217,6 +219,15 @@ pub struct AppStatus {
 }
 
 impl AppStatus {
+    pub fn switch_before_launching(&self, game: &GameProfile) -> bool {
+        self.capabilities.physical_switching
+            && self.capabilities.snapshot_restoration
+            && game.enabled
+            && !game.paused()
+            && self.user_pause.is_none()
+            && game.automation_rules.switch_before_launching
+    }
+
     /// Whether games only get launch options, because the screen itself is never switched.
     pub fn launch_only(&self) -> bool {
         self.capabilities.launch_only()
@@ -248,6 +259,7 @@ pub enum AppEvent {
     /// The graphics driver's color vibrance could not be changed. The screen is switched or put
     /// back all the same.
     DriverVibrance(AppError),
+    Vrr(AppError),
     /// A size could not be taken out of the graphics driver again. The screen is back all the same.
     DriverSize(AppError),
     /// A display change left behind by an unclean exit was undone while starting.
@@ -270,19 +282,28 @@ impl EventSink for NoopEventSink {
 pub struct FoundGames {
     pub running: Vec<Program>,
     pub steam: Vec<SteamGame>,
+    pub installed: Vec<crate::integrations::launchers::InstalledGame>,
     /// The icons that Steam has of its games, as JPEG files, by their numbers.
     pub steam_icons: BTreeMap<u32, Vec<u8>>,
     pub errors: Vec<AppError>,
 }
 
 impl FoundGames {
-    /// Looks for programs that are running now, and for games installed with Steam.
+    /// Looks for programs that are running now, and for installed games.
     pub fn look() -> Self {
         let roots = SteamDiscovery::standard_roots();
-        let found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let mut found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let installed = crate::integrations::launchers::standard();
+        if installed.ambiguous {
+            found.errors.push(AppError::validation(
+                "ambiguous_launcher_id",
+                "More than one installation has the same launcher ID.",
+            ));
+        }
         let app_ids = found.steam.iter().map(|game| game.app_id);
         let steam_icons = app_ids.filter_map(|id| Some((id, find_icon(&roots, id)?)));
         Self {
+            installed: installed.games,
             steam_icons: steam_icons.collect(),
             ..found
         }
@@ -313,6 +334,8 @@ impl FoundGames {
 
 struct RuntimeStatus {
     automation_paused: bool,
+    running_profile_ids: BTreeSet<Uuid>,
+    pending_launch: Option<Uuid>,
     active_profile_ids: BTreeSet<Uuid>,
     recovery: RecoveryState,
     restore_failed: bool,
@@ -345,6 +368,7 @@ enum RestoreReason {
     /// The user wants their desktop now, so running games are left alone until they start again.
     User,
     Confirmed,
+    LaunchEnded,
     TestEnded,
     Pause,
     Shutdown,
@@ -426,6 +450,11 @@ impl AppService {
             .with_outcomes(record);
             let backend =
                 crate::backend::hdr::HdrBackend::new(backend, crate::backend::windows::WindowsHdr);
+            let warnings = events.clone();
+            let backend =
+                crate::backend::vrr::VrrBackend::new(backend, drivers.vrr, move |error| {
+                    warnings.emit(AppEvent::Vrr(error))
+                });
             Self::new(
                 paths,
                 Arc::new(backend),
@@ -441,7 +470,10 @@ impl AppService {
         {
             let (backend, descriptor) = launch_options();
             let standard = Way::new(backend, descriptor).await?;
-            Self::with_choice(paths, Choice::linux(standard).await?, events).await
+            let warnings = events.clone();
+            let choice =
+                Choice::linux(standard, move |error| warnings.emit(AppEvent::Vrr(error))).await?;
+            Self::with_choice(paths, choice, events).await
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
@@ -527,6 +559,8 @@ impl AppService {
                 settings: RwLock::new(settings),
                 status: RwLock::new(RuntimeStatus {
                     automation_paused,
+                    running_profile_ids: BTreeSet::new(),
+                    pending_launch: None,
                     active_profile_ids: BTreeSet::new(),
                     recovery: recovery_state,
                     restore_failed: false,
@@ -570,6 +604,8 @@ impl AppService {
             switching: self.inner.backend.switching(),
             recovery_issue: status.recovery_issue,
             automation_paused: status.automation_paused,
+            running_profile_ids: status.running_profile_ids.clone(),
+            pending_launch: status.pending_launch,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
             restore_failed: status.restore_failed,
@@ -995,6 +1031,16 @@ impl AppService {
 
     /// The caller holds the display gate.
     async fn restore_locked(&self, reason: RestoreReason) -> Result<(), AppError> {
+        if let Some(engine) = self.inner.engine.lock().await.as_mut() {
+            engine.end_launch();
+        }
+        {
+            let mut status = self.inner.status.write().await;
+            if status.pending_launch.take().is_some() {
+                // A failed rollback must block the watcher even after its token is gone.
+                status.automation_paused = true;
+            }
+        }
         let active = self.inner.active_change.lock().await.take();
         if let Some(change) = active {
             if let Some(cancel) = &change.cancel {
@@ -1102,6 +1148,7 @@ impl AppService {
     async fn restart_automation(&self, reason: RestoreReason) -> Result<(), AppError> {
         {
             let mut status = self.inner.status.write().await;
+            status.running_profile_ids.clear();
             status.active_profile_ids.clear();
             status.recovery = RecoveryState::None;
             status.restore_failed = false;
@@ -1165,10 +1212,227 @@ impl AppService {
 
     async fn set_recovery_failure(&self, error: AppError) {
         let mut status = self.inner.status.write().await;
+        status.running_profile_ids.clear();
         status.active_profile_ids.clear();
         status.test_seconds_remaining = None;
         status.automation_paused = true;
         status.recovery = RecoveryState::Failed { error };
+    }
+
+    /// Resolve the saved game under the same gate as edits, tests and watcher switches.
+    pub async fn prepare_launch(
+        &self,
+        id: Uuid,
+        token: crate::launch::LaunchToken,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        self.prepare_launch_inner(id, token, None, None).await
+    }
+
+    pub(crate) async fn prepare_saved_launch(
+        &self,
+        profile: GameProfile,
+        token: crate::launch::LaunchToken,
+        shortcut: Option<crate::system::single_instance::LaunchPreset>,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        self.prepare_launch_inner(profile.id, token, Some(profile), shortcut)
+            .await
+    }
+
+    async fn prepare_launch_inner(
+        &self,
+        id: Uuid,
+        token: crate::launch::LaunchToken,
+        expected: Option<GameProfile>,
+        shortcut: Option<crate::system::single_instance::LaunchPreset>,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        use crate::launch::{Prepared, Request};
+        let _gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
+        let game = self.profile(id).await?;
+        let status = self.get_status().await;
+        if expected.as_ref().is_some_and(|saved| saved != &game) {
+            return Err(crate::launch::changed());
+        }
+        if shortcut.is_some_and(|request| !request.fresh()) {
+            return Err(AppError::validation(
+                "shortcut_expired",
+                "Shortcut expired.",
+            ));
+        }
+        let request = Request::for_game(&game, &status)
+            .ok_or_else(|| AppError::validation("launch_failed", "Missing launch target."))?;
+        let switched = status.switch_before_launching(&game);
+        let prepared = Prepared {
+            request,
+            token: token.clone(),
+            switched,
+        };
+        if !switched || token.ended() {
+            return Ok(prepared);
+        }
+        let journal = RecoveryJournal::new(self.inner.paths.recovery_path()).load()?;
+        let idle = status.active_profile_ids.is_empty()
+            && matches!(status.recovery, RecoveryState::None)
+            && journal.is_none();
+        let retained = status.active_profile_ids.len() == 1
+            && status.active_profile_ids.contains(&id)
+            && status.running_profile_ids.is_empty()
+            && status.pending_launch.is_none()
+            && !game.automation_rules.restore_on_final_process_exit
+            && matches!(status.recovery, RecoveryState::Active { .. })
+            && journal.is_some();
+        if status.automation_paused
+            || status.restore_failed
+            || self.inner.active_change.lock().await.is_some()
+            || !(idle || retained)
+        {
+            return Err(AppError::validation(
+                "display_change_active",
+                "A display change is active.",
+            ));
+        }
+        if game.game.executable_matchers.is_empty()
+            || self
+                .inner
+                .automation_task
+                .lock()
+                .await
+                .as_ref()
+                .is_none_or(|task| task.handle.is_finished())
+        {
+            return Err(AppError::validation(
+                "launch_unwatched",
+                "Game monitoring unavailable.",
+            ));
+        }
+        let running = self.running_programs().await.ok_or_else(|| {
+            AppError::validation("launch_unwatched", "Game monitoring unavailable.")
+        })?;
+        let programs = game
+            .game
+            .executable_matchers
+            .iter()
+            .map(|m| &m.executable_name);
+        if !running
+            .matching_process_ids(
+                programs,
+                crate::process::ExecutableCaseSensitivity::platform_default(),
+            )
+            .is_empty()
+        {
+            return Err(AppError::validation(
+                "launch_running",
+                "Game already running.",
+            ));
+        }
+        self.ensure_running()?;
+        if token.ended() {
+            return Ok(prepared);
+        }
+        let mut slot = self.inner.engine.lock().await;
+        let engine = slot.as_mut().expect("display gate protects engine");
+        let event = engine
+            .prepare_launch(game, token.clone(), status.capabilities.follows_front)
+            .await;
+        match &event {
+            // Only adoption reports a running game to the window and Discord.
+            AutomationEvent::Applied { .. } => self.publish_engine(engine, vec![]).await,
+            AutomationEvent::ApplyFailed { error, .. } => return Err(error.clone()),
+            AutomationEvent::Critical { error, .. } => {
+                let error = error.clone();
+                self.publish_engine(engine, vec![event]).await;
+                return Err(error);
+            }
+            AutomationEvent::Restored { .. } => unreachable!(),
+        }
+        drop(slot);
+        self.watch_launch(token.clone());
+        if let RecoveryState::Failed { error } = &self.inner.status.read().await.recovery {
+            token.cancel();
+            return Err(error.clone());
+        }
+        self.inner.automation_epoch.fetch_add(1, Ordering::AcqRel);
+        self.ensure_running()?;
+        Ok(prepared)
+    }
+
+    fn watch_launch(&self, token: crate::launch::LaunchToken) {
+        let weak = Arc::downgrade(&self.inner);
+        let deadline = time::Instant::now() + Duration::from_secs(60);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = time::sleep_until(deadline) => token.cancel(),
+                () = token.wait() => {}
+            }
+            if let Some(inner) = weak.upgrade() {
+                let service = AppService { inner };
+                let _gate = service.inner.display_gate.lock().await;
+                let mut slot = service.inner.engine.lock().await;
+                let engine = slot.as_mut().expect("display gate protects engine");
+                if engine
+                    .pending()
+                    .is_some_and(|pending| pending.token.same(&token))
+                {
+                    drop(slot);
+                    let _ = service.restore_locked(RestoreReason::LaunchEnded).await;
+                }
+            }
+        });
+    }
+
+    async fn publish_engine(
+        &self,
+        engine: &AutomationEngine<Choice>,
+        events: Vec<AutomationEvent>,
+    ) {
+        let active_ids = engine
+            .active_layers()
+            .iter()
+            .map(|layer| layer.profile_id)
+            .collect::<BTreeSet<_>>();
+
+        for event in events {
+            if let AutomationEvent::Critical { error, .. } = &event {
+                self.set_paused(true).await;
+                self.note_failed_restore(error).await;
+                self.inner.events.emit(AppEvent::Critical(error.clone()));
+            }
+            self.inner.events.emit(AppEvent::Automation(event));
+        }
+        let mut recovery_error = None;
+        {
+            let mut status = self.inner.status.write().await;
+            status.pending_launch = engine.pending().map(|pending| pending.id);
+            status.running_profile_ids = engine
+                .active_layers()
+                .iter()
+                .filter(|layer| {
+                    !layer.matching_process_ids.is_empty()
+                        && Some(layer.profile_id) != status.pending_launch
+                })
+                .map(|layer| layer.profile_id)
+                .collect();
+            status.active_profile_ids = active_ids;
+            match RecoveryJournal::new(self.inner.paths.recovery_path()).load() {
+                Ok(Some(snapshot)) => {
+                    status.recovery = RecoveryState::Active {
+                        summary: snapshot.summary,
+                    };
+                }
+                Ok(None) => status.recovery = RecoveryState::None,
+                Err(error) => {
+                    status.automation_paused = true;
+                    status.recovery = RecoveryState::Failed {
+                        error: error.clone(),
+                    };
+                    recovery_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = recovery_error {
+            self.inner.events.emit(AppEvent::Critical(error));
+        }
+        self.emit_status().await;
     }
 
     pub async fn start_automation(&self, source: Arc<dyn ProcessSource>) -> Result<(), AppError> {
@@ -1275,44 +1539,8 @@ impl AppService {
                             .emit(AppEvent::Activity(Activity::Detected(id)));
                     })
                     .await;
-                let active_ids = engine
-                    .active_layers()
-                    .iter()
-                    .map(|layer| layer.profile_id)
-                    .collect::<BTreeSet<_>>();
+                service.publish_engine(&engine, events).await;
                 *service.inner.engine.lock().await = Some(engine);
-                for event in events {
-                    if let AutomationEvent::Critical { error, .. } = &event {
-                        service.set_paused(true).await;
-                        service.note_failed_restore(error).await;
-                        service.inner.events.emit(AppEvent::Critical(error.clone()));
-                    }
-                    service.inner.events.emit(AppEvent::Automation(event));
-                }
-                let mut recovery_error = None;
-                {
-                    let mut status = service.inner.status.write().await;
-                    status.active_profile_ids = active_ids;
-                    match RecoveryJournal::new(service.inner.paths.recovery_path()).load() {
-                        Ok(Some(snapshot)) => {
-                            status.recovery = RecoveryState::Active {
-                                summary: snapshot.summary,
-                            };
-                        }
-                        Ok(None) => status.recovery = RecoveryState::None,
-                        Err(error) => {
-                            status.automation_paused = true;
-                            status.recovery = RecoveryState::Failed {
-                                error: error.clone(),
-                            };
-                            recovery_error = Some(error);
-                        }
-                    }
-                }
-                if let Some(error) = recovery_error {
-                    service.inner.events.emit(AppEvent::Critical(error));
-                }
-                service.emit_status().await;
             }
         });
         *task_slot = Some(AutomationTask {
@@ -1610,6 +1838,15 @@ impl AppService {
                     format!("No profile exists with ID {profile_id}."),
                 )
             })
+    }
+
+    /// Launch-only backends keep the source idle until a launch needs it.
+    pub(crate) async fn launch_processes(&self) -> Option<ProcessSnapshot> {
+        let idle = self.inner.idle_source.lock().await.clone();
+        match idle {
+            Some(source) => source.snapshot().await.ok(),
+            None => self.running_programs().await,
+        }
     }
 
     /// Lists the programs that run now, or nothing when that is unknown.

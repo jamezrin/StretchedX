@@ -174,6 +174,7 @@ impl DisplayBackend for Plasma {
             driver_scaling: vec![],
             driver_vibrance: vec![],
             hdr: vec![],
+            vrr: vec![],
             added_sizes: vec![],
         })
     }

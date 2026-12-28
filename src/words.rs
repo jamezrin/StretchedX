@@ -80,6 +80,23 @@ pub fn desktop_not_restored(status: &AppStatus) -> bool {
         )
 }
 
+pub fn vrr_note(
+    choices: crate::rules::choices::VrrChoices,
+    requested: Option<bool>,
+) -> Option<&'static str> {
+    match requested {
+        Some(on) if !choices.offers(on) => Some(if on {
+            "Variable refresh rate is unavailable here. This preset still asks for On."
+        } else {
+            "Variable refresh rate is unavailable here. This preset still asks for Off."
+        }),
+        _ if choices.preference => Some(
+            "Experimental FreeSync preference. Your game may still run at a fixed refresh rate.",
+        ),
+        _ => None,
+    }
+}
+
 /// What is known now and what the preset asks for. A dash means there is no
 /// desktop equivalent or the current value is not available from the display.
 pub fn preview_rows(
@@ -119,6 +136,20 @@ pub fn preview_rows(
         ScalingMode::Native => "Native",
     };
     rows.push(("Scaling", "—".into(), scaling.into()));
+    let vrr = crate::rules::choices::vrr_choices(Some(display), settings, can);
+    if can.physical_switching && (vrr.current.is_some() || settings.vrr.is_some()) {
+        let label = if vrr.preference {
+            "VRR preference"
+        } else {
+            "Variable refresh rate"
+        };
+        let request = match settings.vrr {
+            Some(on) if !vrr.offers(on) => format!("{} (unavailable)", on_off(on)),
+            Some(on) => on_off(on).into(),
+            None => "Keep current".into(),
+        };
+        rows.push((label, vrr.current.map_or("—", on_off).into(), request));
+    }
     if let Some(enabled) = display.hdr {
         rows.push((
             "HDR",
@@ -215,6 +246,14 @@ pub fn status_line(
     }
     if stopped_watching(status) {
         return Some(StatusLine::new(Tone::Bad, "Not watching for games"));
+    }
+    if let Some(id) = status.pending_launch
+        && let Some(game) = profiles.iter().find(|p| p.id == id)
+    {
+        return Some(StatusLine::new(
+            Tone::Live,
+            format!("Launching {}…", game.game.name),
+        ));
     }
     if status.active_profile_ids.is_empty()
         && let Some(pause) = status.user_pause
@@ -321,6 +360,13 @@ pub fn page_notice(
         return bad(
             "Automatic switching has stopped. Restore your desktop to start it again.".into(),
         );
+    }
+    if status.pending_launch == Some(profile.id) {
+        return live(if profile.game.steam_app_id.is_some() {
+            "Cancel switch puts your desktop back. Steam may still start the game.".into()
+        } else {
+            "Cancel switch puts your desktop back without closing the game.".into()
+        });
     }
     if status.active_profile_ids.contains(&profile.id) {
         return live(if running.contains(&profile.id) {
@@ -625,8 +671,28 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         "preset_name_taken" => {
             "This game already has a preset with that name. Choose another name."
         }
+        "shortcut_missing" => {
+            "Couldn’t find the saved game or preset. Create the shortcut again from Display presets."
+        }
+        "launch_changed" => "The game’s settings changed. Check them and launch the game again.",
+        "launch_running" => {
+            "This game is starting or already running. Close it before trying again."
+        }
+        "launch_ambiguous" => "More than one game matches. Remove the duplicate before launching.",
+        "shortcut_expired" => "The shortcut took too long. Open it again.",
+        "launch_program" => "Choose a program on the game’s page before creating a shortcut.",
         "preset_not_found" => "That preset is no longer available.",
         "last_preset" => "Keep at least one preset for this game.",
+        "ambiguous_launcher_id" => {
+            "A launcher lists the same game in different folders. Remove the old entry there or add the game manually."
+        }
+        "battle_not_ready" => "Wait for Battle.net to finish opening, sign in and try again.",
+        "launcher_unavailable" => {
+            "Open the launcher and check that this game is installed, or choose another program."
+        }
+        "launch_unwatched" => {
+            "Stretched X can’t watch for this game. Check its programs or turn off Switch before launching."
+        }
         "launch_failed" => {
             "The game couldn’t start. Choose its program again and check that it can run."
         }
@@ -657,6 +723,12 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         }
         SIZE_NOT_REMOVED => {
             "Your desktop is back, but Stretched X couldn’t remove the size it added to your graphics driver. You can delete it in NVIDIA Control Panel or AMD Software."
+        }
+        crate::backend::vrr::NOT_APPLIED => {
+            "Couldn’t apply or verify variable refresh rate. Check your display settings."
+        }
+        crate::backend::vrr::NOT_PUT_BACK => {
+            "Couldn’t restore variable refresh rate. Check your display settings."
         }
         VIBRANCE_DISCOVERY_FAILED => {
             "Stretched X couldn’t read color vibrance support from your graphics driver right now."
@@ -861,6 +933,7 @@ pub fn activity(
         ),
         AppEvent::DriverScaling(error)
         | AppEvent::DriverSize(error)
+        | AppEvent::Vrr(error)
         | AppEvent::DriverVibrance(error) => known_problem(error)
             .unwrap_or("The graphics driver couldn’t change its settings.")
             .into(),
@@ -917,3 +990,22 @@ pub fn presence(profile: &GameProfile) -> Presence {
         steam_app_id: profile.game.steam_app_id,
     }
 }
+
+pub fn launcher_setup(provider: crate::integrations::launchers::Launcher) -> &'static str {
+    use crate::integrations::launchers::Launcher::*;
+    match provider {
+        Lutris | LutrisFlatpak => {
+            "Paste this into the game’s Command prefix under System options in Lutris after each change, or choose a native program or script."
+        }
+        _ => {
+            "In Heroic’s game settings, add gamescope as a wrapper and enter the remaining arguments after each change, or choose a native program or script."
+        }
+    }
+}
+
+pub const DESKTOP_CREATED: &str = "Desktop shortcut created.";
+pub const DESKTOP_FAILED: &str =
+    "Couldn’t create the shortcut. Check that you can save files on your desktop.";
+pub const OLD_LISTENER: &str =
+    "The running version didn’t launch the game. Quit Stretched X and use the shortcut again.";
+pub const LAUNCH_UNCONFIRMED: &str = "Stretched X couldn’t confirm delivery. An older version may be running. Check the game before trying again.";

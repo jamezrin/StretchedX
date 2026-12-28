@@ -244,7 +244,10 @@ pub fn deferred(error: &AppError) -> Option<RecoveryIssue> {
 
 #[cfg(target_os = "linux")]
 impl Choice {
-    pub async fn linux(standard: Way) -> Result<Self, AppError> {
+    pub async fn linux(
+        standard: Way,
+        report_vrr: impl Fn(AppError) + Send + Sync + 'static,
+    ) -> Result<Self, AppError> {
         use super::{
             gnome::{GnomeBackend, SessionBus},
             plasma::Plasma,
@@ -264,7 +267,7 @@ impl Choice {
         let alternative = if !super::plasma::on_kde() && SessionBus::is_there().await {
             Some(
                 Way::new(
-                    Arc::new(GnomeBackend::new(SessionBus)),
+                    Arc::new(GnomeBackend::new(SessionBus).with_report(report_vrr)),
                     BackendDescriptor {
                         kind: BackendKind::Gnome,
                         name: "GNOME display settings".into(),
