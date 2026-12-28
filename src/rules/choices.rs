@@ -386,9 +386,9 @@ pub fn vrr_choices(
             enabled,
             fixed,
             variable,
-        }) if supports(variable) => VrrChoices {
+        }) if supports(variable) || supports(fixed) => VrrChoices {
             current: Some(*enabled),
-            on: true,
+            on: supports(variable),
             off: supports(fixed),
             preference: false,
         },

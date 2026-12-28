@@ -653,3 +653,63 @@ async fn a_refused_variable_mode_does_not_prevent_the_size_change() {
     game.display_settings.refresh_rate_millihertz = Some(60_000);
     assert!(rows(&game).iter().any(|row| row.2 == "On (unavailable)"));
 }
+
+fn native_vrr() -> (Gnome, GameProfile) {
+    let mut main = monitor("DP-1", "main");
+    let mut variable = main.modes[0].clone();
+    variable.id.variable = true;
+    variable.id.id += "+vrr";
+    main.modes.push(variable);
+    let mut game = game(MAIN, size(2560, 1440), Some(239_970));
+    game.display_settings.vrr = Some(true);
+    (Gnome::new(desktop(&[(main, 0, 0)])), game)
+}
+
+fn advance_serial_on_next_change(gnome: &Gnome) {
+    let mut state = gnome.0.lock().unwrap();
+    let mut newer = state.desktop.clone();
+    newer.serial += 1;
+    state.meanwhile = Some(newer);
+}
+
+#[tokio::test]
+async fn a_stale_serial_retries_a_variant_only_switch() {
+    let (gnome, game) = native_vrr();
+    let backend = gnome.backend().with_report(|error| panic!("{error}"));
+    let before = backend.snapshot(&game).await.unwrap();
+    advance_serial_on_next_change(&gnome);
+    backend.apply(&game, &before).await.unwrap();
+    assert!(gnome.layout().areas[0].outputs[0].mode.variable);
+}
+
+#[tokio::test]
+async fn a_stale_serial_retries_a_variant_only_restore() {
+    let (gnome, game) = native_vrr();
+    let backend = gnome.backend().with_report(|error| panic!("{error}"));
+    let before = backend.snapshot(&game).await.unwrap();
+    backend.apply(&game, &before).await.unwrap();
+    advance_serial_on_next_change(&gnome);
+    backend.restore(&before).await.unwrap();
+    assert!(!gnome.layout().areas[0].outputs[0].mode.variable);
+}
+
+#[tokio::test]
+async fn a_fixed_only_size_can_honour_a_saved_off_request() {
+    let (gnome, mut game) = native_vrr();
+    let backend = gnome.backend();
+    let display = backend.list_displays().await.unwrap().remove(0);
+    let can = backend.capabilities().await.unwrap();
+    game.display_settings.game_resolution = size(1920, 1440);
+    game.display_settings.vrr = Some(false);
+    let choices =
+        stretchedx_lib::rules::choices::vrr_choices(Some(&display), &game.display_settings, &can);
+    assert!(choices.off && !choices.on);
+    assert!(stretchedx_lib::words::vrr_note(choices, Some(false)).is_none());
+    assert!(
+        stretchedx_lib::words::preview_rows(&game, &display, &can).contains(&(
+            "Variable refresh rate",
+            "Off".into(),
+            "Off".into()
+        ))
+    );
+}

@@ -100,6 +100,13 @@ impl<C: DisplayConfig> GnomeBackend<C> {
                 break (layout, mismatch);
             };
             let newer = self.config.desktop().await?;
+            // A stale serial rejects the whole plan before Mutter tries the variant.
+            if newer.serial != desktop.serial && attempt < ATTEMPTS {
+                tracing::info!(%error, "the monitors changed meanwhile, so planning again");
+                desktop = newer;
+                attempt += 1;
+                continue;
+            }
             if newer.layout.same_except_vrr(&layout) && !newer.layout.same_as(&layout) {
                 self.warn(warning);
                 return Ok(());
@@ -111,12 +118,7 @@ impl<C: DisplayConfig> GnomeBackend<C> {
                     break (fallback, true);
                 }
             }
-            if newer.serial == desktop.serial || attempt == ATTEMPTS {
-                return Err(error);
-            }
-            tracing::info!(%error, "the monitors changed meanwhile, so planning again");
-            desktop = newer;
-            attempt += 1;
+            return Err(error);
         };
         let actual = self.config.desktop().await?.layout;
         if actual.same_except_vrr(&layout) {
