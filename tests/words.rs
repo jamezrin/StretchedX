@@ -80,7 +80,8 @@ fn windows() -> AppStatus {
             launch_wrapping: false,
             ..BackendCapabilities::all()
         },
-        has_alternative: false,
+        switching: None,
+        recovery_issue: None,
         automation_paused: false,
         user_pause: None,
         running_profile_ids: BTreeSet::new(),

@@ -73,6 +73,9 @@ pub struct AppSettings {
     /// Switch the monitor where launch options would do too.
     #[serde(default)]
     pub switch_desktop: bool,
+    /// Separate permission for changes that Plasma saves across sessions.
+    #[serde(default)]
+    pub switch_plasma: bool,
     /// Go on without a window where no icon would show that. [`Self::close_to_tray`] is for the rest.
     #[serde(default)]
     pub run_unseen: bool,
@@ -94,6 +97,35 @@ pub struct AppSettings {
     pub restore_shortcut: Option<RestoreShortcut>,
     #[serde(default)]
     pub user_pause: Option<Pause>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switching {
+    Temporary,
+    Persistent,
+}
+
+impl Switching {
+    pub fn enabled(self, settings: &AppSettings) -> bool {
+        match self {
+            Self::Temporary => settings.switch_desktop,
+            Self::Persistent => settings.switch_plasma,
+        }
+    }
+    pub fn set(self, settings: &mut AppSettings, value: bool) {
+        match self {
+            Self::Temporary => settings.switch_desktop = value,
+            Self::Persistent => settings.switch_plasma = value,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn lock_path(self, settings: &Path) -> PathBuf {
+        settings.with_file_name(match self {
+            Self::Temporary => "temporary.lock",
+            Self::Persistent => "persistent.lock",
+        })
+    }
 }
 
 impl AppSettings {
@@ -122,6 +154,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             watcher_poll_interval_ms: default_watcher_poll_interval_ms(),
             switch_desktop: false,
+            switch_plasma: false,
             run_unseen: false,
             look_for_updates: false,
             prereleases: false,

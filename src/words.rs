@@ -211,7 +211,7 @@ pub fn missing(status: &AppStatus) -> Option<(&'static str, &'static str)> {
     if status.capabilities.physical_switching || status.capabilities.launch_wrapping {
         return None;
     }
-    if status.has_alternative {
+    if status.switching.is_some() {
         return Some((
             "Gamescope is missing or too old",
             "Install or update it with your package manager, then open Stretched X again. Or let Stretched X switch your monitor instead: turn that on in Settings.",
@@ -347,6 +347,9 @@ pub fn page_notice(
     let live = |text: String| Some(StatusLine::new(Tone::Live, text));
     let name = &profile.game.name;
 
+    if let Some(issue) = status.recovery_issue {
+        return bad(recovery_help(issue).into());
+    }
     if restore_action(status) == Some(RestoreAction::StartWatchingAgain) {
         return bad("Stretched X can’t read the desktop it saved, so it can’t put it back. Check your screen in your system’s display settings, then start watching again.".into());
     }
@@ -634,8 +637,28 @@ pub fn explain(error: &AppError) -> String {
     known_problem(error).map_or_else(|| error.shown_message(), str::to_owned)
 }
 
+pub fn recovery_help(issue: crate::backend::choice::RecoveryIssue) -> &'static str {
+    use crate::backend::choice::RecoveryIssue;
+    match issue {
+        RecoveryIssue::Repaired => MANUAL_REPAIR,
+        RecoveryIssue::Unavailable => RETRY_PLASMA,
+    }
+}
+
+pub const PERSISTENCE_WARNING: &str = "KDE saves display changes to disk. Your game’s resolution may stay after you sign out or the app crashes. Open Stretched X again in Plasma to try to restore your desktop.";
+pub const RETRY_PLASMA: &str = "Reconnect your monitors in Plasma Wayland, check that KScreen is installed, then choose Restore desktop. You can still use Gamescope.";
+pub const MANUAL_REPAIR: &str = "Your display settings have changed since the game started. Restoring will replace the modes the game changed with the saved ones.";
+
 fn known_problem(error: &AppError) -> Option<&'static str> {
     Some(match error.code() {
+        "monitor_overlap" => {
+            "This size would overlap another monitor. Choose a smaller size or move the monitors apart in Display Settings."
+        }
+        "ambiguous_mode" => {
+            "This monitor’s current mode can’t be restored exactly. Choose another mode in Display Settings."
+        }
+        "plasma_unavailable" => RETRY_PLASMA,
+        "desktop_repaired" => MANUAL_REPAIR,
         "shortcut_unavailable" | "shortcut_failed" => SHORTCUT_UNAVAILABLE,
         "hdr_read_failed" => {
             "Couldn’t read this monitor’s HDR setting. Check the monitor or leave HDR unchanged."

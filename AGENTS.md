@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-Stretched X is one Rust program with a [GPUI](https://www.gpui.rs) window. On Windows it switches the monitor for a game and puts the desktop back afterwards. On Linux it prepares Gamescope launch options, or switches the monitor on GNOME for those who ask for that. [README.md](README.md) describes what it does and has a map of `src/`.
+Stretched X is one Rust program with a [GPUI](https://www.gpui.rs) window. On Windows it switches the monitor for a game and puts the desktop back afterwards. On Linux it prepares Gamescope launch options, or switches the monitor on GNOME or Plasma Wayland for those who ask for that. [README.md](README.md) describes what it does and has a map of `src/`.
 
 ## Work in a Worktree
 
@@ -90,7 +90,7 @@ npm run deploy    # builds it and replaces the live site
 - **Claim first.** `claim` in `src/main.rs` runs before anything touches the display or the recovery file.
 - **Never lose a file.** Files are replaced in one step through `src/storage/`. A damaged file is copied before it is replaced.
 - **Never write to Steam's files.**
-- **On Linux, change the desktop only for someone who asked for it** in the settings, and only in a way that ends with their session.
+- **On Linux, change the desktop only for someone who asked for it** in the settings. GNOME changes must end with the session. Only KDE Plasma Wayland may persist a change, after separate confirmation of the risk. Save the original and expected layouts, retry recovery on restart, and ask before replacing manual repairs.
 - **No telemetry, and no network except for updates.** Only `src/update/` uses it, only for someone who asked, and only to reach this project's releases. It sends nothing about the person or the computer. `src/integrations/discord.rs` tells the Discord app on the same computer which game is on, only for someone who turned that on. Diagnostics leave out game names and device paths.
 - **Keep decisions out of the window.** Rules about shapes and choices are plain functions in `src/rules/`. Sentences about a state or a problem are in `src/words.rs`. `src/ui/model.rs` holds what the window shows and keeps working while the window is closed.
 - **Stay light.** Do no work while nobody looks, and weigh every new dependency, timer and thread. The memory limits are in [ui-direction.md](docs/design/ui-direction.md).

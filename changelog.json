@@ -17,6 +17,10 @@
       {
         "kind": "new",
         "text": "Find installed games in Add game and launch them through Epic Games, GOG Galaxy or Battle.net on Windows, or Heroic and Lutris on Linux."
+      },
+      {
+        "kind": "new",
+        "text": "On KDE Plasma 6 Wayland you can try switching your monitor for games. KDE saves changes even after you sign out. Reopen Stretched X to try to restore your desktop."
       }
     ]
   },

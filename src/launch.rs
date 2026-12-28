@@ -169,7 +169,16 @@ fn saved_arguments(id: u32) -> Option<Vec<String>> {
         Err(_) => return None,
     };
     settings.validate().ok()?;
-    if settings.switch_desktop {
+    use crate::settings::Switching;
+    let switching = if crate::backend::plasma::on_kde() {
+        Switching::Persistent
+    } else {
+        Switching::Temporary
+    };
+    if switching.enabled(&settings)
+        && std::fs::File::open(switching.lock_path(paths.settings_path()))
+            .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    {
         return Some(vec![]);
     }
     let config: AppConfigV1 =
@@ -278,14 +287,15 @@ pub(crate) async fn verify(
         }
     }
     let status = service.get_status().await;
-    if status.shutting_down
-        || status.restore_failed
+    // A deferred Plasma restore blocks monitor changes, but Gamescope leaves the desktop alone.
+    let deferred = status.launch_only() && status.recovery_issue.is_some();
+    let recovery_blocks_launch = status.restore_failed
         || status.automation_paused
         || matches!(
             status.recovery,
             RecoveryState::Pending { .. } | RecoveryState::Failed { .. }
-        )
-    {
+        );
+    if status.shutting_down || (!deferred && recovery_blocks_launch) {
         return Err(AppError::validation(
             "display_change_active",
             "Restore the desktop first.",

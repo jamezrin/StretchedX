@@ -13,7 +13,7 @@ use super::{
     theme::{BAD, INK, LINE, SOFT, STRONG},
 };
 use crate::{
-    settings::{AppSettings, RestoreShortcut},
+    settings::{AppSettings, RestoreShortcut, Switching},
     update::{ChangeKind, Release, Update, running_version},
     words::{SHORTCUT_UNAVAILABLE, change_heading, diagnostics, update_line},
 };
@@ -38,13 +38,16 @@ impl Shell {
             settings.start_minimised,
             settings.close_to_tray,
         );
-        let (switch_desktop, run_unseen) = (settings.switch_desktop, settings.run_unseen);
+        let run_unseen = settings.run_unseen;
         let look_for_updates = settings.look_for_updates;
         let prereleases = settings.prereleases;
         let show_on_discord = settings.show_on_discord;
         let can_show_on_discord = model.can_show_on_discord();
         let supports_shortcut = model.supports_restore_shortcut();
-        let has_alternative = model.status().is_some_and(|status| status.has_alternative);
+        let switching = model
+            .status()
+            .filter(|status| status.recovery_issue.is_none())
+            .and_then(|status| status.switching);
         let follows_front = model
             .status()
             .is_some_and(|status| status.capabilities.follows_front);
@@ -76,17 +79,41 @@ impl Shell {
             ));
             parts.push(rule().into_any_element());
         }
-        if has_alternative {
-            parts.push(setting(
-                switch(
-                    "switch-desktop",
-                    "Switch my monitor instead of using Gamescope",
-                    switch_desktop,
-                ),
-                SWITCHES,
-                |settings| settings.switch_desktop = !settings.switch_desktop,
-                cx,
-            ));
+        if let Some(issue) = self.model.read(cx).status().and_then(|s| s.recovery_issue) {
+            let message = crate::words::recovery_help(issue);
+            parts.push(
+                div()
+                    .text_color(rgb(BAD))
+                    .child(text!(id = "recovery-help", message))
+                    .into_any_element(),
+            );
+        }
+        if let Some(choice) = switching {
+            let enabled = choice.enabled(self.model.read(cx).settings());
+            let persistent = choice == Switching::Persistent;
+            let name = if persistent {
+                "Switch my monitor for games"
+            } else {
+                "Switch my monitor instead of using Gamescope"
+            };
+            let meaning = if persistent {
+                "Experimental. Plasma saves changes to disk. Keep Stretched X running while you play. Other monitors stay on."
+            } else {
+                SWITCHES
+            };
+            let control = switch("switch-desktop", name, enabled).press(
+                true,
+                cx.listener(move |shell, _, window, cx| {
+                    if persistent && !enabled {
+                        shell.ask(About::PersistentSwitch, window, cx);
+                    } else {
+                        shell.model.update(cx, |model, cx| {
+                            model.change_settings(|s| choice.set(s, !enabled), cx)
+                        });
+                    }
+                }),
+            );
+            parts.push(described(control, meaning));
         }
         if can_run_unseen {
             parts.push(setting(
@@ -106,7 +133,7 @@ impl Shell {
                 cx,
             ));
         }
-        if has_alternative || can_run_unseen {
+        if switching.is_some() || can_run_unseen {
             parts.push(rule().into_any_element());
         }
         if supports_shortcut {

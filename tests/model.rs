@@ -1222,3 +1222,31 @@ async fn a_failed_launcher_restores_the_desktop_after_a_shortcut_switch(cx: &mut
     );
     assert!(!app.folder.path().join("recovery.json").exists());
 }
+
+#[gpui::test]
+async fn deferred_plasma_recovery_leaves_gamescope_shortcuts_available(cx: &mut TestAppContext) {
+    use stretchedx_lib::{app::AppPaths, backend::choice::PERSISTENT_ID, storage::RecoveryJournal};
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_directory(folder.path());
+    let mut desktop = support::snapshot("Desktop");
+    desktop.backend_id = PERSISTENT_ID.into();
+    let journal = RecoveryJournal::new(paths.recovery_path());
+    journal.write(&desktop).unwrap();
+    let (mut game, launch) = shortcut_game();
+    game.automation_rules.switch_before_launching = true;
+    let app = app_in(
+        folder,
+        support::gamescope(vec![]),
+        vec![game],
+        support::system(),
+        cx,
+    );
+    app.runtime.block_on(app.service.recover_at_startup());
+    let status = app.runtime.block_on(app.service.get_status());
+    assert!(status.launch_only() && status.recovery_issue.is_some());
+    app.ready(cx).await;
+    app.model.update(cx, |m, cx| m.launch_preset(launch, cx));
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert_eq!(app.on_disk()[0].preset_id, Some(launch.preset));
+    assert_eq!(journal.load().unwrap(), Some(desktop));
+}

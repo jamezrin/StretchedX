@@ -421,7 +421,11 @@ impl Shell {
     }
 
     pub(super) fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.does_not_fit(cx) {
+        if self.model.read(cx).status().and_then(|s| s.recovery_issue)
+            == Some(crate::backend::choice::RecoveryIssue::Repaired)
+        {
+            self.ask(About::ManualRepair, window, cx);
+        } else if self.does_not_fit(cx) {
             self.asked = true;
             self.ask(About::OtherMonitors, window, cx);
         } else {

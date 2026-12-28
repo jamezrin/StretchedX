@@ -1188,6 +1188,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         close_to_tray: false,
         watcher_poll_interval_ms: 750,
         switch_desktop: true,
+        switch_plasma: false,
         run_unseen: true,
         look_for_updates: true,
         prereleases: true,
@@ -1678,6 +1679,7 @@ async fn a_start_at_sign_in_ends_when_there_is_nothing_to_watch_or_put_back() {
         service.is_not_needed_unseen().await
     };
     assert!(!unneeded(true, FakeBackend::default(), false).await);
+    assert!(!unneeded(true, FakeBackend::default(), true).await);
     assert!(unneeded(false, FakeBackend::default(), false).await);
 
     let monitor = FakeBackend::default();
