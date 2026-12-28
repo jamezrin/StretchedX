@@ -70,7 +70,7 @@ Linux is not one display backend. In v0.1, Gamescope is the recommended gaming p
 gamescope -W 2560 -H 1440 -w 1920 -h 1440 -S stretch -f -- %command%
 ```
 
-Steam integration should use the least invasive viable workflow and make the generated launch configuration transparent and reversible. Switching the monitor through the desktop is an addition for those who ask for it. GNOME/Mutter came first, because it offers temporary changes that end with the session. Native KDE/KScreen, XRandR and wlroots support belong to subsequent versions.
+Steam integration should use the least invasive viable workflow and make the generated launch configuration transparent and reversible. Switching the monitor through the desktop is an addition for those who ask for it. GNOME/Mutter came first, because it offers temporary changes that end with the session. Plasma 6 Wayland switching requires separate consent because KDE stores the mode. XRandR and wlroots remain future work.
 
 ## v0.1 scope
 

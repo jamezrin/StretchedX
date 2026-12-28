@@ -1188,6 +1188,7 @@ async fn settings_round_trip_with_safe_opt_in_defaults() {
         close_to_tray: false,
         watcher_poll_interval_ms: 750,
         switch_desktop: true,
+        switch_plasma: false,
         run_unseen: true,
         look_for_updates: true,
         prereleases: true,
@@ -1678,6 +1679,7 @@ async fn a_start_at_sign_in_ends_when_there_is_nothing_to_watch_or_put_back() {
         service.is_not_needed_unseen().await
     };
     assert!(!unneeded(true, FakeBackend::default(), false).await);
+    assert!(!unneeded(true, FakeBackend::default(), true).await);
     assert!(unneeded(false, FakeBackend::default(), false).await);
 
     let monitor = FakeBackend::default();
@@ -1903,6 +1905,507 @@ async fn resuming_does_not_reapply_a_mode_the_player_explicitly_restored() {
     let_watcher_poll(4).await;
     source.start("game.exe");
     let_watcher_poll(4).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    service.shutdown().await.unwrap();
+}
+
+async fn ready_to_launch(
+    temp: &TempDir,
+    backend: &FakeBackend,
+) -> (AppService, Arc<BusySource>, Uuid) {
+    let (service, source, id) = watching(temp, backend, &[]).await;
+    let mut game = profile(id, "game.exe");
+    game.automation_rules.switch_before_launching = true;
+    service.save_profile(game).await.unwrap();
+    (service, source, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prepared_launch_waits_for_the_game_then_restores_once() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend {
+        required_journal: Some(temp.path().join("recovery.json")),
+        ..Default::default()
+    };
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    assert!(temp.path().join("recovery.json").exists());
+    assert_eq!(backend.calls(), ["snapshot", &format!("apply:{id}")]);
+    assert_eq!(
+        request
+            .dispatch(|request| {
+                assert!(matches!(request, stretchedx_lib::launch::Request::Steam(_)));
+                assert_eq!(backend.applied.lock().unwrap().len(), 1);
+                Ok(())
+            })
+            .unwrap(),
+        Some(())
+    );
+    assert!(
+        service
+            .prepare_launch(id, Default::default())
+            .await
+            .is_err()
+    );
+    assert!(service.delete_profile(id).await.is_err());
+    source.start("launcher.exe");
+    let_watcher_poll(5).await;
+    source.stop("launcher.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(service.get_status().await.pending_launch, Some(id));
+    source.start("game.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(service.get_status().await.pending_launch, None);
+    let_watcher_poll(125).await;
+    assert_eq!(backend.calls().len(), 2);
+    source.stop("game.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(backend.calls().len(), 3);
+    assert!(!temp.path().join("recovery.json").exists());
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_prevents_dispatch_and_a_late_start_switches_normally() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    request.cancel();
+    assert!(
+        request
+            .dispatch::<()>(|_| panic!("cancelled"))
+            .unwrap()
+            .is_none()
+    );
+    let_watcher_poll(2).await;
+    assert!(!temp.path().join("recovery.json").exists());
+    source.start("game.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_runs_even_when_polls_fail_and_a_late_game_still_switches() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let mut game = service.list_profiles().await.unwrap().remove(0);
+    game.automation_rules.restore_on_final_process_exit = false;
+    service.save_profile(game).await.unwrap();
+    service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap()
+        .dispatch(|_| Ok(()))
+        .unwrap();
+    source.failing.store(true, Ordering::Release);
+    let_watcher_poll(119).await;
+    assert_eq!(service.get_status().await.pending_launch, Some(id));
+    let_watcher_poll(1).await;
+    assert!(!temp.path().join("recovery.json").exists());
+    source.failing.store(false, Ordering::Release);
+    source.start("game.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_background_game_waits_for_focus_then_follows_normal_window_rules() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let mut game = service.list_profiles().await.unwrap().remove(0);
+    game.automation_rules.only_in_front = true;
+    service.save_profile(game).await.unwrap();
+    service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap()
+        .dispatch(|_| Ok(()))
+        .unwrap();
+    source.go_to("other");
+    source.start("game.exe");
+    let_watcher_poll(6).await;
+    assert_eq!(service.get_status().await.pending_launch, Some(id));
+    source.go_to("game.exe");
+    let_watcher_poll(6).await;
+    assert_eq!(service.get_status().await.pending_launch, None);
+    assert_eq!(backend.calls().len(), 2);
+    source.go_to("other");
+    let_watcher_poll(6).await;
+    assert_eq!(backend.calls().len(), 3);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_launch_restore_blocks_switching_until_startup_recovery() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (first, _, id) = ready_to_launch(&temp, &backend).await;
+    let request = first.prepare_launch(id, Default::default()).await.unwrap();
+    backend.fail_restore();
+    request.cancel();
+    let_watcher_poll(2).await;
+    assert!(first.get_status().await.restore_failed);
+    assert!(first.prepare_launch(id, Default::default()).await.is_err());
+    drop(first);
+    backend.allow_restore();
+    let next = service(&temp, backend.clone(), Arc::default()).await;
+    next.start_automation(Arc::new(BusySource::default()))
+        .await
+        .unwrap();
+    assert!(next.prepare_launch(id, Default::default()).await.is_err());
+    next.recover_at_startup().await;
+    assert!(!temp.path().join("recovery.json").exists());
+    next.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_cancellation_stops_other_games_from_overwriting_the_journal() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let other = Uuid::new_v4();
+    service
+        .save_profile(profile(other, "other.exe"))
+        .await
+        .unwrap();
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    backend.fail_restore();
+    request.cancel();
+    let_watcher_poll(2).await;
+    assert!(service.get_status().await.automation_paused);
+    source.start("other.exe");
+    let_watcher_poll(5).await;
+    assert!(service.get_status().await.automation_paused);
+    assert_eq!(backend.count(&format!("apply:{other}")), 0);
+    backend.allow_restore();
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_game_unwinds_a_pending_launch_and_its_old_timer_cannot_restore_again() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let other = Uuid::new_v4();
+    service
+        .save_profile(profile(other, "other.exe"))
+        .await
+        .unwrap();
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    source.start("other.exe");
+    let_watcher_poll(130).await;
+    assert_eq!(
+        backend.calls(),
+        [
+            "snapshot",
+            &format!("apply:{id}"),
+            "restore:Desktop before Stretched X",
+            "snapshot",
+            &format!("apply:{other}")
+        ]
+    );
+    assert!(
+        request
+            .dispatch::<()>(|_| panic!("stale"))
+            .unwrap()
+            .is_none()
+    );
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_targets_are_checked_before_switching_and_spawn_errors_restore() {
+    use stretchedx_lib::{domain::profile::LaunchProgram, launch::Request};
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend {
+        required_journal: Some(temp.path().join("recovery.json")),
+        ..Default::default()
+    };
+    let (service, _, id) = ready_to_launch(&temp, &backend).await;
+    let mut game = service.list_profiles().await.unwrap().remove(0);
+    let path = temp.path().join("bootstrap.exe");
+    game.game.steam_app_id = None;
+    game.game.launch = Some(Box::new(LaunchProgram {
+        path: path.clone(),
+        arguments: vec![],
+    }));
+    service.save_profile(game).await.unwrap();
+    assert!(
+        service
+            .prepare_launch(id, Default::default())
+            .await
+            .is_err()
+    );
+    assert!(backend.calls().is_empty());
+    fs::write(&path, []).unwrap();
+    backend.fail_apply.store(true, Ordering::Release);
+    assert!(
+        service
+            .prepare_launch(id, Default::default())
+            .await
+            .is_err()
+    );
+    assert!(!temp.path().join("recovery.json").exists());
+    backend.fail_apply.store(false, Ordering::Release);
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    let result = request.dispatch::<()>(|route| {
+        assert!(matches!(route, Request::Standalone { wrapped: false, .. }));
+        assert_eq!(backend.applied.lock().unwrap().len(), 1);
+        assert!(temp.path().join("recovery.json").exists());
+        Err(AppError::validation("launch_failed", "spawn failed"))
+    });
+    assert!(result.is_err());
+    let_watcher_poll(1).await;
+    assert!(!temp.path().join("recovery.json").exists());
+    service.shutdown().await.unwrap();
+}
+
+async fn blocking_launch(temp: &TempDir) -> (AppService, BlockingApplyBackend, Uuid) {
+    let paths = AppPaths::in_directory(temp.path());
+    let blocked = BlockingApplyBackend::default();
+    let first = AppService::new(
+        paths.clone(),
+        Arc::new(blocked.clone()),
+        BackendDescriptor::test("Fake"),
+        Arc::new(RecordingEvents::default()),
+    )
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    let mut game = profile(id, "game.exe");
+    game.automation_rules.switch_before_launching = true;
+    first.save_profile(game).await.unwrap();
+    first
+        .start_automation(Arc::new(BusySource::default()))
+        .await
+        .unwrap();
+    (first, blocked, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_during_apply_restores_once_without_dispatch() {
+    let temp = TempDir::new().unwrap();
+    let (service, blocked, id) = blocking_launch(&temp).await;
+    let token = stretchedx_lib::launch::LaunchToken::default();
+    let launch = service.clone();
+    let attempt_token = token.clone();
+    let attempt = tokio::spawn(async move { launch.prepare_launch(id, attempt_token).await });
+    blocked.physical_apply_completed.notified().await;
+    token.cancel();
+    blocked.allow_apply_return.notify_one();
+    assert!(
+        attempt
+            .await
+            .unwrap()
+            .unwrap()
+            .dispatch::<()>(|_| panic!("cancelled"))
+            .unwrap()
+            .is_none()
+    );
+    let_watcher_poll(3).await;
+    service.shutdown().await.unwrap();
+    assert_eq!(
+        *blocked.calls.lock().unwrap(),
+        [format!("apply:{id}"), "restore:Pre-test desktop".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crash_during_launch_is_recovered_before_a_running_game_switches() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::in_directory(temp.path());
+    let (first, blocked, id) = blocking_launch(&temp).await;
+    let attempt = tokio::spawn(async move { first.prepare_launch(id, Default::default()).await });
+    blocked.physical_apply_completed.notified().await;
+    assert!(paths.recovery_path().exists());
+    attempt.abort();
+    assert!(matches!(attempt.await, Err(error) if error.is_cancelled()));
+    let backend = FakeBackend::default();
+    let next = service(&temp, backend.clone(), Arc::default()).await;
+    let source = Arc::new(BusySource::default());
+    source.start("game.exe");
+    next.start_automation(source).await.unwrap();
+    let_watcher_poll(5).await;
+    assert!(backend.calls().is_empty());
+    next.recover_at_startup().await;
+    let_watcher_poll(5).await;
+    assert_eq!(
+        backend.calls(),
+        [
+            "restore:Pre-test desktop",
+            "snapshot",
+            &format!("apply:{id}")
+        ]
+    );
+    next.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_manual_restore_and_shutdown_end_the_pending_attempt() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    service.set_pause(Some(Pause::Indefinite)).await.unwrap();
+    assert!(
+        request
+            .dispatch::<()>(|_| panic!("paused"))
+            .unwrap()
+            .is_none()
+    );
+    let ordinary = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(ordinary.dispatch(|_| Ok(())).unwrap(), Some(()));
+    assert!(!temp.path().join("recovery.json").exists());
+    service.set_pause(None).await.unwrap();
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    source.start("game.exe");
+    service.restore_desktop().await.unwrap();
+    assert!(
+        request
+            .dispatch::<()>(|_| panic!("restored"))
+            .unwrap()
+            .is_none()
+    );
+    let_watcher_poll(5).await;
+    assert_eq!(backend.count(&format!("apply:{id}")), 2);
+    source.stop("game.exe");
+    let_watcher_poll(5).await;
+    let request = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    service.shutdown().await.unwrap();
+    assert!(
+        request
+            .dispatch::<()>(|_| panic!("shutdown"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(backend.count("restore:Desktop before Stretched X"), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_game_in_the_same_poll_sits_above_the_launched_game() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let other = Uuid::new_v4();
+    service
+        .save_profile(profile(other, "other.exe"))
+        .await
+        .unwrap();
+    service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap()
+        .dispatch(|_| Ok(()))
+        .unwrap();
+    source.start("game.exe");
+    source.start("other.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id, other])
+    );
+    source.stop("other.exe");
+    let_watcher_poll(5).await;
+    assert_eq!(
+        service.get_status().await.active_profile_ids,
+        BTreeSet::from([id])
+    );
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    source.stop("game.exe");
+    let_watcher_poll(5).await;
+    assert!(!temp.path().join("recovery.json").exists());
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_can_relaunch_with_its_own_settings_still_on() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let mut game = service.list_profiles().await.unwrap().remove(0);
+    game.automation_rules.restore_on_final_process_exit = false;
+    service.save_profile(game).await.unwrap();
+    service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap()
+        .dispatch(|_| Ok(()))
+        .unwrap();
+    source.start("game.exe");
+    let_watcher_poll(5).await;
+    assert!(
+        service
+            .prepare_launch(id, Default::default())
+            .await
+            .is_err()
+    );
+    source.stop("game.exe");
+    let_watcher_poll(5).await;
+    assert!(service.get_status().await.active_profile_ids.contains(&id));
+    let attempt = service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    attempt.cancel();
+    let_watcher_poll(2).await;
+    assert!(!temp.path().join("recovery.json").exists());
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_focus_after_a_launch_timeout_switches_without_an_extra_wait() {
+    let temp = TempDir::new().unwrap();
+    let backend = FakeBackend::default();
+    let (service, source, id) = ready_to_launch(&temp, &backend).await;
+    let mut game = service.list_profiles().await.unwrap().remove(0);
+    game.automation_rules.only_in_front = true;
+    game.automation_rules.wait_before_switching = true;
+    service.save_profile(game).await.unwrap();
+    service
+        .prepare_launch(id, Default::default())
+        .await
+        .unwrap()
+        .dispatch(|_| Ok(()))
+        .unwrap();
+    source.go_to("other");
+    source.start("game.exe");
+    let_watcher_poll(121).await;
+    assert!(!temp.path().join("recovery.json").exists());
+    source.go_to("game.exe");
+    let_watcher_poll(5).await;
     assert_eq!(backend.count(&format!("apply:{id}")), 2);
     service.shutdown().await.unwrap();
 }

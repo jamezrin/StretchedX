@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 fn profile() -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -27,6 +28,7 @@ fn profile() -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: "RustClient.exe".into(),
             }],
+            launcher: None,
             launch: None,
             artwork: None,
         },
@@ -40,6 +42,7 @@ fn profile() -> GameProfile {
             use_driver_scaling: false,
             color_vibrance: None,
             hdr: None,
+            vrr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -48,6 +51,7 @@ fn profile() -> GameProfile {
             restore_on_final_process_exit: true,
             only_in_front: false,
             wait_before_switching: false,
+            switch_before_launching: false,
         },
         enabled: true,
     }
@@ -63,6 +67,7 @@ fn snapshot() -> DisplaySnapshot {
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
         hdr: Vec::new(),
+        vrr: Vec::new(),
         added_sizes: Vec::new(),
     }
 }
@@ -432,5 +437,27 @@ fn recovery_keeps_the_first_hdr_state_of_each_monitor_across_games() {
     assert_eq!(
         journal.load().unwrap().unwrap().hdr,
         [state("main", false), state("side", true)]
+    );
+}
+
+#[test]
+fn profiles_keep_the_launcher_key_and_old_profiles_need_no_launcher() {
+    use stretchedx_lib::integrations::launchers::{Launcher, Target};
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("profiles.json");
+    let store = ProfileStore::new(&path);
+    let mut game = profile();
+    game.game.steam_app_id = None;
+    let legacy = serde_json::to_value(&game).unwrap();
+    assert!(legacy["game"].get("launcher").is_none());
+    assert_eq!(serde_json::from_value::<GameProfile>(legacy).unwrap(), game);
+    game.game.launcher = Target::new(Launcher::HeroicEpic, "Quail").map(Box::new);
+    let config = AppConfigV1::new(vec![game]);
+    store.save(&config).unwrap();
+    assert_eq!(store.load().unwrap(), config);
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        json["profiles"][0]["game"]["launcher"],
+        serde_json::json!({"provider":"HeroicEpic","id":"Quail"})
     );
 }

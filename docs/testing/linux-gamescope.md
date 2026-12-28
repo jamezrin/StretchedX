@@ -4,7 +4,7 @@
 
 Stretched X uses Gamescope as a per-game Steam launch wrapper. It reads the connected monitors' names, resolutions, and refresh rates so it can offer sensible choices, but it does not change, snapshot, or restore the Linux desktop's physical monitor modes. The workflow is intentionally transparent: Stretched X generates text, the user pastes or removes it in Steam, and Stretched X never writes Steam's shared `localconfig.vdf`.
 
-On GNOME there is another way, which someone has to turn on: [switching the monitor](linux-gnome.md). This page is about the standard one.
+On GNOME there is another way, which someone has to turn on: [switching the monitor](linux-gnome.md). Plasma 6 Wayland also offers [monitor switching with a persistence warning](../../README.md#linux-on-kde-plasma-6-wayland). This page covers Gamescope.
 
 ## Prerequisites and probes
 
@@ -65,7 +65,7 @@ If a launch fails:
 
 - Repeat with a native Steam game and a Proton game. Change shape, close Stretched X and launch from Steam. Confirm the new size without copying again. Repeat with the window open and confirm it stays in the background.
 - Check **Launch game** with a standalone executable and an argument containing spaces. Confirm **Running** clears on exit.
-- With GNOME switching explicitly enabled, check the wrapper forwards the original command and the monitor returns on exit. On Windows check the same restore behavior for Steam and standalone launches. Use the hardware checklist for real screens.
+- With GNOME or Plasma switching explicitly enabled and Stretched X running, check the wrapper forwards the original command and the monitor returns on exit. On Windows check the same restore behavior for Steam and standalone launches. Use the hardware checklist for real screens.
 
 ## What the window should show
 

@@ -11,9 +11,12 @@ pub mod gnome;
 pub mod hdr;
 #[cfg(target_os = "linux")]
 mod linux_displays;
+#[cfg(target_os = "linux")]
+pub mod plasma;
 pub mod scaling;
 pub mod sizes;
 pub mod vibrance;
+pub mod vrr;
 pub mod windows;
 
 /// A successful driver write, without the device path or vendor-specific setting.
@@ -56,6 +59,11 @@ pub trait DisplayBackend: Send + Sync {
     async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError>;
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError>;
+
+    /// Only after the player agreed to replace a manually changed mode.
+    async fn restore_confirmed(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
+        self.restore(snapshot).await
+    }
 
     /// What starts a game with these settings, where the screen itself is never switched.
     fn launch_options(&self, settings: &DisplaySettings) -> Result<String, AppError> {

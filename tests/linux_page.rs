@@ -118,8 +118,9 @@ async fn copying_puts_the_shown_text_on_the_clipboard(cx: &mut TestAppContext) {
 async fn opening_in_steam_uses_the_games_own_link(cx: &mut TestAppContext) {
     let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
 
+    assert!(!screen.window(cx).has("switch-before-launch"));
     screen.window(cx).press("launch-game");
-    cx.run_until_parked();
+    screen.wait(cx, |cx| cx.opened_url().is_some()).await;
 
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }
@@ -390,5 +391,59 @@ async fn standalone_arguments_are_edited_one_at_a_time(cx: &mut TestAppContext) 
     assert_eq!(
         saved(&screen, cx).await.game.launch.unwrap().arguments,
         ["two words"]
+    );
+}
+
+#[gpui::test]
+async fn the_launcher_gets_the_saved_id_and_a_missing_handler_leaves_the_program_alone(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::{Arc, Mutex};
+    use stretchedx_lib::integrations::launchers::{Launcher, Target, unavailable};
+    let mut game = rust();
+    game.game.steam_app_id = None;
+    let target = Target::new(Launcher::LutrisFlatpak, "123").unwrap();
+    game.game.launcher = Some(Box::new(target.clone()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let mut system = support::system();
+    system.open_launcher = Arc::new(move |game, _| {
+        seen.lock().unwrap().push(game.clone());
+        Err(unavailable())
+    });
+    let screen = support::screen::open_with(system, on_a_known_monitor(), vec![game], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("Launch with Lutris (Flatpak)"));
+    view.press("copy-prefix");
+    assert!(view.says("Copied to the clipboard"));
+    assert_eq!(clipboard(cx).unwrap(), RUST.trim_end_matches(" %command%"));
+    view.press("launch-game");
+    screen.see(cx, |v| v.says("Open the launcher")).await;
+    assert_eq!(*calls.lock().unwrap(), [target]);
+    assert!(saved(&screen, cx).await.game.launch.is_none());
+}
+
+#[gpui::test]
+async fn a_direct_launch_override_can_be_removed_without_losing_the_game(cx: &mut TestAppContext) {
+    use stretchedx_lib::integrations::launchers::{Launcher, Target};
+    let mut game = rust();
+    game.game.steam_app_id = None;
+    game.game.launcher = Target::new(Launcher::HeroicEpic, "Quail").map(Box::new);
+    game.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path: std::env::current_exe().unwrap(),
+        arguments: vec!["old".into()],
+    }));
+    let screen = open(on_a_known_monitor(), vec![game.clone()], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("Launch with Heroic · Epic instead"));
+    view.press("use-launcher");
+    assert!(view.has("copy-prefix"));
+    let after = saved(&screen, cx).await;
+    assert!(after.game.launch.is_none());
+    assert_eq!(after.game.launcher, game.game.launcher);
+    assert_eq!(after.display_settings, game.display_settings);
+    assert_eq!(
+        after.game.executable_matchers,
+        game.game.executable_matchers
     );
 }

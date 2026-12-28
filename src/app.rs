@@ -21,7 +21,7 @@ use crate::{
     automation::{AutomationEngine, AutomationEvent},
     backend::{
         DisplayBackend,
-        choice::{Choice, Way},
+        choice::{Choice, RecoveryIssue, Way, deferred},
         does_not_fit,
     },
     domain::{BackendCapabilities, Display, DisplaySettings, DisplaySnapshot, GameProfile},
@@ -103,6 +103,7 @@ impl AppPaths {
 pub enum BackendKind {
     WindowsNative,
     Gnome,
+    Plasma,
     Gamescope,
     Unsupported,
     Test,
@@ -186,22 +187,6 @@ fn launch_options() -> (Arc<dyn DisplayBackend>, BackendDescriptor) {
     }
 }
 
-/// Switching the monitor instead, where that is possible.
-#[cfg(target_os = "linux")]
-async fn desktop_switching() -> Option<(Arc<dyn DisplayBackend>, BackendDescriptor)> {
-    use crate::backend::gnome::{GnomeBackend, SessionBus};
-
-    SessionBus::is_there().await.then(|| {
-        (
-            Arc::new(GnomeBackend::new(SessionBus)) as Arc<dyn DisplayBackend>,
-            BackendDescriptor {
-                kind: BackendKind::Gnome,
-                name: "GNOME display settings".into(),
-            },
-        )
-    })
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecoveryState {
     None,
@@ -214,12 +199,14 @@ pub enum RecoveryState {
 pub struct AppStatus {
     pub backend: BackendDescriptor,
     pub capabilities: BackendCapabilities,
-    /// Whether [`AppSettings::switch_desktop`] makes a difference on this computer.
-    pub has_alternative: bool,
+    pub switching: Option<crate::settings::Switching>,
+    pub recovery_issue: Option<RecoveryIssue>,
     /// Automation is waiting, because the desktop has to be restored first.
     pub automation_paused: bool,
     /// Separate from recovery and tests. Resuming must never clear either safety stop.
     pub user_pause: Option<Pause>,
+    pub running_profile_ids: BTreeSet<Uuid>,
+    pub pending_launch: Option<Uuid>,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
     /// Putting the desktop back was tried and did not work, so the screen may still be changed.
@@ -232,6 +219,15 @@ pub struct AppStatus {
 }
 
 impl AppStatus {
+    pub fn switch_before_launching(&self, game: &GameProfile) -> bool {
+        self.capabilities.physical_switching
+            && self.capabilities.snapshot_restoration
+            && game.enabled
+            && !game.paused()
+            && self.user_pause.is_none()
+            && game.automation_rules.switch_before_launching
+    }
+
     /// Whether games only get launch options, because the screen itself is never switched.
     pub fn launch_only(&self) -> bool {
         self.capabilities.launch_only()
@@ -263,6 +259,7 @@ pub enum AppEvent {
     /// The graphics driver's color vibrance could not be changed. The screen is switched or put
     /// back all the same.
     DriverVibrance(AppError),
+    Vrr(AppError),
     /// A size could not be taken out of the graphics driver again. The screen is back all the same.
     DriverSize(AppError),
     /// A display change left behind by an unclean exit was undone while starting.
@@ -285,19 +282,28 @@ impl EventSink for NoopEventSink {
 pub struct FoundGames {
     pub running: Vec<Program>,
     pub steam: Vec<SteamGame>,
+    pub installed: Vec<crate::integrations::launchers::InstalledGame>,
     /// The icons that Steam has of its games, as JPEG files, by their numbers.
     pub steam_icons: BTreeMap<u32, Vec<u8>>,
     pub errors: Vec<AppError>,
 }
 
 impl FoundGames {
-    /// Looks for programs that are running now, and for games installed with Steam.
+    /// Looks for programs that are running now, and for installed games.
     pub fn look() -> Self {
         let roots = SteamDiscovery::standard_roots();
-        let found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let mut found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let installed = crate::integrations::launchers::standard();
+        if installed.ambiguous {
+            found.errors.push(AppError::validation(
+                "ambiguous_launcher_id",
+                "More than one installation has the same launcher ID.",
+            ));
+        }
         let app_ids = found.steam.iter().map(|game| game.app_id);
         let steam_icons = app_ids.filter_map(|id| Some((id, find_icon(&roots, id)?)));
         Self {
+            installed: installed.games,
             steam_icons: steam_icons.collect(),
             ..found
         }
@@ -328,10 +334,13 @@ impl FoundGames {
 
 struct RuntimeStatus {
     automation_paused: bool,
+    running_profile_ids: BTreeSet<Uuid>,
+    pending_launch: Option<Uuid>,
     active_profile_ids: BTreeSet<Uuid>,
     recovery: RecoveryState,
     restore_failed: bool,
     does_not_fit: bool,
+    recovery_issue: Option<RecoveryIssue>,
     startup_errors: Vec<AppError>,
     test_seconds_remaining: Option<u8>,
 }
@@ -358,6 +367,8 @@ enum RestoreReason {
     Startup,
     /// The user wants their desktop now, so running games are left alone until they start again.
     User,
+    Confirmed,
+    LaunchEnded,
     TestEnded,
     Pause,
     Shutdown,
@@ -439,6 +450,11 @@ impl AppService {
             .with_outcomes(record);
             let backend =
                 crate::backend::hdr::HdrBackend::new(backend, crate::backend::windows::WindowsHdr);
+            let warnings = events.clone();
+            let backend =
+                crate::backend::vrr::VrrBackend::new(backend, drivers.vrr, move |error| {
+                    warnings.emit(AppEvent::Vrr(error))
+                });
             Self::new(
                 paths,
                 Arc::new(backend),
@@ -454,11 +470,10 @@ impl AppService {
         {
             let (backend, descriptor) = launch_options();
             let standard = Way::new(backend, descriptor).await?;
-            let alternative = match desktop_switching().await {
-                Some((backend, descriptor)) => Some(Way::new(backend, descriptor).await?),
-                None => None,
-            };
-            Self::with_choice(paths, Choice::new(standard, alternative), events).await
+            let warnings = events.clone();
+            let choice =
+                Choice::linux(standard, move |error| warnings.emit(AppEvent::Vrr(error))).await?;
+            Self::with_choice(paths, choice, events).await
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
@@ -528,7 +543,7 @@ impl AppService {
         startup_errors.extend(errors);
         settings.user_pause = settings.user_pause.filter(|pause| pause.active());
         let close_to_tray = settings.close_to_tray;
-        backend.use_alternative(settings.switch_desktop);
+        backend.select(&settings, paths.settings_path(), automation_paused);
         let engine = AutomationEngine::new(
             backend.clone(),
             RecoveryJournal::new(paths.recovery_path()),
@@ -544,10 +559,13 @@ impl AppService {
                 settings: RwLock::new(settings),
                 status: RwLock::new(RuntimeStatus {
                     automation_paused,
+                    running_profile_ids: BTreeSet::new(),
+                    pending_launch: None,
                     active_profile_ids: BTreeSet::new(),
                     recovery: recovery_state,
                     restore_failed: false,
                     does_not_fit: false,
+                    recovery_issue: None,
                     startup_errors: startup_errors.clone(),
                     test_seconds_remaining: None,
                 }),
@@ -583,8 +601,11 @@ impl AppService {
             user_pause,
             backend: self.inner.backend.descriptor().clone(),
             capabilities: self.inner.backend.can().clone(),
-            has_alternative: self.inner.backend.has_alternative(),
+            switching: self.inner.backend.switching(),
+            recovery_issue: status.recovery_issue,
             automation_paused: status.automation_paused,
+            running_profile_ids: status.running_profile_ids.clone(),
+            pending_launch: status.pending_launch,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
             restore_failed: status.restore_failed,
@@ -647,6 +668,14 @@ impl AppService {
         self.ensure_running()?;
         let _display_gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
+        // A foreground refresh after reconnecting can make switching available again.
+        let idle = {
+            let status = self.inner.status.read().await;
+            !status.automation_paused && status.recovery == RecoveryState::None
+        };
+        if idle && self.inner.backend.retry_probe().await {
+            self.restart_automation(RestoreReason::User).await?;
+        }
         self.inner.backend.list_displays().await
     }
 
@@ -692,10 +721,10 @@ impl AppService {
                 return Err(error);
             }
             Err(NotSwitched::StillChanged { saved, error }) => {
+                self.note_failed_restore(&error).await;
                 {
                     let mut status = self.inner.status.write().await;
                     status.automation_paused = true;
-                    status.restore_failed = true;
                     status.recovery = RecoveryState::Active { summary: saved };
                 }
                 self.inner.events.emit(AppEvent::Critical(error.clone()));
@@ -931,10 +960,10 @@ impl AppService {
     /// A failure is reported as critical and leaves the recovery journal pending, so the user can
     /// retry once the display that is missing or busy is available again.
     pub async fn recover_at_startup(&self) {
-        let pending = matches!(
-            self.inner.status.read().await.recovery,
-            RecoveryState::Pending { .. }
-        );
+        let pending = {
+            let status = self.inner.status.read().await;
+            !status.restore_failed && matches!(status.recovery, RecoveryState::Pending { .. })
+        };
         if pending
             && self
                 .restore_desktop_internal(RestoreReason::Startup)
@@ -950,6 +979,18 @@ impl AppService {
         self.restore_desktop_internal(RestoreReason::User).await
     }
 
+    pub async fn replace_repaired_desktop(&self) -> Result<(), AppError> {
+        let _gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
+        if self.inner.status.read().await.recovery_issue != Some(RecoveryIssue::Repaired) {
+            return Err(AppError::validation(
+                "nothing_to_replace",
+                "Check the desktop again.",
+            ));
+        }
+        self.restore_locked(RestoreReason::Confirmed).await
+    }
+
     /// Gives up on a saved desktop that cannot be read or that belongs to other monitors, and
     /// watches for games again. The file is kept under another name: a damaged one was copied when
     /// it was found. A desktop that can still be restored is never forgotten.
@@ -963,7 +1004,10 @@ impl AppService {
                 &status.recovery,
                 RecoveryState::Failed { error } if RecoveryJournal::is_unreadable(error)
             );
-            (unreadable, status.does_not_fit)
+            (
+                unreadable,
+                status.does_not_fit || status.recovery_issue == Some(RecoveryIssue::Repaired),
+            )
         };
         if does_not_fit {
             RecoveryJournal::new(self.inner.paths.recovery_path()).set_aside()?;
@@ -987,6 +1031,16 @@ impl AppService {
 
     /// The caller holds the display gate.
     async fn restore_locked(&self, reason: RestoreReason) -> Result<(), AppError> {
+        if let Some(engine) = self.inner.engine.lock().await.as_mut() {
+            engine.end_launch();
+        }
+        {
+            let mut status = self.inner.status.write().await;
+            if status.pending_launch.take().is_some() {
+                // A failed rollback must block the watcher even after its token is gone.
+                status.automation_paused = true;
+            }
+        }
         let active = self.inner.active_change.lock().await.take();
         if let Some(change) = active {
             if let Some(cancel) = &change.cancel {
@@ -1011,7 +1065,7 @@ impl AppService {
             }
         };
         if let Some(snapshot) = saved {
-            if let Err(error) = self.inner.backend.restore(&snapshot).await {
+            if let Err(error) = self.put_back(&snapshot, reason).await {
                 return self.failed_restore(error, reason).await;
             }
             if !matches!(reason, RestoreReason::Startup | RestoreReason::Shutdown) {
@@ -1027,10 +1081,35 @@ impl AppService {
         self.clear_journal_and_restart(reason).await
     }
 
+    async fn put_back(
+        &self,
+        snapshot: &DisplaySnapshot,
+        reason: RestoreReason,
+    ) -> Result<(), AppError> {
+        if reason == RestoreReason::Confirmed {
+            return self.inner.backend.restore_confirmed(snapshot).await;
+        }
+        let mut result = self.inner.backend.restore(snapshot).await;
+        if reason == RestoreReason::Startup {
+            for _ in 0..2 {
+                if !result
+                    .as_ref()
+                    .is_err_and(|e| deferred(e) == Some(RecoveryIssue::Unavailable))
+                {
+                    break;
+                }
+                time::sleep(Duration::from_millis(350)).await;
+                result = self.inner.backend.restore(snapshot).await;
+            }
+        }
+        result
+    }
+
     /// A desktop that does not fit cannot keep anyone from quitting: staying open would not help.
     /// Its file stays, so the next start tries again.
     async fn failed_restore(&self, error: AppError, reason: RestoreReason) -> Result<(), AppError> {
-        if reason == RestoreReason::Shutdown && does_not_fit(&error) {
+        if reason == RestoreReason::Shutdown && (does_not_fit(&error) || deferred(&error).is_some())
+        {
             tracing::warn!(code = error.code(), message = %error.message, "left the screen as it is");
             return Ok(());
         }
@@ -1043,7 +1122,7 @@ impl AppService {
         change: ActiveChange,
         reason: RestoreReason,
     ) -> Result<(), AppError> {
-        if let Err(error) = self.inner.backend.restore(&change.baseline).await {
+        if let Err(error) = self.put_back(&change.baseline, reason).await {
             *self.inner.active_change.lock().await = Some(change);
             return self.failed_restore(error, reason).await;
         }
@@ -1069,16 +1148,25 @@ impl AppService {
     async fn restart_automation(&self, reason: RestoreReason) -> Result<(), AppError> {
         {
             let mut status = self.inner.status.write().await;
+            status.running_profile_ids.clear();
             status.active_profile_ids.clear();
             status.recovery = RecoveryState::None;
             status.restore_failed = false;
             status.does_not_fit = false;
+            status.recovery_issue = None;
             status.test_seconds_remaining = None;
             status.automation_paused = false;
         }
+        if reason != RestoreReason::Shutdown {
+            self.inner.backend.retry_probe().await;
+            let settings = self.get_settings().await;
+            self.inner
+                .backend
+                .select(&settings, self.inner.paths.settings_path(), false);
+        }
         self.emit_status().await;
         let running = match reason {
-            RestoreReason::User => self.running_programs().await,
+            RestoreReason::User | RestoreReason::Confirmed => self.running_programs().await,
             _ => None,
         };
         if let Err(error) = self.reset_engine(running).await {
@@ -1089,13 +1177,27 @@ impl AppService {
                 return Err(error);
             }
         }
+        if reason != RestoreReason::Shutdown && self.runs_in_background() {
+            let idle = self.inner.idle_source.lock().await.take();
+            if let Some(source) = idle {
+                self.start_automation(source).await?;
+            }
+        }
         Ok(())
     }
 
     async fn note_failed_restore(&self, error: &AppError) {
+        if deferred(error).is_some() {
+            self.inner.backend.select(
+                &self.get_settings().await,
+                self.inner.paths.settings_path(),
+                true,
+            );
+        }
         let mut status = self.inner.status.write().await;
         status.restore_failed = true;
         status.does_not_fit = does_not_fit(error);
+        status.recovery_issue = deferred(error);
     }
 
     async fn report_failed_restore(&self, error: &AppError) {
@@ -1110,10 +1212,227 @@ impl AppService {
 
     async fn set_recovery_failure(&self, error: AppError) {
         let mut status = self.inner.status.write().await;
+        status.running_profile_ids.clear();
         status.active_profile_ids.clear();
         status.test_seconds_remaining = None;
         status.automation_paused = true;
         status.recovery = RecoveryState::Failed { error };
+    }
+
+    /// Resolve the saved game under the same gate as edits, tests and watcher switches.
+    pub async fn prepare_launch(
+        &self,
+        id: Uuid,
+        token: crate::launch::LaunchToken,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        self.prepare_launch_inner(id, token, None, None).await
+    }
+
+    pub(crate) async fn prepare_saved_launch(
+        &self,
+        profile: GameProfile,
+        token: crate::launch::LaunchToken,
+        shortcut: Option<crate::system::single_instance::LaunchPreset>,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        self.prepare_launch_inner(profile.id, token, Some(profile), shortcut)
+            .await
+    }
+
+    async fn prepare_launch_inner(
+        &self,
+        id: Uuid,
+        token: crate::launch::LaunchToken,
+        expected: Option<GameProfile>,
+        shortcut: Option<crate::system::single_instance::LaunchPreset>,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        use crate::launch::{Prepared, Request};
+        let _gate = self.inner.display_gate.lock().await;
+        self.ensure_running()?;
+        let game = self.profile(id).await?;
+        let status = self.get_status().await;
+        if expected.as_ref().is_some_and(|saved| saved != &game) {
+            return Err(crate::launch::changed());
+        }
+        if shortcut.is_some_and(|request| !request.fresh()) {
+            return Err(AppError::validation(
+                "shortcut_expired",
+                "Shortcut expired.",
+            ));
+        }
+        let request = Request::for_game(&game, &status)
+            .ok_or_else(|| AppError::validation("launch_failed", "Missing launch target."))?;
+        let switched = status.switch_before_launching(&game);
+        let prepared = Prepared {
+            request,
+            token: token.clone(),
+            switched,
+        };
+        if !switched || token.ended() {
+            return Ok(prepared);
+        }
+        let journal = RecoveryJournal::new(self.inner.paths.recovery_path()).load()?;
+        let idle = status.active_profile_ids.is_empty()
+            && matches!(status.recovery, RecoveryState::None)
+            && journal.is_none();
+        let retained = status.active_profile_ids.len() == 1
+            && status.active_profile_ids.contains(&id)
+            && status.running_profile_ids.is_empty()
+            && status.pending_launch.is_none()
+            && !game.automation_rules.restore_on_final_process_exit
+            && matches!(status.recovery, RecoveryState::Active { .. })
+            && journal.is_some();
+        if status.automation_paused
+            || status.restore_failed
+            || self.inner.active_change.lock().await.is_some()
+            || !(idle || retained)
+        {
+            return Err(AppError::validation(
+                "display_change_active",
+                "A display change is active.",
+            ));
+        }
+        if game.game.executable_matchers.is_empty()
+            || self
+                .inner
+                .automation_task
+                .lock()
+                .await
+                .as_ref()
+                .is_none_or(|task| task.handle.is_finished())
+        {
+            return Err(AppError::validation(
+                "launch_unwatched",
+                "Game monitoring unavailable.",
+            ));
+        }
+        let running = self.running_programs().await.ok_or_else(|| {
+            AppError::validation("launch_unwatched", "Game monitoring unavailable.")
+        })?;
+        let programs = game
+            .game
+            .executable_matchers
+            .iter()
+            .map(|m| &m.executable_name);
+        if !running
+            .matching_process_ids(
+                programs,
+                crate::process::ExecutableCaseSensitivity::platform_default(),
+            )
+            .is_empty()
+        {
+            return Err(AppError::validation(
+                "launch_running",
+                "Game already running.",
+            ));
+        }
+        self.ensure_running()?;
+        if token.ended() {
+            return Ok(prepared);
+        }
+        let mut slot = self.inner.engine.lock().await;
+        let engine = slot.as_mut().expect("display gate protects engine");
+        let event = engine
+            .prepare_launch(game, token.clone(), status.capabilities.follows_front)
+            .await;
+        match &event {
+            // Only adoption reports a running game to the window and Discord.
+            AutomationEvent::Applied { .. } => self.publish_engine(engine, vec![]).await,
+            AutomationEvent::ApplyFailed { error, .. } => return Err(error.clone()),
+            AutomationEvent::Critical { error, .. } => {
+                let error = error.clone();
+                self.publish_engine(engine, vec![event]).await;
+                return Err(error);
+            }
+            AutomationEvent::Restored { .. } => unreachable!(),
+        }
+        drop(slot);
+        self.watch_launch(token.clone());
+        if let RecoveryState::Failed { error } = &self.inner.status.read().await.recovery {
+            token.cancel();
+            return Err(error.clone());
+        }
+        self.inner.automation_epoch.fetch_add(1, Ordering::AcqRel);
+        self.ensure_running()?;
+        Ok(prepared)
+    }
+
+    fn watch_launch(&self, token: crate::launch::LaunchToken) {
+        let weak = Arc::downgrade(&self.inner);
+        let deadline = time::Instant::now() + Duration::from_secs(60);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = time::sleep_until(deadline) => token.cancel(),
+                () = token.wait() => {}
+            }
+            if let Some(inner) = weak.upgrade() {
+                let service = AppService { inner };
+                let _gate = service.inner.display_gate.lock().await;
+                let mut slot = service.inner.engine.lock().await;
+                let engine = slot.as_mut().expect("display gate protects engine");
+                if engine
+                    .pending()
+                    .is_some_and(|pending| pending.token.same(&token))
+                {
+                    drop(slot);
+                    let _ = service.restore_locked(RestoreReason::LaunchEnded).await;
+                }
+            }
+        });
+    }
+
+    async fn publish_engine(
+        &self,
+        engine: &AutomationEngine<Choice>,
+        events: Vec<AutomationEvent>,
+    ) {
+        let active_ids = engine
+            .active_layers()
+            .iter()
+            .map(|layer| layer.profile_id)
+            .collect::<BTreeSet<_>>();
+
+        for event in events {
+            if let AutomationEvent::Critical { error, .. } = &event {
+                self.set_paused(true).await;
+                self.note_failed_restore(error).await;
+                self.inner.events.emit(AppEvent::Critical(error.clone()));
+            }
+            self.inner.events.emit(AppEvent::Automation(event));
+        }
+        let mut recovery_error = None;
+        {
+            let mut status = self.inner.status.write().await;
+            status.pending_launch = engine.pending().map(|pending| pending.id);
+            status.running_profile_ids = engine
+                .active_layers()
+                .iter()
+                .filter(|layer| {
+                    !layer.matching_process_ids.is_empty()
+                        && Some(layer.profile_id) != status.pending_launch
+                })
+                .map(|layer| layer.profile_id)
+                .collect();
+            status.active_profile_ids = active_ids;
+            match RecoveryJournal::new(self.inner.paths.recovery_path()).load() {
+                Ok(Some(snapshot)) => {
+                    status.recovery = RecoveryState::Active {
+                        summary: snapshot.summary,
+                    };
+                }
+                Ok(None) => status.recovery = RecoveryState::None,
+                Err(error) => {
+                    status.automation_paused = true;
+                    status.recovery = RecoveryState::Failed {
+                        error: error.clone(),
+                    };
+                    recovery_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = recovery_error {
+            self.inner.events.emit(AppEvent::Critical(error));
+        }
+        self.emit_status().await;
     }
 
     pub async fn start_automation(&self, source: Arc<dyn ProcessSource>) -> Result<(), AppError> {
@@ -1220,44 +1539,8 @@ impl AppService {
                             .emit(AppEvent::Activity(Activity::Detected(id)));
                     })
                     .await;
-                let active_ids = engine
-                    .active_layers()
-                    .iter()
-                    .map(|layer| layer.profile_id)
-                    .collect::<BTreeSet<_>>();
+                service.publish_engine(&engine, events).await;
                 *service.inner.engine.lock().await = Some(engine);
-                for event in events {
-                    if let AutomationEvent::Critical { error, .. } = &event {
-                        service.set_paused(true).await;
-                        service.note_failed_restore(error).await;
-                        service.inner.events.emit(AppEvent::Critical(error.clone()));
-                    }
-                    service.inner.events.emit(AppEvent::Automation(event));
-                }
-                let mut recovery_error = None;
-                {
-                    let mut status = service.inner.status.write().await;
-                    status.active_profile_ids = active_ids;
-                    match RecoveryJournal::new(service.inner.paths.recovery_path()).load() {
-                        Ok(Some(snapshot)) => {
-                            status.recovery = RecoveryState::Active {
-                                summary: snapshot.summary,
-                            };
-                        }
-                        Ok(None) => status.recovery = RecoveryState::None,
-                        Err(error) => {
-                            status.automation_paused = true;
-                            status.recovery = RecoveryState::Failed {
-                                error: error.clone(),
-                            };
-                            recovery_error = Some(error);
-                        }
-                    }
-                }
-                if let Some(error) = recovery_error {
-                    service.inner.events.emit(AppEvent::Critical(error));
-                }
-                service.emit_status().await;
             }
         });
         *task_slot = Some(AutomationTask {
@@ -1333,8 +1616,7 @@ impl AppService {
         self.ensure_running()?;
         settings.validate()?;
         let now = self.get_settings().await;
-        let other_way =
-            self.inner.backend.has_alternative() && now.switch_desktop != settings.switch_desktop;
+        let other_way = self.inner.backend.wanted(&now) != self.inner.backend.wanted(&settings);
         if !other_way && now.watcher_poll_interval_ms == settings.watcher_poll_interval_ms {
             return self.store_settings(settings).await;
         }
@@ -1382,9 +1664,10 @@ impl AppService {
                 "Restore the active display change before changing how games are shown.",
             ));
         }
-        let wanted = settings.switch_desktop;
-        self.store_settings(settings).await?;
-        self.inner.backend.use_alternative(wanted);
+        self.store_settings(settings.clone()).await?;
+        self.inner
+            .backend
+            .select(&settings, self.inner.paths.settings_path(), false);
         let running = match source {
             Some(source) => source.snapshot().await.ok(),
             None => None,
@@ -1427,7 +1710,10 @@ impl AppService {
             return false;
         }
         self.recover_at_startup().await;
-        self.inner.status.read().await.recovery == RecoveryState::None
+        // A successful restore can re-enable the watcher that was blocked at sign-in.
+        !self.runs_in_background()
+            && !self.inner.backend.wanted(&self.get_settings().await)
+            && self.inner.status.read().await.recovery == RecoveryState::None
     }
 
     /// Whether to begin without a window. `asked` is set for a start at sign-in.
@@ -1554,13 +1840,26 @@ impl AppService {
             })
     }
 
+    /// Launch-only backends keep the source idle until a launch needs it.
+    pub(crate) async fn launch_processes(&self) -> Option<ProcessSnapshot> {
+        let idle = self.inner.idle_source.lock().await.clone();
+        match idle {
+            Some(source) => source.snapshot().await.ok(),
+            None => self.running_programs().await,
+        }
+    }
+
     /// Lists the programs that run now, or nothing when that is unknown.
     async fn running_programs(&self) -> Option<ProcessSnapshot> {
         let source = {
             let task = self.inner.automation_task.lock().await;
             task.as_ref().map(|task| Arc::clone(&task.source))
         };
-        source?.snapshot().await.ok()
+        let source = match source {
+            Some(source) => source,
+            None => self.inner.idle_source.lock().await.clone()?,
+        };
+        source.snapshot().await.ok()
     }
 
     /// Starts over with the saved games. Those that are `running` are left alone until they start

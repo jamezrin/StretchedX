@@ -337,3 +337,61 @@ pub fn typed_vibrance(text: &str) -> Result<u8, VibranceProblem> {
         .filter(|level| *level <= MAX_VIBRANCE)
         .ok_or(VibranceProblem::OutOfRange)
 }
+
+#[derive(Default, Clone, Copy)]
+pub struct VrrChoices {
+    pub current: Option<bool>,
+    pub on: bool,
+    pub off: bool,
+    pub preference: bool,
+}
+
+impl VrrChoices {
+    pub fn offers(self, enabled: bool) -> bool {
+        if enabled { self.on } else { self.off }
+    }
+}
+
+/// Check the signal size, which can differ from the game's drawing size.
+pub fn vrr_choices(
+    display: Option<&Display>,
+    settings: &crate::domain::DisplaySettings,
+    can: &BackendCapabilities,
+) -> VrrChoices {
+    use crate::domain::Vrr;
+    let Some(display) = display.filter(|_| can.physical_switching) else {
+        return VrrChoices::default();
+    };
+    let size = if can.signal_follows_game {
+        settings.game_resolution
+    } else {
+        settings.output_resolution
+    };
+    let supports = |modes: &[DisplayMode]| {
+        modes.iter().any(|mode| {
+            mode.resolution == size
+                && settings
+                    .refresh_rate_millihertz
+                    .is_none_or(|rate| rate == mode.refresh_rate_millihertz)
+        })
+    };
+    match &display.vrr {
+        Some(Vrr::DriverPreference(enabled)) if supports(&display.available_modes) => VrrChoices {
+            current: Some(*enabled),
+            on: true,
+            off: true,
+            preference: true,
+        },
+        Some(Vrr::Modes {
+            enabled,
+            fixed,
+            variable,
+        }) if supports(variable) || supports(fixed) => VrrChoices {
+            current: Some(*enabled),
+            on: supports(variable),
+            off: supports(fixed),
+            preference: false,
+        },
+        _ => VrrChoices::default(),
+    }
+}

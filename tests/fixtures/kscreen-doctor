@@ -1,0 +1,4 @@
+#!/bin/sh
+# Each test links here from its own temporary directory.
+cd "${0%/*}" || exit 1
+. ./response

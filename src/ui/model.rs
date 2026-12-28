@@ -26,6 +26,7 @@ use crate::{
     domain::{Display, ExecutableMatcher, Game, GameProfile},
     error::{AppError, ErrorCategory},
     integrations::{discord::ShowOnDiscord, steam::SteamGame},
+    launch::{self, Request},
     programs::{Picture, Program},
     rules::{
         new_game::{NewGame, can_copy_settings, copy_settings, new_game_profile},
@@ -34,6 +35,7 @@ use crate::{
     settings::{AppSettings, PauseChoice, RestoreShortcut},
     storage::PictureStore,
     switching::DESKTOP_NOT_BACK,
+    system::{desktop::Shortcut, single_instance::LaunchPreset},
     update::{Release, Update},
     words::{Presence, RestoreAction, desktop_not_restored, explain, presence, restore_action},
 };
@@ -51,6 +53,7 @@ const LOOK_FOR_UPDATES_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 pub enum Command {
     /// Carries what lets the window come to the front on Wayland.
     Show(Option<String>),
+    LaunchPreset(LaunchPreset),
     /// Someone closed the window, which hides it or quits.
     CloseWindow,
     Restore,
@@ -108,6 +111,13 @@ pub struct Updates {
     pub download: DownloadRelease,
 }
 
+pub type OpenLauncher = Arc<
+    dyn Fn(&crate::integrations::launchers::Target, &launch::LaunchToken) -> Result<(), AppError>
+        + Send
+        + Sync,
+>;
+pub type CreateShortcut = Arc<dyn Fn(&Path, &Shortcut) -> std::io::Result<()> + Send + Sync>;
+
 pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
 
 /// Looks for a picture of a game. The processes are its own, if it was just switched for.
@@ -116,10 +126,12 @@ pub type FindPicture = Arc<dyn Fn(&Game, &BTreeSet<u32>) -> Option<Picture> + Se
 /// What only the system around the app can do. By default it can do nothing.
 #[derive(Clone)]
 pub struct System {
+    pub open_launcher: OpenLauncher,
     /// Starts the app at sign-in, or no longer.
     pub set_autostart: fn(bool) -> Result<(), AppError>,
     /// Whether an icon next to the clock shows that the app is there without its window.
     pub has_tray: bool,
+    pub create_shortcut: Option<CreateShortcut>,
     pub register_shortcut: Option<RegisterShortcut>,
     /// Whether every program is an `.exe` file, so that a typed name may leave that out.
     pub exe_only: bool,
@@ -149,8 +161,10 @@ impl Default for System {
             },
             has_tray: true,
             register_shortcut: None,
+            create_shortcut: None,
             exe_only: true,
             choose_program: None,
+            open_launcher: Arc::new(|_, _| Err(crate::integrations::launchers::unavailable())),
             find_games: Arc::new(FoundGames::default),
             find_program: Arc::new(|_| None),
             find_picture: Arc::new(|_, _| None),
@@ -210,7 +224,10 @@ pub struct Model {
     icons: BTreeMap<String, Arc<Vec<u8>>>,
     running: BTreeSet<Uuid>,
     program_path: Option<std::path::PathBuf>,
+    pending_launches: Vec<LaunchPreset>,
+    received: BTreeMap<Uuid, i64>,
     launching: BTreeSet<Uuid>,
+    preparing: BTreeMap<Uuid, crate::launch::LaunchToken>,
     children: BTreeSet<Uuid>,
     /// What Discord was told last.
     presence: Option<Presence>,
@@ -254,7 +271,10 @@ impl Model {
             icons: BTreeMap::new(),
             running: BTreeSet::new(),
             program_path: std::env::current_exe().ok(),
+            pending_launches: Vec::new(),
+            received: BTreeMap::new(),
             launching: BTreeSet::new(),
+            preparing: BTreeMap::new(),
             children: BTreeSet::new(),
             presence: None,
             removing: BTreeSet::new(),
@@ -293,6 +313,7 @@ impl Model {
                     Err(error) => model.report(error, Origin::Action, cx),
                 }
                 model.ready = true;
+                model.drain_launches(cx);
                 model.tell_discord();
             }
             Err(error) => model.report(error, Origin::Action, cx),
@@ -349,66 +370,303 @@ impl Model {
     }
 
     pub fn playing(&self, id: Uuid) -> bool {
-        self.running.contains(&id) || self.children.contains(&id)
+        self.running.contains(&id)
+            || (self.children.contains(&id) && !self.preparing.contains_key(&id))
+    }
+
+    pub fn cancelling_available(&self, id: Uuid) -> bool {
+        self.preparing.contains_key(&id)
+    }
+
+    pub fn cancel_launch(&mut self, id: Uuid) {
+        if let Some(token) = self.preparing.get(&id) {
+            token.cancel();
+        }
+    }
+
+    fn drain_launches(&mut self, cx: &mut Context<Self>) {
+        if self.ready() {
+            for request in std::mem::take(&mut self.pending_launches) {
+                self.launch_preset(request, cx);
+            }
+        }
+    }
+
+    fn launch_problem(&mut self, error: AppError, cx: &mut Context<Self>) {
+        self.complain(error, cx);
+        self.send(Command::Show(None));
+    }
+
+    pub fn launch_preset(&mut self, request: LaunchPreset, cx: &mut Context<Self>) {
+        if !self.ready() && self.pending_launches.len() < 64 {
+            self.pending_launches.push(request);
+            return;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        self.received.retain(|_, expires| *expires > now);
+        if !request.fresh() || !self.ready() || self.received.len() >= 256 {
+            self.launch_problem(expired(), cx);
+            return;
+        }
+        if self.received.contains_key(&request.request) {
+            return;
+        }
+        self.received.insert(request.request, request.expires);
+        self.launch_game(request.profile, Some(request), cx);
     }
 
     pub fn launch(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
-        if self.playing(id) || !self.launching.insert(id) {
+        if let Some(id) = self.selected {
+            self.launch_game(id, None, cx);
+        }
+    }
+
+    fn select_for_launch(
+        &mut self,
+        id: Uuid,
+        request: LaunchPreset,
+        current: &GameProfile,
+        cx: &mut Context<Self>,
+    ) -> Result<Saving, AppError> {
+        if !request.fresh() {
+            return Err(expired());
+        }
+        if self.busy
+            || self
+                .status()
+                .is_some_and(|s| s.active_profile_ids.contains(&id))
+            || self.playing(id)
+            || self.removing.contains(&id)
+            || request.profile != id
+        {
+            return Err(AppError::validation(
+                "profile_in_use",
+                "Settings are in use.",
+            ));
+        }
+        if Request::for_game(current, self.status().ok_or_else(launch::unavailable)?).is_none() {
+            return Err(AppError::validation("launch_program", "Choose a program."));
+        }
+        let game = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id && *p == current)
+            .ok_or_else(launch::changed)?;
+        if game.preset_id != Some(request.preset) {
+            let name = game
+                .presets
+                .iter()
+                .find(|p| p.id == Some(request.preset))
+                .ok_or_else(launch::unavailable)?
+                .name
+                .clone();
+            presets::change(game, PresetChange::Select(name))?;
+        }
+        self.select(id, cx);
+        Ok(self.save(cx))
+    }
+
+    /// The button and shortcuts reserve the game before their first await. Both dispatch
+    /// only the exact saved profile checked after the last edit.
+    pub fn launch_game(
+        &mut self,
+        id: Uuid,
+        shortcut: Option<LaunchPreset>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playing(id) || self.launching(id) {
+            if shortcut.is_some() {
+                self.launch_problem(
+                    AppError::validation("launch_running", "Game already starting."),
+                    cx,
+                );
+            }
             return;
         }
+        let open = self.system.open_launcher.clone();
+        if self.busy || self.removing.contains(&id) || (shortcut.is_some() && self.locked(id)) {
+            self.launch_problem(
+                AppError::validation("profile_in_use", "Settings are in use."),
+                cx,
+            );
+            return;
+        }
+        let Some(game) = find(&self.profiles, id) else {
+            self.launch_problem(launch::unavailable(), cx);
+            return;
+        };
+        let expected = shortcut.map(|r| r.preset).or(game.preset_id);
+        self.launching.insert(id);
+
+        let token = launch::LaunchToken::default();
+        if self
+            .status()
+            .zip(find(&self.profiles, id))
+            .is_some_and(|(s, g)| s.switch_before_launching(g))
+        {
+            self.preparing.insert(id, token.clone());
+        }
         let saved = self.save(cx);
+        let runtime = self.runtime.clone();
+        let service = self.service.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let request = if saved.await.is_ok() {
-                this.update(cx, |model, _| {
-                    if model.playing(id) {
-                        return None;
-                    }
-                    crate::launch::Request::for_game(
-                        find(&model.saved_profiles, id)?,
-                        model.status()?,
+            let prepare = async {
+                saved.await?;
+                let verify = |profile| {
+                    let service = service.clone();
+                    ask(
+                        &runtime,
+                        async move { launch::verify(&service, profile).await },
                     )
-                })
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-            match request {
-                Some(crate::launch::Request::Steam(url)) => {
-                    let _ = this.update(cx, |_, cx| cx.open_url(&url));
-                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                };
+                if let Some(request) = shortcut {
+                    let current = this
+                        .read_with(cx, |model, _| {
+                            launch::unique(&model.saved_profiles, id).cloned()
+                        })
+                        .map_err(|_| launch::unavailable())??;
+                    verify(current.clone()).await?;
+                    let saved = this
+                        .update(cx, |model, cx| {
+                            model.select_for_launch(id, request, &current, cx)
+                        })
+                        .map_err(|_| launch::unavailable())??;
+                    saved.await?;
                 }
-                Some(crate::launch::Request::Standalone { profile, wrapped }) => {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { crate::launch::start(&profile, wrapped) })
-                        .await;
-                    match result {
-                        Ok(mut child) => {
-                            let (tx, rx) = futures::channel::oneshot::channel();
-                            // Waiting must not hold up the UI or runtime shutdown.
-                            std::thread::spawn(move || {
-                                let _ = child.wait();
-                                let _ = tx.send(());
-                            });
-                            let _ = this.update(cx, |model, cx| {
-                                model.children.insert(id);
-                                cx.notify();
-                            });
-                            let _ = rx.await;
+                let profile = this
+                    .read_with(cx, |model, _| {
+                        launch::unique(&model.saved_profiles, id).cloned()
+                    })
+                    .map_err(|_| launch::unavailable())??;
+                if profile.preset_id != expected {
+                    return Err(launch::changed());
+                }
+                verify(profile.clone()).await?;
+                this.read_with(cx, |model, _| {
+                    if shortcut.is_some_and(|r| !r.fresh()) {
+                        return Err(expired());
+                    }
+                    if model.playing(id)
+                        || (shortcut.is_some()
+                            && model
+                                .status()
+                                .is_some_and(|s| s.active_profile_ids.contains(&id)))
+                        || model.removing.contains(&id)
+                        || model.busy
+                        || find(&model.profiles, id) != Some(&profile)
+                        || find(&model.saved_profiles, id) != Some(&profile)
+                    {
+                        return Err(launch::changed());
+                    }
+                    Ok(())
+                })
+                .map_err(|_| launch::unavailable())??;
+                let attempt = token.clone();
+                ask(&runtime, async move {
+                    service
+                        .prepare_saved_launch(profile, attempt, shortcut)
+                        .await
+                })
+                .await
+            };
+            match prepare.await {
+                Err(error) => {
+                    let _ = this.update(cx, |model, cx| model.launch_problem(error, cx));
+                }
+                Ok(prepared) => {
+                    let switched = prepared.switched;
+                    if switched {
+                        let _ = this.update(cx, |model, cx| {
+                            model.preparing.insert(id, token.clone());
+                            cx.notify();
+                        });
+                    }
+                    if matches!(prepared.request, Request::Launcher(_)) {
+                        let attempt = token.clone();
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                prepared.dispatch(|request| {
+                                    let Request::Launcher(target) = request else {
+                                        unreachable!()
+                                    };
+                                    open(&target, &attempt)
+                                })
+                            })
+                            .await;
+                        match result {
+                            Err(error) => {
+                                let _ =
+                                    this.update(cx, |model, cx| model.launch_problem(error, cx));
+                            }
+                            Ok(Some(())) if !switched => {
+                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                            }
+                            _ => {}
                         }
-                        Err(error) => {
-                            let _ = this.update(cx, |model, cx| model.complain(error, cx));
+                    } else if matches!(prepared.request, Request::Steam(_)) {
+                        let _ = this.update(cx, |_, cx| {
+                            prepared.dispatch(|request| {
+                                if let Request::Steam(url) = request {
+                                    cx.open_url(&url);
+                                }
+                                Ok(())
+                            })
+                        });
+                        if !switched {
+                            cx.background_executor()
+                                .timer(Duration::from_secs(30))
+                                .await;
+                        }
+                    } else {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                prepared.dispatch(|request| {
+                                    let Request::Standalone { profile, wrapped } = request else {
+                                        unreachable!()
+                                    };
+                                    crate::launch::start(&profile, wrapped)
+                                })
+                            })
+                            .await;
+                        match result {
+                            Ok(Some(mut child)) => {
+                                let (tx, rx) = futures::channel::oneshot::channel();
+                                std::thread::spawn(move || {
+                                    let _ = child.wait();
+                                    let _ = tx.send(());
+                                });
+                                // The child and the display switch have independent lifetimes.
+                                let _ = this.update(cx, |model, cx| {
+                                    model.children.insert(id);
+                                    cx.notify();
+                                    cx.spawn(async move |this, cx| {
+                                        let _ = rx.await;
+                                        let _ = this.update(cx, |model, cx| {
+                                            model.children.remove(&id);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                let _ =
+                                    this.update(cx, |model, cx| model.launch_problem(error, cx));
+                            }
                         }
                     }
+                    if switched {
+                        token.wait().await;
+                    }
                 }
-                None => {}
             }
             let _ = this.update(cx, |model, cx| {
+                model.preparing.remove(&id);
                 model.launching.remove(&id);
-                model.children.remove(&id);
                 cx.notify();
             });
         })
@@ -421,9 +679,11 @@ impl Model {
 
     /// Whether a game's settings are in use, so that they cannot change now.
     pub fn locked(&self, id: Uuid) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|status| status.active_profile_ids.contains(&id))
+        self.preparing.contains_key(&id)
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|status| status.active_profile_ids.contains(&id))
     }
 
     /// The seconds until a test ends by itself.
@@ -602,8 +862,7 @@ impl Model {
         match event {
             AppEvent::Activity(_) => {}
             AppEvent::Status(status) => {
-                self.running
-                    .retain(|id| status.active_profile_ids.contains(id));
+                self.running.clone_from(&status.running_profile_ids);
                 let screen_changed = self
                     .status
                     .replace(status)
@@ -664,6 +923,7 @@ impl Model {
             }
             AppEvent::DriverScaling(error)
             | AppEvent::DriverSize(error)
+            | AppEvent::Vrr(error)
             | AppEvent::DriverVibrance(error) => {
                 self.report(error, Origin::Driver, cx);
             }
@@ -685,6 +945,66 @@ impl Model {
         }
     }
 
+    pub(super) fn can_create_shortcut(&self) -> bool {
+        self.system.create_shortcut.is_some()
+    }
+
+    pub(super) fn create_shortcut(&mut self, cx: &mut Context<Self>) -> Task<Result<(), AppError>> {
+        let (Some(create), Some(id)) = (self.system.create_shortcut.clone(), self.selected) else {
+            return Task::ready(Err(launch::unavailable()));
+        };
+        if self.preset_locked(id) {
+            return Task::ready(Err(AppError::validation(
+                "profile_in_use",
+                "Settings are in use.",
+            )));
+        }
+        let game = match launch::unique(&self.profiles, id) {
+            Ok(game) => game,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        if self
+            .status()
+            .and_then(|status| Request::for_game(game, status))
+            .is_none()
+        {
+            return Task::ready(Err(AppError::validation(
+                "launch_program",
+                "Choose a program.",
+            )));
+        }
+        let Some(program) = self.program_path.clone() else {
+            return Task::ready(Err(AppError::storage(
+                "desktop_shortcut_failed",
+                crate::words::DESKTOP_FAILED,
+            )));
+        };
+        let game = self.profiles.iter_mut().find(|p| p.id == id).unwrap();
+        game.ensure_preset_ids();
+        let shortcut = Shortcut {
+            profile: id,
+            preset: game.preset_id.unwrap(),
+            name: format!("{} – {}", game.game.name, game.preset_name),
+        };
+        let saved = self.save(cx);
+        let service = self.service.clone();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |_, _| {
+            saved.await?;
+            let profiles = ask(&runtime, async move { service.list_profiles().await }).await?;
+            if launch::unique(&profiles, id)?.preset_id != Some(shortcut.preset) {
+                return Err(launch::unavailable());
+            }
+            runtime
+                .spawn_blocking(move || create(&program, &shortcut))
+                .await
+                .map_err(|e| stopped(&e))?
+                .map_err(|_| {
+                    AppError::storage("desktop_shortcut_failed", crate::words::DESKTOP_FAILED)
+                })
+        })
+    }
+
     pub fn change_preset(
         &mut self,
         change: PresetChange,
@@ -697,7 +1017,7 @@ impl Model {
     }
 
     pub(super) fn preset_locked(&self, id: Uuid) -> bool {
-        self.busy || self.locked(id) || self.removing.contains(&id)
+        self.busy || self.locked(id) || self.launching(id) || self.removing.contains(&id)
     }
 
     pub(super) fn choose_from_tray(&mut self, id: Uuid, name: String, cx: &mut Context<Self>) {
@@ -719,7 +1039,7 @@ impl Model {
         change: PresetChange,
         cx: &mut Context<Self>,
     ) -> Result<(), AppError> {
-        if self.locked(id) || self.removing.contains(&id) {
+        if self.preset_locked(id) {
             return Err(AppError::validation(
                 "profile_in_use",
                 "The game’s settings are in use.",
@@ -987,13 +1307,14 @@ impl Model {
         copy_from: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AppError>> {
-        self.add_program(game, copy_from, None, cx)
+        self.add_program(game, copy_from, None, None, cx)
     }
     pub(super) fn add_program(
         &mut self,
         game: NewGame,
         copy_from: Option<Uuid>,
         path: Option<std::path::PathBuf>,
+        launcher: Option<crate::integrations::launchers::Target>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AppError>> {
         let Some(status) = &self.status else {
@@ -1011,6 +1332,7 @@ impl Model {
             Err(error) => return Task::ready(Err(error)),
         };
         if profile.game.steam_app_id.is_none() {
+            profile.game.launcher = launcher.map(Box::new);
             profile.game.launch = path.map(|path| {
                 Box::new(crate::domain::profile::LaunchProgram {
                     path,
@@ -1167,6 +1489,14 @@ impl Model {
             } else {
                 service.restore_desktop().await
             }
+        });
+        self.then(cx, work, Self::restored);
+    }
+
+    pub fn replace_repaired_desktop(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move {
+            service.replace_repaired_desktop().await
         });
         self.then(cx, work, Self::restored);
     }
@@ -1375,6 +1705,7 @@ impl Model {
         self.then(cx, work, |model, displays, cx| {
             model.looking_for_displays = false;
             model.looked = true;
+            model.drain_launches(cx);
             match displays {
                 Ok(displays) => model.displays = displays,
                 // Some Linux desktops do not say which monitors there are.
@@ -1584,6 +1915,10 @@ fn known_picture(
         store.save(program, icon);
         Some(icon.to_vec())
     })
+}
+
+fn expired() -> AppError {
+    AppError::validation("shortcut_expired", "Shortcut expired.")
 }
 
 fn find(profiles: &[GameProfile], id: Uuid) -> Option<&GameProfile> {

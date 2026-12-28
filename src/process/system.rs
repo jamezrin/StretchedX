@@ -75,6 +75,17 @@ struct FrontWindow {
 fn list_processes(
     front: &std::sync::Mutex<Option<FrontWindow>>,
 ) -> Result<ProcessSnapshot, AppError> {
+    // Asked first, so that a program that starts in between is not in front without being listed.
+    let (window, pid) = foreground();
+    let processes = windows_processes()?;
+    let (in_front, front_displays) = in_front(window, pid, &processes, front);
+    Ok(ProcessSnapshot::new(processes)
+        .with_in_front(in_front)
+        .with_front_displays(front_displays))
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_processes() -> Result<Vec<super::ProcessInfo>, AppError> {
     use std::mem::size_of;
 
     use windows::{
@@ -96,8 +107,6 @@ fn list_processes(
         )
     };
 
-    // Asked first, so that a program that starts in between is not in front without being listed.
-    let (window, pid) = foreground();
     // SAFETY: the call takes no pointers, and `Owned` closes the handle it returns.
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(|handle| Owned::new(handle)) }
@@ -126,12 +135,7 @@ fn list_processes(
     // A list that was cut short would look like a game that has just closed.
     match read {
         Err(error) if error.code() != ERROR_NO_MORE_FILES.to_hresult() => Err(failed(error)),
-        _ => {
-            let (in_front, front_displays) = in_front(window, pid, &processes, front);
-            Ok(ProcessSnapshot::new(processes)
-                .with_in_front(in_front)
-                .with_front_displays(front_displays))
-        }
+        _ => Ok(processes),
     }
 }
 

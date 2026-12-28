@@ -1,5 +1,30 @@
 [
   {
+    "version": "1.5.0",
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Presets can turn variable refresh rate on or off on GNOME and, experimentally, with AMD FreeSync on Windows. Existing games keep your current setting."
+      },
+      {
+        "kind": "new",
+        "text": "Create a desktop shortcut for any display preset. Opening it starts the game and remembers that preset for next time."
+      },
+      {
+        "kind": "new",
+        "text": "For games that choose their resolution as they open, turn on Switch before launching. You can cancel the switch, and your desktop comes back after a minute if the game doesn’t appear."
+      },
+      {
+        "kind": "new",
+        "text": "Find installed games in Add game and launch them through Epic Games, GOG Galaxy or Battle.net on Windows, or Heroic and Lutris on Linux."
+      },
+      {
+        "kind": "new",
+        "text": "On KDE Plasma 6 Wayland you can try switching your monitor for games. KDE saves changes even after you sign out. Reopen Stretched X to try to restore your desktop."
+      }
+    ]
+  },
+  {
     "version": "1.4.1",
     "date": "2026-12-27",
     "changes": [

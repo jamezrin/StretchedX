@@ -65,6 +65,7 @@ pub struct AddGame {
 
 /// The game as it would be added.
 struct Draft {
+    launcher: Option<crate::integrations::launchers::Target>,
     path: Option<std::path::PathBuf>,
     name: Entity<TextField>,
     steam_app_id: Option<u32>,
@@ -99,9 +100,9 @@ impl AddGame {
         })
         .detach();
         let label = if watches(&model, cx) {
-            "Search running programs and Steam games"
+            "Search running programs and installed games"
         } else {
-            "Search Steam games"
+            "Search installed games"
         };
         let search = cx.new(|cx| TextField::new(label, label, cx));
         let events = cx.subscribe(&search, |add, _, event, cx| {
@@ -254,6 +255,7 @@ impl AddGame {
         self.model.update(cx, Model::dismiss_problem);
         self.form.set_offset(point(px(0.), px(0.)));
         self.draft = Some(Draft {
+            launcher: None,
             path: None,
             name: field,
             steam_app_id,
@@ -334,7 +336,8 @@ impl AddGame {
         let name = draft.name.read(cx).text().trim().to_owned();
         let watches = status.capabilities.physical_switching;
         let missing = name.is_empty()
-            || watches && (draft.programs.is_empty() || self.conflict(draft, cx).is_some())
+            || watches && draft.programs.is_empty()
+            || self.conflict(draft, cx).is_some()
             || new_game_problem(status, self.model.read(cx).displays()).is_some();
         (!missing).then(|| NewGame {
             name,
@@ -357,11 +360,12 @@ impl AddGame {
             return;
         };
         let copy_from = draft.copy_from;
+        let launcher = draft.launcher.clone();
         let path = draft.path.clone();
         self.edit(cx, |draft| draft.adding = true);
-        let adding = self
-            .model
-            .update(cx, |model, cx| model.add_program(game, copy_from, path, cx));
+        let adding = self.model.update(cx, |model, cx| {
+            model.add_program(game, copy_from, path, launcher, cx)
+        });
         let model = self.model.clone();
         cx.spawn(async move |this, cx| {
             let added = adding.await;
@@ -388,17 +392,19 @@ impl AddGame {
                 note(("not-found", index), Tone::Bad, explain(error)).into_any_element()
             }));
             let [running, steam] = [self.running(found, cx), self.steam(found, cx)];
-            if running.is_empty() && steam.is_empty() {
+            let installed = self.installed(found, cx);
+            if running.is_empty() && steam.is_empty() && installed.is_empty() {
                 let can_browse = self.model.read(cx).choose_program().is_some();
                 parts.push(message(match (watches, can_browse) {
                     (true, true) => "Nothing matches. Start the game, or browse for its .exe file.",
                     (true, false) => "Nothing matches. Start the game, then come back here.",
-                    (false, _) => "Nothing matches. Check that the game is installed with Steam.",
+                    (false, _) => "Nothing matches. Check that the game is installed.",
                 }));
             }
             for (id, title, games) in [
                 ("running-now", "Running now", running),
                 ("steam", "Steam", steam),
+                ("installed", "Other launchers", installed),
             ] {
                 if !games.is_empty() {
                     parts.push(list_title(id, title));
@@ -534,6 +540,61 @@ impl AddGame {
             .collect()
     }
 
+    fn installed(&self, found: &FoundGames, cx: &Context<Self>) -> Vec<AnyElement> {
+        let search = self.search.read(cx).text();
+        let profiles = self.model.read(cx).profiles();
+        found
+            .installed
+            .iter()
+            .enumerate()
+            .filter_map(|(index, game)| {
+                let label = game.target.provider().label();
+                if !matches(
+                    search,
+                    &[
+                        &game.name,
+                        label,
+                        game.program.as_deref().unwrap_or_default(),
+                    ],
+                ) {
+                    return None;
+                }
+                let added = profiles
+                    .iter()
+                    .find(|p| p.game.launcher.as_deref() == Some(&game.target))
+                    .map(|p| p.id);
+                let game = game.clone();
+                Some(
+                    game_row(
+                        format!("installed-{index}"),
+                        picture_of(&game.name, None),
+                        &game.name,
+                        label,
+                        added.is_some(),
+                    )
+                    .press(
+                        true,
+                        cx.listener(move |add, _, window, cx| {
+                            if let Some(id) = added {
+                                cx.emit(AddGameEvent::Chosen(id));
+                                return;
+                            }
+                            add.check(
+                                game.name.clone(),
+                                None,
+                                game.program.clone().into_iter().collect(),
+                                window,
+                                cx,
+                            );
+                            add.edit(cx, |draft| draft.launcher = Some(game.target.clone()));
+                        }),
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
     fn check_form(
         &self,
         draft: &Draft,
@@ -550,7 +611,7 @@ impl AddGame {
                 note("cannot-add", Tone::Bad, explain(&problem)).into_any_element()
             }));
         parts.push(field("Name", draft.name.clone()).into_any_element());
-        if watches {
+        if watches || draft.launcher.is_some() {
             parts.push(self.programs(draft, cx).into_any_element());
         }
         let sources: Vec<_> = self.model.read(cx).copy_sources().collect();
@@ -658,7 +719,10 @@ impl AddGame {
     }
 
     fn programs(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let hint = if self.model.read(cx).choose_program().is_none() {
+        let watching = watches(&self.model, cx);
+        let hint = if !watching {
+            "Optional. For Wine, enter the Windows program name with its exact capitalisation."
+        } else if self.model.read(cx).choose_program().is_none() {
             "Start the game and come back here, or type the name of its program."
         } else if draft.steam_app_id.is_some() {
             "Choose its .exe, or start the game and come back here."
@@ -682,7 +746,15 @@ impl AddGame {
             },
         );
         let hint_line = div().mt(px(4.)).text_size(px(12.)).text_color(rgb(SOFT));
-        field("Switch when this program starts", programs).child(if draft.programs.is_empty() {
+        field(
+            if watching {
+                "Switch when this program starts"
+            } else {
+                "Game program for monitor switching"
+            },
+            programs,
+        )
+        .child(if draft.programs.is_empty() {
             hint_line.child(text!(hint))
         } else {
             // It keeps its place, so that nothing below it moves.
