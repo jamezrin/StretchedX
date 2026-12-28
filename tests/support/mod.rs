@@ -134,6 +134,7 @@ impl DisplayBackend for FakeBackend {
             vibrance_driver: None,
             size_driver: None,
             hdr: None,
+            vrr: None,
         }])
     }
 
@@ -311,12 +312,14 @@ pub fn snapshot(summary: &str) -> DisplaySnapshot {
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
         hdr: Vec::new(),
+        vrr: Vec::new(),
         added_sizes: Vec::new(),
     }
 }
 
 pub fn profile(id: Uuid, executable: &str) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -341,6 +344,7 @@ pub fn profile(id: Uuid, executable: &str) -> GameProfile {
             use_driver_scaling: false,
             color_vibrance: None,
             hdr: None,
+            vrr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
@@ -378,6 +382,7 @@ pub fn display(id: &str, name: &str, sizes: &[(u32, u32)]) -> Display {
         vibrance_driver: None,
         size_driver: None,
         hdr: None,
+        vrr: None,
     }
 }
 

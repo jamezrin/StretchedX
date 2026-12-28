@@ -188,12 +188,17 @@ fn launch_options() -> (Arc<dyn DisplayBackend>, BackendDescriptor) {
 
 /// Switching the monitor instead, where that is possible.
 #[cfg(target_os = "linux")]
-async fn desktop_switching() -> Option<(Arc<dyn DisplayBackend>, BackendDescriptor)> {
+async fn desktop_switching(
+    events: Arc<dyn EventSink>,
+) -> Option<(Arc<dyn DisplayBackend>, BackendDescriptor)> {
     use crate::backend::gnome::{GnomeBackend, SessionBus};
 
     SessionBus::is_there().await.then(|| {
         (
-            Arc::new(GnomeBackend::new(SessionBus)) as Arc<dyn DisplayBackend>,
+            Arc::new(
+                GnomeBackend::new(SessionBus)
+                    .with_report(move |error| events.emit(AppEvent::Vrr(error))),
+            ) as Arc<dyn DisplayBackend>,
             BackendDescriptor {
                 kind: BackendKind::Gnome,
                 name: "GNOME display settings".into(),
@@ -274,6 +279,7 @@ pub enum AppEvent {
     /// The graphics driver's color vibrance could not be changed. The screen is switched or put
     /// back all the same.
     DriverVibrance(AppError),
+    Vrr(AppError),
     /// A size could not be taken out of the graphics driver again. The screen is back all the same.
     DriverSize(AppError),
     /// A display change left behind by an unclean exit was undone while starting.
@@ -453,6 +459,11 @@ impl AppService {
             .with_outcomes(record);
             let backend =
                 crate::backend::hdr::HdrBackend::new(backend, crate::backend::windows::WindowsHdr);
+            let warnings = events.clone();
+            let backend =
+                crate::backend::vrr::VrrBackend::new(backend, drivers.vrr, move |error| {
+                    warnings.emit(AppEvent::Vrr(error))
+                });
             Self::new(
                 paths,
                 Arc::new(backend),
@@ -468,7 +479,7 @@ impl AppService {
         {
             let (backend, descriptor) = launch_options();
             let standard = Way::new(backend, descriptor).await?;
-            let alternative = match desktop_switching().await {
+            let alternative = match desktop_switching(events.clone()).await {
                 Some((backend, descriptor)) => Some(Way::new(backend, descriptor).await?),
                 None => None,
             };
@@ -1152,11 +1163,40 @@ impl AppService {
         id: Uuid,
         token: crate::launch::LaunchToken,
     ) -> Result<crate::launch::Prepared, AppError> {
+        self.prepare_launch_inner(id, token, None, None).await
+    }
+
+    pub(crate) async fn prepare_saved_launch(
+        &self,
+        profile: GameProfile,
+        token: crate::launch::LaunchToken,
+        shortcut: Option<crate::system::single_instance::LaunchPreset>,
+    ) -> Result<crate::launch::Prepared, AppError> {
+        self.prepare_launch_inner(profile.id, token, Some(profile), shortcut)
+            .await
+    }
+
+    async fn prepare_launch_inner(
+        &self,
+        id: Uuid,
+        token: crate::launch::LaunchToken,
+        expected: Option<GameProfile>,
+        shortcut: Option<crate::system::single_instance::LaunchPreset>,
+    ) -> Result<crate::launch::Prepared, AppError> {
         use crate::launch::{Prepared, Request};
         let _gate = self.inner.display_gate.lock().await;
         self.ensure_running()?;
         let game = self.profile(id).await?;
         let status = self.get_status().await;
+        if expected.as_ref().is_some_and(|saved| saved != &game) {
+            return Err(crate::launch::changed());
+        }
+        if shortcut.is_some_and(|request| !request.fresh()) {
+            return Err(AppError::validation(
+                "shortcut_expired",
+                "Shortcut expired.",
+            ));
+        }
         let request = Request::for_game(&game, &status)
             .ok_or_else(|| AppError::validation("launch_failed", "Missing launch target."))?;
         let switched = status.switch_before_launching(&game);
@@ -1733,6 +1773,15 @@ impl AppService {
                     format!("No profile exists with ID {profile_id}."),
                 )
             })
+    }
+
+    /// Launch-only backends keep the source idle until a launch needs it.
+    pub(crate) async fn launch_processes(&self) -> Option<ProcessSnapshot> {
+        let idle = self.inner.idle_source.lock().await.clone();
+        match idle {
+            Some(source) => source.snapshot().await.ok(),
+            None => self.running_programs().await,
+        }
     }
 
     /// Lists the programs that run now, or nothing when that is unknown.

@@ -278,7 +278,7 @@ async fn discord_only_sees_play_between_preparation_and_another_launch(cx: &mut 
     app.ready(cx).await;
     app.watch();
     turn(&app, true, cx);
-    app.model.update(cx, |m, cx| m.launch(id, cx));
+    app.model.update(cx, |m, cx| m.launch_game(id, None, cx));
     app.wait(cx, |cx| cx.opened_url().is_some()).await;
     assert!(told.borrow().is_empty());
     app.programs.start("game.exe");
@@ -286,7 +286,7 @@ async fn discord_only_sees_play_between_preparation_and_another_launch(cx: &mut 
     assert_eq!(*told.borrow(), [Some(example())]);
     app.programs.stop("game.exe");
     app.until(cx, |m| !m.playing(id) && m.locked(id)).await;
-    app.model.update(cx, |m, cx| m.launch(id, cx));
+    app.model.update(cx, |m, cx| m.launch_game(id, None, cx));
     app.until(cx, |m| m.status().unwrap().pending_launch == Some(id))
         .await;
     assert_eq!(*told.borrow(), [Some(example()), None]);

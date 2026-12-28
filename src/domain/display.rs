@@ -91,6 +91,26 @@ pub struct Display {
     /// Current HDR setting, when the backend can read and restore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<Vrr>,
+}
+
+/// Some systems expose distinct modes, others only a driver preference.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Vrr {
+    Modes {
+        enabled: bool,
+        fixed: Vec<DisplayMode>,
+        variable: Vec<DisplayMode>,
+    },
+    DriverPreference(bool),
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VrrState {
+    pub display_id: String,
+    pub enabled: bool,
 }
 
 impl Display {
@@ -166,6 +186,8 @@ pub struct DisplaySnapshot {
     /// Several games can change HDR on different monitors before the desktop comes back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hdr: Vec<HdrState>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vrr: Vec<VrrState>,
     /// Sizes to take out of the graphics driver again. Empty unless a game needs one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added_sizes: Vec<AddedSize>,
@@ -185,6 +207,8 @@ struct DisplaySnapshotData {
     driver_vibrance: Vec<DriverVibrance>,
     #[serde(default)]
     hdr: Vec<HdrState>,
+    #[serde(default)]
+    vrr: Vec<VrrState>,
     #[serde(default)]
     added_sizes: Vec<AddedSize>,
 }
@@ -206,6 +230,7 @@ impl<'de> Deserialize<'de> for DisplaySnapshot {
             driver_scaling: data.driver_scaling,
             driver_vibrance: data.driver_vibrance,
             hdr: data.hdr,
+            vrr: data.vrr,
             added_sizes: data.added_sizes,
         })
     }
@@ -225,6 +250,18 @@ impl DisplaySnapshot {
                 .any(|own| own.display_id == state.display_id)
             {
                 self.hdr.push(state.clone());
+            }
+        }
+    }
+
+    pub fn also_undo_vrr_of(&mut self, later: &Self) {
+        for state in &later.vrr {
+            if !self
+                .vrr
+                .iter()
+                .any(|own| own.display_id.eq_ignore_ascii_case(&state.display_id))
+            {
+                self.vrr.push(state.clone());
             }
         }
     }
@@ -386,6 +423,7 @@ mod tests {
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
             hdr: Vec::new(),
+            vrr: Vec::new(),
             added_sizes: Vec::new(),
         }
     }

@@ -121,6 +121,7 @@ async fn opening_in_steam_uses_the_games_own_link(cx: &mut TestAppContext) {
     assert!(!screen.window(cx).has("switch-before-launch"));
     screen.window(cx).press("launch-game");
     screen.wait(cx, |cx| cx.opened_url().is_some()).await;
+
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }
 

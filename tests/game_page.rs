@@ -1503,3 +1503,37 @@ async fn pausing_after_a_direct_launch_does_not_offer_to_start_a_second_copy(
         "start\n"
     );
 }
+
+#[gpui::test]
+async fn variable_refresh_is_saved_per_preset_and_explained_when_unavailable(
+    cx: &mut TestAppContext,
+) {
+    let mut monitor = main_monitor();
+    monitor.vrr = Some(stretchedx_lib::domain::Vrr::DriverPreference(false));
+    let screen = open(
+        backend(vec![monitor, side_monitor()]),
+        vec![game("Rust")],
+        cx,
+    )
+    .await;
+    let mut view = screen.window(cx);
+    assert!(view.says_exactly("Variable refresh rate"));
+    assert!(chosen(&mut view).contains(&"Keep current".to_owned()));
+    view.press("vrr-On");
+    view.press("presets");
+    view.press("preset-new");
+    view.cx.simulate_input("Casual");
+    view.keys("enter");
+    view.press("preset-done");
+    view.press("vrr-Off");
+    let casual = saved(&screen, cx).await;
+    assert_eq!(casual.display_settings.vrr, Some(false));
+    assert_eq!(casual.presets[0].display_settings.vrr, Some(true));
+    let mut view = screen.window(cx);
+    view.press("monitor");
+    view.press("monitor-1");
+    assert!(!view.has("vrr-On"));
+    assert!(view.says("Variable refresh rate is unavailable"));
+    view.press("vrr-Keep current");
+    assert_eq!(saved(&screen, cx).await.display_settings.vrr, None);
+}

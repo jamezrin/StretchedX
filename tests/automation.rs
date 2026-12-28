@@ -144,12 +144,14 @@ fn snapshot(state: &str) -> DisplaySnapshot {
         driver_scaling: Vec::new(),
         driver_vibrance: Vec::new(),
         hdr: Vec::new(),
+        vrr: Vec::new(),
         added_sizes: Vec::new(),
     }
 }
 
 fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -174,6 +176,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             use_driver_scaling: false,
             color_vibrance: None,
             hdr: None,
+            vrr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },

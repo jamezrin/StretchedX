@@ -15,7 +15,7 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor on Linux, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, adding new sizes to a monitor on Linux, and editing Steam's `localconfig.vdf`.
 
 ## Install
 
@@ -66,6 +66,12 @@ The tests open the real window on a pretend screen, press its buttons and read i
 Open **Presets** on the game’s page. Your current settings start as **Default**. Choose **New copy**, give it a name such as **Competitive**, then choose **Done** and adjust the display settings. Each preset remembers its own monitor, sizes, refresh rate, scaling and colour settings. The game’s programs and automatic switching rules stay the same across presets.
 
 Choose **Active preset** to switch setups before starting the game. The Gamescope wrapper uses the active preset automatically. Only static launch options need copying again. Stretched X never edits Steam’s files.
+
+To start a game with a particular setup, select it in **Presets** and choose [**Create desktop shortcut**](docs/design/preset-shortcut.png). This works for **Default** too. For a game outside Steam, choose its program on the game’s page first. Open **Game – Preset** on the desktop to start Stretched X if needed, save that preset as the active choice and launch the game. Your pauses still apply. Renaming a preset keeps the shortcut working under its old name. Create a new shortcut if you delete and recreate the preset or move Stretched X.
+
+On Linux, your desktop may ask you to trust the shortcut or choose **Allow Launching**. For Steam with Gamescope, paste the **Paste this once** line into Steam so the game reads the active preset. Static options always use the settings you last pasted. If you move Stretched X, update the line in Steam too.
+
+Stretched X holds the preset for 30 seconds while Steam starts. If Steam is still updating or waiting for you to sign in, wait for the game to open before switching presets. Stretched X checks running programs by name when it can. It can miss a game started elsewhere if the program list is unavailable, the launcher changes names or no matching program is set.
 
 On Windows, right-click the Stretched X icon next to the clock and choose **Presets**, then the game and the setup you want. The menu lists games with more than one preset and marks the active choice. Games whose settings are in use are unavailable. Choosing a preset saves it for the next switch, even with the window closed. It leaves the desktop as it is.
 
@@ -124,6 +130,10 @@ The screen changes when any of those programs starts and changes back when the l
 **AMD is experimental, and we need your help.** We have no AMD card, so this part has never run on one. If you do, please [tell us how it went](https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml), also if it worked.
 
 **HDR can change with each preset.** If Windows offers a separate HDR control for the selected monitor, choose **On** or **Off** to change its HDR setting while you play. **Unchanged** leaves it alone and is the default for existing games. Stretched X saves the previous HDR setting before switching and restores it with your desktop. The [HDR control](docs/design/game-hdr.png) is hidden on unsupported monitors and older Windows versions.
+
+**[Variable refresh rate](docs/design/game-vrr.png)** starts at **Keep current** for every game. Choose **On** or **Off** in a preset where your monitor offers it. With desktop switching on GNOME, the choices depend on the game size and refresh rate. With the system default rate, Stretched X picks the closest rate that offers your choice. It never turns on experimental desktop features.
+
+On Windows, this changes the **experimental AMD FreeSync preference** for one monitor. A game can still run at a fixed refresh rate. Gamescope and NVIDIA settings stay untouched. If a saved choice becomes unavailable, you can keep it for later or select **Keep current** to clear it. Stretched X tries to restore the original setting with the desktop. If only variable refresh fails, it warns you and keeps switching.
 
 **Color vibrance can change with the game.** On NVIDIA and AMD cards, **Vibrance** offers one-click presets (`50%` is neutral, `100%` is maximum boost) plus **Custom** for any percentage from `0%` to `100%`, and previews the change on the test card's color bars. Leave it on **Unchanged** to keep your desktop's vibrance, or leave **Shape** on **Native** if you only want vibrance for a game. Your own vibrance setting comes back with your desktop.
 
@@ -194,6 +204,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
     sizes.rs       the seam for adding sizes to the driver, with an adapter each for NVIDIA and AMD
+    vrr.rs         saves and verifies variable refresh preferences in the graphics driver
     hdr.rs         saves and restores the HDR setting for each monitor
     vibrance.rs    the seam for driver color vibrance, with an adapter each for NVIDIA and AMD
   process/, programs/, integrations/    running programs, their names and icons, Steam's games

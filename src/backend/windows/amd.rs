@@ -1,4 +1,4 @@
-//! AMD's own scaling setting, color saturation and custom sizes, through ADLX. **Nobody has tried
+//! AMD's own scaling setting, FreeSync, color saturation and custom sizes, through ADLX. **Nobody has tried
 //! this on an AMD card yet**, which is why the window calls it experimental.
 //!
 //! The declarations follow the C interface of <https://github.com/GPUOpen-LibrariesAndSDKs/ADLX>
@@ -72,7 +72,9 @@ struct DisplayServices {
     _counted: Counted,
     _number_of_displays: Skip<1>,
     displays: Get<Object<DisplayServices>>,
-    _between: Skip<6>,
+    _between: Skip<4>,
+    free_sync: GetOf<Object<DisplayServices>>,
+    _virtual_super_resolution: Skip<1>,
     gpu_scaling: GetOf<Object<DisplayServices>>,
     scaling_mode: GetOf<Object<DisplayServices>>,
     _after_scaling: Skip<3>,
@@ -94,6 +96,14 @@ struct Display {
     _counted: Counted,
     _between: Skip<3>,
     name: Read<Object<Display>, *const c_char>,
+}
+
+#[repr(C)]
+struct FreeSync {
+    _counted: Counted,
+    is_supported: Read<Object<FreeSync>, u8>,
+    is_enabled: Read<Object<FreeSync>, u8>,
+    set_enabled: Write<Object<FreeSync>, u8>,
 }
 
 #[repr(C)]
@@ -597,6 +607,62 @@ impl ColorControls {
     }
 }
 
+impl AmdDriver {
+    fn with_free_sync<T>(
+        &self,
+        id: &str,
+        work: impl FnOnce(&Owned<FreeSync>) -> Result<T, AppError>,
+    ) -> Result<Option<T>, AppError> {
+        let monitors = connected_monitors()?;
+        let Some(monitor) = monitors.iter().find(|monitor| monitor.id == id) else {
+            return Ok(None);
+        };
+        if monitor.name.trim().is_empty() {
+            return Ok(None);
+        }
+        self.with_displays(|services, displays| {
+            let Some(display) = the_only(&monitor.name, &names(&monitors), &displays) else {
+                return Ok(None);
+            };
+            // SAFETY: the live service returns a counted IADLXDisplayFreeSync for this display.
+            let sync = unsafe {
+                Owned::<FreeSync>::from("GetFreeSync", |out| {
+                    (services.free_sync)(services.as_ptr(), display.as_ptr(), out)
+                })?
+            };
+            // SAFETY: the counted interface stays alive throughout the query.
+            let supported = read("FreeSync IsSupported", |out| unsafe {
+                (sync.is_supported)(sync.as_ptr(), out)
+            })?;
+            if supported == 0 {
+                return Ok(None);
+            }
+            work(&sync).map(Some)
+        })
+    }
+}
+
+impl crate::backend::vrr::VrrControl for AmdDriver {
+    fn read(&self, id: &str) -> Result<Option<bool>, AppError> {
+        self.with_free_sync(id, |sync| {
+            // SAFETY: IsEnabled writes one adlx_bool on the live interface.
+            read("FreeSync IsEnabled", |out| unsafe {
+                (sync.is_enabled)(sync.as_ptr(), out)
+            })
+            .map(|enabled| enabled != 0)
+        })
+    }
+    fn set(&self, id: &str, enabled: bool) -> Result<(), AppError> {
+        self.with_free_sync(id, |sync| {
+            // SAFETY: support was checked on this interface and adlx_bool is one byte.
+            check("FreeSync SetEnabled", unsafe {
+                (sync.set_enabled)(sync.as_ptr(), u8::from(enabled))
+            })
+        })?
+        .ok_or_else(|| failure("FreeSync unavailable", None))
+    }
+}
+
 impl ScalingDriver for AmdDriver {
     fn vendor(&self) -> GpuVendor {
         GpuVendor::Amd
@@ -880,6 +946,8 @@ mod tests {
     fn the_tables_match_the_c_headers() {
         assert_eq!(number(offset_of!(System, displays_services)), 3);
         assert_eq!(number(offset_of!(DisplayServices, displays)), 4);
+        assert_eq!(number(offset_of!(DisplayServices, free_sync)), 9);
+        assert_eq!(number(offset_of!(FreeSync, set_enabled)), 5);
         assert_eq!(number(offset_of!(DisplayServices, gpu_scaling)), 11);
         assert_eq!(number(offset_of!(DisplayServices, scaling_mode)), 12);
         assert_eq!(number(offset_of!(DisplayServices, custom_color)), 16);

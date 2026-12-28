@@ -282,6 +282,7 @@ async fn copying_a_screen_setup_leaves_programs_permissions_and_automation_to_th
         display("display-2", "Other", &[(2560, 1440), (1920, 1440)]),
     ]);
     let mut rust = game("Rust");
+    rust.ensure_preset_ids();
     rust.target_display_id = "display-2".into();
     rust.automation_rules.apply_on_process_start = false;
     rust.automation_rules.only_in_front = true;
@@ -316,6 +317,8 @@ async fn copying_a_screen_setup_leaves_programs_permissions_and_automation_to_th
     assert_eq!(saved[0], rust);
     let added = &saved[1];
     assert_ne!(added.id, rust.id);
+    assert!(added.preset_id.is_some());
+    assert_ne!(added.preset_id, rust.preset_id);
     assert_ne!(added.game.id, rust.game.id);
     assert_eq!(added.game.name, "Doom");
     assert_eq!(added.game.steam_app_id, Some(379720));
@@ -849,7 +852,7 @@ async fn steam_stays_closed_if_the_pending_edit_cannot_be_saved(cx: &mut TestApp
     app.ready(cx).await;
     app.model.update(cx, |model, cx| {
         model.edit(|profile| profile.game.name.clear(), cx);
-        model.launch(id, cx);
+        model.launch_game(id, None, cx);
         assert!(model.launching(id));
     });
     app.until(cx, |model| !model.saving() && !model.launching(id))
@@ -885,11 +888,12 @@ done
     let app = app(FakeBackend::default(), vec![profile], cx);
     app.ready(cx).await;
     app.model.update(cx, |model, cx| {
-        model.launch(id, cx);
-        model.launch(id, cx);
+        model.launch_game(id, None, cx);
+        model.launch_game(id, None, cx);
     });
     app.until(cx, |model| model.playing(id)).await;
-    app.model.update(cx, |model, cx| model.launch(id, cx));
+    app.model
+        .update(cx, |model, cx| model.launch_game(id, None, cx));
     std::fs::write(dir.path().join("done"), "").unwrap();
     app.until(cx, |model| !model.playing(id) && !model.launching(id))
         .await;
@@ -914,17 +918,264 @@ async fn launching_by_id_uses_the_requested_game_and_can_be_cancelled_before_dis
     app.watch();
     app.model.update(cx, |model, cx| {
         assert_eq!(name(model), "First");
-        model.launch(id, cx);
+        model.launch_game(id, None, cx);
         assert!(model.locked(id));
         model.cancel_launch(id);
     });
     app.until(cx, |model| !model.launching(id)).await;
     assert_eq!(cx.opened_url(), None);
     assert!(backend.calls().is_empty());
-    app.model.update(cx, |model, cx| model.launch(id, cx));
+    app.model
+        .update(cx, |model, cx| model.launch_game(id, None, cx));
     app.wait(cx, |cx| cx.opened_url().is_some()).await;
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/42"));
     assert_eq!(backend.count(&format!("apply:{id}")), 1);
     app.model.update(cx, |model, _| model.cancel_launch(id));
     app.until(cx, |model| !model.locked(id)).await;
+}
+
+use stretchedx_lib::{
+    rules::presets::{PresetChange, change},
+    system::single_instance::LaunchPreset,
+};
+
+fn shortcut_game() -> (GameProfile, LaunchPreset) {
+    let mut profile = game("Example");
+    profile.ensure_preset_ids();
+    let launch = LaunchPreset::new(profile.id, profile.preset_id.unwrap());
+    change(&mut profile, PresetChange::Create("Other".into())).unwrap();
+    (profile, launch)
+}
+
+#[gpui::test]
+async fn a_cold_shortcut_waits_for_loading_and_holds_the_selection_for_steam(
+    cx: &mut TestAppContext,
+) {
+    let (profile, launch) = shortcut_game();
+    let other = LaunchPreset::new(profile.id, profile.preset_id.unwrap());
+    let mut unrelated = game("Unrelated");
+    unrelated.game.steam_app_id = Some(42);
+    let app = app(FakeBackend::default(), vec![unrelated, profile], cx);
+    app.model.update(cx, |model, cx| {
+        model.launch_preset(launch, cx);
+        model.launch_preset(launch, cx);
+        model.launch_preset(other, cx);
+    });
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert_eq!(app.on_disk()[1].preset_id, Some(launch.preset));
+    app.model.update(cx, |model, cx| {
+        assert_eq!(model.selected().unwrap().id, launch.profile);
+        assert!(
+            model
+                .change_preset(PresetChange::Select("Other".into()), cx)
+                .is_err()
+        );
+    });
+}
+
+#[gpui::test]
+async fn stale_missing_or_ambiguous_shortcuts_leave_the_selection_alone(cx: &mut TestAppContext) {
+    let (profile, launch) = shortcut_game();
+    let mut expired = launch;
+    expired.expires = 0;
+    for (games, request) in [
+        (vec![profile.clone()], expired),
+        (
+            vec![profile.clone()],
+            LaunchPreset::new(profile.id, Uuid::new_v4()),
+        ),
+        (vec![profile.clone(), game("Same Steam game")], launch),
+        (vec![profile.clone(), profile.clone()], launch),
+    ] {
+        let app = app(FakeBackend::default(), games.clone(), cx);
+        app.ready(cx).await;
+        app.model
+            .update(cx, |model, cx| model.launch_preset(request, cx));
+        app.until(cx, |m| {
+            m.problem().is_some() && !m.launching(request.profile)
+        })
+        .await;
+        assert_eq!(cx.opened_url(), None);
+        assert_eq!(app.on_disk(), games);
+    }
+}
+
+#[gpui::test]
+async fn a_shortcut_checks_for_external_games_even_when_switching_is_paused(
+    cx: &mut TestAppContext,
+) {
+    let (mut profile, launch) = shortcut_game();
+    profile.automation_rules.apply_on_process_start = false;
+    let app = app(FakeBackend::default(), vec![profile.clone()], cx);
+    app.programs.start("Example.exe");
+    app.runtime
+        .block_on(app.service.start_automation(app.programs.clone()))
+        .unwrap();
+    app.ready(cx).await;
+    app.model
+        .update(cx, |model, cx| model.launch_preset(launch, cx));
+    app.until(cx, |m| {
+        m.problem().is_some() && !m.launching(launch.profile)
+    })
+    .await;
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(app.on_disk(), [profile]);
+}
+
+#[gpui::test]
+async fn a_shortcut_does_not_launch_after_a_refused_save(cx: &mut TestAppContext) {
+    let (profile, launch) = shortcut_game();
+    let app = app(FakeBackend::default(), vec![profile.clone()], cx);
+    app.ready(cx).await;
+    app.model.update(cx, |model, cx| {
+        model.edit(|game| game.game.name.clear(), cx);
+        model.launch_preset(launch, cx);
+    });
+    app.until(cx, |m| !m.saving() && !m.launching(launch.profile))
+        .await;
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(app.on_disk(), [profile]);
+}
+
+#[gpui::test]
+async fn a_failed_startup_restore_blocks_a_preset_launch(cx: &mut TestAppContext) {
+    use stretchedx_lib::{app::AppPaths, storage::RecoveryJournal};
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_directory(folder.path());
+    RecoveryJournal::new(paths.recovery_path())
+        .write(&support::snapshot("Desktop"))
+        .unwrap();
+    let backend = FakeBackend::default();
+    backend.fail_restore();
+    let (game, launch) = shortcut_game();
+    let app = app_in(folder, backend, vec![game.clone()], support::system(), cx);
+    app.runtime.block_on(app.service.recover_at_startup());
+    app.model
+        .update(cx, |model, cx| model.launch_preset(launch, cx));
+    app.until(cx, |m| {
+        m.ready()
+            && !m.launching(launch.profile)
+            && m.problems()
+                .iter()
+                .any(|e| e.code() == "display_change_active")
+    })
+    .await;
+    assert!(paths.recovery_path().exists());
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(app.on_disk(), [game]);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn a_warm_shortcut_passes_saved_arguments_once_after_the_preset_is_on_disk(
+    cx: &mut TestAppContext,
+) {
+    use stretchedx_lib::{app::AppPaths, domain::profile::LaunchProgram};
+    let (mut game, launch) = shortcut_game();
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_directory(folder.path());
+    let path = folder.path().join("game");
+    std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+    std::fs::write(
+        folder.path().join("record"),
+        r#"
+cp profiles.json at-launch
+printf '%s\n' "$@" >> starts
+"#,
+    )
+    .unwrap();
+    game.game.steam_app_id = None;
+    game.game.launch = Some(Box::new(LaunchProgram {
+        path,
+        arguments: vec!["record".into(), "two words".into(), "--updated".into()],
+    }));
+    let app = app_in(
+        folder,
+        FakeBackend::default(),
+        vec![game],
+        support::system(),
+        cx,
+    );
+    app.ready(cx).await;
+    app.model.update(cx, |m, cx| {
+        m.launch_preset(launch, cx);
+        m.launch_preset(LaunchPreset::new(launch.profile, launch.preset), cx);
+    });
+    app.until(cx, |m| {
+        !m.launching(launch.profile) && !m.playing(launch.profile)
+    })
+    .await;
+    app.model.update(cx, |m, cx| {
+        m.launch_preset(launch, cx);
+        assert!(!m.launching(launch.profile));
+    });
+    assert_eq!(
+        std::fs::read_to_string(app.folder.path().join("starts")).unwrap(),
+        "two words\n--updated\n"
+    );
+    assert_eq!(
+        std::fs::read(app.folder.path().join("at-launch")).unwrap(),
+        std::fs::read(paths.profiles_path()).unwrap()
+    );
+    assert_eq!(app.on_disk()[0].preset_id, Some(launch.preset));
+}
+
+#[gpui::test]
+async fn an_open_launcher_does_not_count_as_the_game_it_starts(cx: &mut TestAppContext) {
+    let mut profile = game("Example");
+    profile.game.steam_app_id = None;
+    profile.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path: "launcher".into(),
+        arguments: vec!["Example".into()],
+    }));
+    let app = app(FakeBackend::default(), vec![profile], cx);
+    app.programs.start("launcher");
+    app.watch();
+    app.ready(cx).await;
+    app.model.update(cx, Model::launch);
+    app.until(cx, |m| m.problem().is_some()).await;
+    // The deliberately invalid path must reach the standalone dispatcher.
+    assert_eq!(
+        app.model
+            .read_with(cx, |m, _| m.problems().last().unwrap().code().to_owned()),
+        "launch_failed"
+    );
+}
+
+#[gpui::test]
+async fn launch_game_explains_a_changed_save_without_suggesting_a_shortcut(
+    cx: &mut TestAppContext,
+) {
+    let mut profile = game("Example");
+    let app = app(FakeBackend::default(), vec![profile.clone()], cx);
+    app.ready(cx).await;
+    profile.preset_name = "Different".into();
+    app.runtime
+        .block_on(app.service.save_profile(profile))
+        .unwrap();
+    app.model.update(cx, Model::launch);
+    app.until(cx, |m| m.problem().is_some()).await;
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(
+        app.model
+            .read_with(cx, |m, _| m.problem().unwrap().to_owned()),
+        "The game’s settings changed. Check them and launch the game again."
+    );
+}
+
+#[gpui::test]
+async fn a_shortcut_saves_the_preset_before_switching_for_launch(cx: &mut TestAppContext) {
+    let (mut game, shortcut) = shortcut_game();
+    game.automation_rules.switch_before_launching = true;
+    let id = game.id;
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.model.update(cx, |m, cx| m.launch_preset(shortcut, cx));
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert_eq!(app.on_disk()[0].preset_id, Some(shortcut.preset));
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    app.model.update(cx, |m, _| m.cancel_launch(id));
+    app.until(cx, |m| !m.locked(id)).await;
 }
