@@ -215,13 +215,10 @@ pub fn launch_battle(
     mut wait: impl FnMut(std::time::Duration),
 ) -> Result<(), crate::error::AppError> {
     use std::time::Duration;
-    let running = count()?;
-    if running >= 5 {
+    if count()? > 0 {
         return start(true);
     }
-    if running == 0 {
-        start(false)?
-    }
+    start(false)?;
     for _ in 0..30 {
         wait(Duration::from_secs(1));
         if count()? >= 5 {

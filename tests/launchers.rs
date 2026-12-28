@@ -93,9 +93,10 @@ fn battle_net_waits_for_a_cold_client_and_never_dispatches_after_timeout() {
     use stretchedx_lib::integrations::launchers::windows::launch_battle;
     for (counts, expected, seconds) in [
         (vec![5], vec![true], 0),
+        (vec![3; 31], vec![true], 0),
         (vec![0, 2, 5, 5], vec![false, true], 7),
         (vec![0], vec![false], 30),
-        (vec![1, 5, 0], vec![], 6),
+        (vec![0, 5, 0], vec![false], 6),
     ] {
         let mut calls = vec![];
         let mut elapsed = 0;
