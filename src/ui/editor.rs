@@ -46,6 +46,7 @@ use crate::{
 const AMD_REPORT: &str =
     "https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml";
 const LABELS: gpui::Pixels = px(82.);
+const VRR_LABEL: gpui::Pixels = px(132.);
 const BEZEL: gpui::Pixels = px(5.);
 /// Room for the monitor's picture, whatever its shape.
 const MONITOR: (f32, f32) = (260., 146.25);
@@ -465,13 +466,12 @@ impl Shell {
                             });
                         fields
                             .child(
-                                group_with_width("vrr", "Variable refresh rate", px(132.))
+                                group_with_width("vrr", "Variable refresh rate", VRR_LABEL)
                                     .child(div().flex().flex_wrap().gap(px(4.)).children(buttons)),
                             )
-                            .children(
-                                crate::words::vrr_note(vrr, settings.vrr)
-                                    .map(|note| note_below().child(text!(note))),
-                            )
+                            .children(crate::words::vrr_note(vrr, settings.vrr).map(|note| {
+                                note_below().ml(VRR_LABEL + px(12.)).child(text!(note))
+                            }))
                     },
                 );
                 let fields = fields.when(display.is_some_and(|d| d.hdr.is_some()), |fields| {
