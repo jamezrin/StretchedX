@@ -298,16 +298,54 @@ fn invalid_or_expired_launch_messages_never_reach_the_window() {
     extra["program"] = serde_json::json!("untrusted");
     launch.expires = 0;
     for message in [
-        format!("\0SX1 {extra}\n"),
-        format!("\0SX1 {}\n", serde_json::json!(launch)),
-        "\0SX2 {}\n".into(),
-        "\0SX1 broken\n".into(),
+        format!("SX1 {extra}\n"),
+        format!("SX1 {}\n", serde_json::json!(launch)),
+        "SX2 {}\n".into(),
+        "SX1 broken\n".into(),
     ] {
         let mut stream = UnixStream::connect(data.path().join("running.sock")).unwrap();
-        stream.write_all(message.as_bytes()).unwrap();
+        stream
+            .write_all(&[b"\xff".as_slice(), message.as_bytes()].concat())
+            .unwrap();
         assert!(stream.read_exact(&mut [0]).is_err());
     }
     claim(data.path(), true, None).unwrap();
     assert_eq!(rx.recv().unwrap(), Activation::Show(None));
     assert!(rx.try_recv().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_listener_cannot_forward_a_launch_as_a_wayland_token() {
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::net::UnixListener,
+    };
+    let data = TempDir::new().unwrap();
+    let lock = File::create(data.path().join("running.lock")).unwrap();
+    lock.lock().unwrap();
+    let server = UnixListener::bind(data.path().join("running.sock")).unwrap();
+    let folder = data.path().to_owned();
+    let client = thread::spawn(move || {
+        claim_launch(&folder, LaunchPreset::new(Uuid::new_v4(), Uuid::new_v4()))
+    });
+    let (stream, _) = server.accept().unwrap();
+    let mut token = String::new();
+    let parsed = BufReader::new(stream).read_line(&mut token);
+    assert_eq!(parsed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    let Err(error) = client.join().unwrap() else {
+        panic!("no receipt")
+    };
+    assert!(error.to_string().contains("older version"));
+}
+
+#[test]
+fn a_normal_start_takes_over_when_a_connected_listener_exits_without_replying() {
+    let data = TempDir::new().unwrap();
+    let listener = first(data.path());
+    let folder = data.path().to_owned();
+    let second = thread::spawn(move || claim(&folder, true, None).unwrap());
+    thread::sleep(Duration::from_millis(100));
+    drop(listener);
+    assert!(matches!(second.join().unwrap(), Claim::First(_)));
 }

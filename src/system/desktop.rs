@@ -12,9 +12,15 @@ pub struct Shortcut {
     pub name: String,
 }
 
-pub fn create(shortcut: &Shortcut) -> io::Result<()> {
-    let desktop = dirs::desktop_dir().ok_or(io::ErrorKind::NotFound)?;
-    create_in(&desktop, &std::env::current_exe()?, shortcut).map(drop)
+pub fn create(program: &Path, shortcut: &Shortcut) -> io::Result<()> {
+    let desktop = dirs::desktop_dir();
+    #[cfg(target_os = "linux")]
+    let desktop = desktop.or_else(|| {
+        dirs::home_dir()
+            .map(|home| home.join("Desktop"))
+            .filter(|dir| dir.is_dir())
+    });
+    create_in(&desktop.ok_or(io::ErrorKind::NotFound)?, program, shortcut).map(drop)
 }
 
 fn filename(name: &str) -> String {

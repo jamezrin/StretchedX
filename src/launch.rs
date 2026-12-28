@@ -160,6 +160,10 @@ pub(crate) fn unique(profiles: &[GameProfile], id: uuid::Uuid) -> Result<&GamePr
     Ok(game)
 }
 
+pub(crate) fn changed() -> AppError {
+    AppError::validation("launch_changed", "Settings changed during launch.")
+}
+
 /// Re-read the same file the Steam wrapper reads. A refused or superseded save must
 /// never dispatch the previous setup, even if it is still visible in the window.
 pub(crate) async fn verify(
@@ -172,14 +176,7 @@ pub(crate) async fn verify(
             .game
             .executable_matchers
             .iter()
-            .map(|m| m.executable_name.as_str())
-            .chain(
-                expected
-                    .game
-                    .launch
-                    .iter()
-                    .filter_map(|target| target.path.file_name()?.to_str()),
-            );
+            .map(|m| m.executable_name.as_str());
         if !snapshot
             .matching_process_ids(names, ExecutableCaseSensitivity::platform_default())
             .is_empty()
@@ -212,7 +209,7 @@ pub(crate) async fn verify(
     }
     let profiles = service.list_profiles().await?;
     if unique(&profiles, expected.id)? != &expected {
-        return Err(unavailable());
+        return Err(changed());
     }
     expected.validate_for_saving()?;
     Ok(())

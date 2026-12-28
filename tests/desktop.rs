@@ -57,3 +57,51 @@ fn the_desktop_command_quotes_the_app_and_only_passes_ids() {
     );
     assert!(entry.contains("Name=雪 – 50%"));
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_reads_the_original_program_path_and_only_the_two_saved_ids() {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize, IPersistFile, STGM_READ,
+            },
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+        core::{HSTRING, Interface},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("Stretched X 雪.exe");
+    std::fs::write(&program, []).unwrap();
+    let shortcut = Shortcut {
+        profile: Uuid::new_v4(),
+        preset: Uuid::new_v4(),
+        name: "雪 – 50%".into(),
+    };
+    let path = create_in(folder.path(), &program, &shortcut).unwrap();
+    let mut target = [0u16; 1024];
+    let mut arguments = [0u16; 256];
+    // SAFETY: both buffers outlive the calls, and all interfaces drop before COM shuts down.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.cast::<IPersistFile>()
+                .unwrap()
+                .Load(&HSTRING::from(path.as_os_str()), STGM_READ)
+                .unwrap();
+            link.GetPath(&mut target, std::ptr::null_mut(), 0).unwrap();
+            link.GetArguments(&mut arguments).unwrap();
+        }
+        CoUninitialize();
+    }
+    let text =
+        |buffer: &[u16]| String::from_utf16(buffer.split(|c| *c == 0).next().unwrap()).unwrap();
+    assert_eq!(std::path::Path::new(&text(&target)), program);
+    assert_eq!(
+        text(&arguments),
+        format!("--launch-preset {} {}", shortcut.profile, shortcut.preset)
+    );
+}

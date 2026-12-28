@@ -111,7 +111,7 @@ pub struct Updates {
     pub download: DownloadRelease,
 }
 
-pub type CreateShortcut = Arc<dyn Fn(&Shortcut) -> std::io::Result<()> + Send + Sync>;
+pub type CreateShortcut = Arc<dyn Fn(&Path, &Shortcut) -> std::io::Result<()> + Send + Sync>;
 
 pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
 
@@ -429,7 +429,7 @@ impl Model {
             .profiles
             .iter_mut()
             .find(|p| p.id == id && *p == current)
-            .ok_or_else(launch::unavailable)?;
+            .ok_or_else(launch::changed)?;
         if game.preset_id != Some(request.preset) {
             let name = game
                 .presets
@@ -508,7 +508,7 @@ impl Model {
                     })
                     .map_err(|_| launch::unavailable())??;
                 if profile.preset_id != expected {
-                    return Err(launch::unavailable());
+                    return Err(launch::changed());
                 }
                 verify(profile.clone()).await?;
                 this.read_with(cx, |model, _| {
@@ -522,7 +522,7 @@ impl Model {
                         || find(&model.profiles, id) != Some(&profile)
                         || find(&model.saved_profiles, id) != Some(&profile)
                     {
-                        return Err(launch::unavailable());
+                        return Err(launch::changed());
                     }
                     Request::for_game(&profile, model.status().ok_or_else(launch::unavailable)?)
                         .ok_or_else(launch::unavailable)
@@ -872,6 +872,12 @@ impl Model {
                 "Choose a program.",
             )));
         }
+        let Some(program) = self.program_path.clone() else {
+            return Task::ready(Err(AppError::storage(
+                "desktop_shortcut_failed",
+                crate::words::DESKTOP_FAILED,
+            )));
+        };
         let game = self.profiles.iter_mut().find(|p| p.id == id).unwrap();
         game.ensure_preset_ids();
         let shortcut = Shortcut {
@@ -889,7 +895,7 @@ impl Model {
                 return Err(launch::unavailable());
             }
             runtime
-                .spawn_blocking(move || create(&shortcut))
+                .spawn_blocking(move || create(&program, &shortcut))
                 .await
                 .map_err(|e| stopped(&e))?
                 .map_err(|_| {

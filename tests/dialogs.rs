@@ -547,7 +547,8 @@ async fn the_keyboard_can_create_a_shortcut_for_default_after_its_id_is_saved(
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let output = recorded.clone();
     let mut system = support::system();
-    system.create_shortcut = Some(Arc::new(move |shortcut| {
+    system.create_shortcut = Some(Arc::new(move |program, shortcut| {
+        assert_eq!(program, std::env::current_exe().unwrap());
         output
             .lock()
             .unwrap()
@@ -584,7 +585,7 @@ async fn the_keyboard_can_create_a_shortcut_for_default_after_its_id_is_saved(
 #[gpui::test]
 async fn a_denied_desktop_write_is_explained_in_the_dialog(cx: &mut TestAppContext) {
     let mut system = support::system();
-    system.create_shortcut = Some(std::sync::Arc::new(|_| {
+    system.create_shortcut = Some(std::sync::Arc::new(|_, _| {
         Err(std::io::ErrorKind::PermissionDenied.into())
     }));
     let screen =

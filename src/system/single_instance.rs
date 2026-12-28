@@ -21,8 +21,9 @@ const DONE: u8 = b'\n';
 /// Far more than an activation token needs.
 const LONGEST_REQUEST: u64 = 4096;
 
-// A NUL cannot occur in an environment variable, including tokens sent by older clients.
-const LAUNCH: &str = "\0SX1 ";
+// Older listeners read a UTF-8 line and pass it straight to Wayland. They must reject
+// a launch before interpreting any of its bytes as a token.
+const LAUNCH: &[u8] = b"\xffSX1 ";
 const RECEIVED: u8 = b'R';
 const VALID_MS: i64 = 30_000;
 
@@ -102,18 +103,20 @@ pub fn claim(data_directory: &Path, show: bool, token: Option<&str>) -> io::Resu
     if token.contains(['\0', '\n']) || token.len() >= LONGEST_REQUEST as usize {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    acquire(data_directory, show.then(|| (format!("{token}\n"), DONE)))
-}
-
-pub fn claim_launch(data_directory: &Path, launch: LaunchPreset) -> io::Result<Claim> {
-    let json = serde_json::to_string(&launch)?;
     acquire(
         data_directory,
-        Some((format!("{LAUNCH}{json}\n"), RECEIVED)),
+        show.then(|| (format!("{token}\n").into_bytes(), DONE)),
     )
 }
 
-fn acquire(data_directory: &Path, request: Option<(String, u8)>) -> io::Result<Claim> {
+pub fn claim_launch(data_directory: &Path, launch: LaunchPreset) -> io::Result<Claim> {
+    let mut message = LAUNCH.to_vec();
+    serde_json::to_writer(&mut message, &launch)?;
+    message.push(b'\n');
+    acquire(data_directory, Some((message, RECEIVED)))
+}
+
+fn acquire(data_directory: &Path, request: Option<(Vec<u8>, u8)>) -> io::Result<Claim> {
     fs::create_dir_all(data_directory)?;
     let lock = File::create(data_directory.join("running.lock"))?;
     let name = meeting_place(data_directory)?;
@@ -139,12 +142,21 @@ fn acquire(data_directory: &Path, request: Option<(String, u8)>) -> io::Result<C
             Err(TryLockError::Error(error)) => return Err(error),
         }
         let (message, expected) = request.as_ref().unwrap();
-        match deliver(name.clone(), message.clone(), *expected) {
-            Ok(()) => return Ok(Claim::AlreadyRunning),
+        match deliver(name.clone(), message.clone()) {
+            Ok(reply) if reply == *expected => return Ok(Claim::AlreadyRunning),
+            Ok(DONE) => return Err(io::Error::other(crate::words::OLD_LISTENER)),
             // It is not listening yet or not any more, so look again who holds the lock.
-            Err((false, _)) if Instant::now() < give_up => {
+            Err((connected, error))
+                if (!connected || *expected == DONE)
+                    && error.kind() != io::ErrorKind::TimedOut
+                    && Instant::now() < give_up =>
+            {
                 thread::sleep(Duration::from_millis(50));
             }
+            _ if *expected == RECEIVED => {
+                return Err(io::Error::other(crate::words::LAUNCH_UNCONFIRMED));
+            }
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
             Err((_, error)) => return Err(error),
         }
     }
@@ -194,15 +206,15 @@ fn meeting_place(data_directory: &Path) -> io::Result<Name<'static>> {
         .map(Name::into_owned)
 }
 
-/// Only connection failures are safe to retry. Once connected, even a lost reply may
+/// Only connection failures are safe to retry for launches. A lost reply may
 /// mean that the first copy has already accepted the launch.
-fn deliver(name: Name<'static>, message: String, expected: u8) -> Result<(), (bool, io::Error)> {
+fn deliver(name: Name<'static>, message: Vec<u8>) -> Result<u8, (bool, io::Error)> {
     let_running_copy_come_forward();
     let (answered, answer) = mpsc::channel();
     thread::spawn(move || {
         let result = Stream::connect(name)
             .map_err(|error| (false, error))
-            .and_then(|stream| exchange(stream, &message, expected).map_err(|error| (true, error)));
+            .and_then(|stream| exchange(stream, &message).map_err(|error| (true, error)));
         let _ = answered.send(result);
     });
     answer
@@ -210,19 +222,11 @@ fn deliver(name: Name<'static>, message: String, expected: u8) -> Result<(), (bo
         .unwrap_or_else(|_| Err((true, io::ErrorKind::TimedOut.into())))
 }
 
-fn exchange(mut stream: Stream, message: &str, expected: u8) -> io::Result<()> {
+fn exchange(mut stream: Stream, message: &[u8]) -> io::Result<u8> {
     let mut reply = [0];
-    stream.write_all(message.as_bytes())?;
+    stream.write_all(message)?;
     stream.read_exact(&mut reply)?;
-    if reply[0] == expected {
-        return Ok(());
-    }
-    let reason = if reply[0] == DONE {
-        "The running version didn’t launch the game. Quit Stretched X and use the shortcut again."
-    } else {
-        "Stretched X couldn’t confirm delivery. Check the game before trying again."
-    };
-    Err(io::Error::other(reason))
+    Ok(reply[0])
 }
 
 /// Windows lets only the program someone just started take the foreground, and lets it pass that on.
@@ -266,22 +270,23 @@ impl Listener {
 fn hear_out(mut stream: Stream) -> io::Result<Activation> {
     // Not possible for pipes on Windows, where a silent caller only costs a waiting thread.
     let _ = stream.set_recv_timeout(Some(PATIENCE));
-    let mut request = String::new();
-    BufReader::new((&mut stream).take(LONGEST_REQUEST)).read_line(&mut request)?;
-    let Some(token) = request.strip_suffix('\n') else {
+    let mut request = Vec::new();
+    BufReader::new((&mut stream).take(LONGEST_REQUEST)).read_until(b'\n', &mut request)?;
+    let Some(token) = request.strip_suffix(b"\n") else {
         return Err(io::ErrorKind::InvalidData.into());
     };
     if let Some(json) = token.strip_prefix(LAUNCH) {
-        let launch: LaunchPreset = serde_json::from_str(json)?;
+        let launch: LaunchPreset = serde_json::from_slice(json)?;
         if !launch.fresh() {
             return Err(io::ErrorKind::InvalidData.into());
         }
         // Receipt only. Startup and the final save can still refuse the request.
         stream.write_all(&[RECEIVED])?;
         Ok(Activation::Launch(launch))
-    } else if token.contains('\0') {
+    } else if token.contains(&0) {
         Err(io::ErrorKind::InvalidData.into())
     } else {
+        let token = std::str::from_utf8(token).map_err(|_| io::ErrorKind::InvalidData)?;
         stream.write_all(&[DONE])?;
         Ok(Activation::Show(
             (!token.is_empty()).then(|| token.to_owned()),

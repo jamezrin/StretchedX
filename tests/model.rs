@@ -1084,3 +1084,46 @@ printf '%s\n' "$@" >> starts
     );
     assert_eq!(app.on_disk()[0].preset_id, Some(launch.preset));
 }
+
+#[gpui::test]
+async fn an_open_launcher_does_not_count_as_the_game_it_starts(cx: &mut TestAppContext) {
+    let mut profile = game("Example");
+    profile.game.steam_app_id = None;
+    profile.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path: "launcher".into(),
+        arguments: vec!["Example".into()],
+    }));
+    let app = app(FakeBackend::default(), vec![profile], cx);
+    app.programs.start("launcher");
+    app.watch();
+    app.ready(cx).await;
+    app.model.update(cx, Model::launch);
+    app.until(cx, |m| m.problem().is_some()).await;
+    // The deliberately invalid path must reach the standalone dispatcher.
+    assert_eq!(
+        app.model
+            .read_with(cx, |m, _| m.problems().last().unwrap().code().to_owned()),
+        "launch_failed"
+    );
+}
+
+#[gpui::test]
+async fn launch_game_explains_a_changed_save_without_suggesting_a_shortcut(
+    cx: &mut TestAppContext,
+) {
+    let mut profile = game("Example");
+    let app = app(FakeBackend::default(), vec![profile.clone()], cx);
+    app.ready(cx).await;
+    profile.preset_name = "Different".into();
+    app.runtime
+        .block_on(app.service.save_profile(profile))
+        .unwrap();
+    app.model.update(cx, Model::launch);
+    app.until(cx, |m| m.problem().is_some()).await;
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(
+        app.model
+            .read_with(cx, |m, _| m.problem().unwrap().to_owned()),
+        "The game’s settings changed. Check them and launch the game again."
+    );
+}

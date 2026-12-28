@@ -605,6 +605,7 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         "shortcut_missing" => {
             "Couldn’t find the saved game or preset. Create the shortcut again from Display presets."
         }
+        "launch_changed" => "The game’s settings changed. Check them and launch the game again.",
         "launch_running" => {
             "This game is starting or already running. Close it before trying again."
         }
@@ -907,3 +908,6 @@ pub fn presence(profile: &GameProfile) -> Presence {
 pub const DESKTOP_CREATED: &str = "Desktop shortcut created.";
 pub const DESKTOP_FAILED: &str =
     "Couldn’t create the shortcut. Check that you can save files on your desktop.";
+pub const OLD_LISTENER: &str =
+    "The running version didn’t launch the game. Quit Stretched X and use the shortcut again.";
+pub const LAUNCH_UNCONFIRMED: &str = "Stretched X couldn’t confirm delivery. An older version may be running. Check the game before trying again.";
