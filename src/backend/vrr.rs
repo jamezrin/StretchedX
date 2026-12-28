@@ -5,7 +5,9 @@ use crate::{
     error::AppError,
 };
 use async_trait::async_trait;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+const RESTORE_RETRIES: usize = 2;
 
 pub const NOT_APPLIED: &str = "vrr_not_applied";
 pub const NOT_PUT_BACK: &str = "vrr_not_put_back";
@@ -47,13 +49,35 @@ impl<B> VrrBackend<B> {
         ))
     }
 
-    fn ensure(&self, id: &str, enabled: bool) -> Result<(), AppError> {
-        if self.read(id)? == enabled {
+    // A monitor can reappear in the driver shortly after the desktop is back.
+    // Retry reads only. A late acknowledgement must never cause a second write.
+    async fn read_after_change(
+        &self,
+        id: &str,
+        expected: Option<bool>,
+        retries: usize,
+    ) -> Result<bool, AppError> {
+        let mut reading = self.read(id);
+        for _ in 0..retries {
+            if reading
+                .as_ref()
+                .is_ok_and(|value| expected.is_none_or(|wanted| wanted == *value))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            reading = self.read(id);
+        }
+        reading
+    }
+
+    async fn ensure(&self, id: &str, enabled: bool, retries: usize) -> Result<(), AppError> {
+        if self.read_after_change(id, None, retries).await? == enabled {
             return Ok(());
         }
         if let Some(control) = &self.control {
             control.set(id, enabled)?;
-            if self.read(id)? == enabled {
+            if self.read_after_change(id, Some(enabled), retries).await? == enabled {
                 return Ok(());
             }
         }
@@ -104,7 +128,7 @@ impl<B: DisplayBackend> DisplayBackend for VrrBackend<B> {
         let id = &profile.target_display_id;
         if let Some(enabled) = profile.display_settings.vrr
             && before.vrr.iter().any(|entry| entry.display_id == *id)
-            && let Err(error) = self.ensure(id, enabled)
+            && let Err(error) = self.ensure(id, enabled, 0).await
         {
             self.warn(NOT_APPLIED, error);
         }
@@ -113,7 +137,10 @@ impl<B: DisplayBackend> DisplayBackend for VrrBackend<B> {
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
         self.screen.restore(snapshot).await?;
         for entry in &snapshot.vrr {
-            if let Err(error) = self.ensure(&entry.display_id, entry.enabled) {
+            if let Err(error) = self
+                .ensure(&entry.display_id, entry.enabled, RESTORE_RETRIES)
+                .await
+            {
                 self.warn(NOT_PUT_BACK, error);
             }
         }

@@ -33,6 +33,7 @@ struct Driver {
     values: HashMap<String, bool>,
     ignore: Option<String>,
     unreadable: bool,
+    readings: std::collections::VecDeque<Option<bool>>,
     writes: Vec<(String, bool)>,
     warnings: Vec<String>,
     journal: Option<Arc<RecoveryJournal>>,
@@ -42,7 +43,10 @@ struct Driver {
 struct Control(Arc<Mutex<Driver>>);
 impl VrrControl for Control {
     fn read(&self, id: &str) -> Result<Option<bool>, AppError> {
-        let driver = self.0.lock().unwrap();
+        let mut driver = self.0.lock().unwrap();
+        if let Some(reading) = driver.readings.pop_front() {
+            return Ok(reading);
+        }
         if driver.unreadable {
             return Err(AppError::backend(
                 "unreadable",
@@ -279,4 +283,27 @@ async fn only_a_layout_failure_keeps_recovery_pending() {
     service.save_profile(game.clone()).await.unwrap();
     service.test_profile(game.id).await.unwrap();
     service.restore_desktop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_waits_for_a_returning_monitor_and_late_readback_without_repeating_the_write() {
+    let folder = tempfile::tempdir().unwrap();
+    let journal = Arc::new(RecoveryJournal::new(folder.path().join("recovery.json")));
+    let control = Control::default();
+    control
+        .0
+        .lock()
+        .unwrap()
+        .values
+        .insert("display-1".into(), false);
+    let backend = control.backend(&journal);
+    let saved = switch(&backend, &journal, &request("display-1", true), &[])
+        .await
+        .unwrap();
+    control.0.lock().unwrap().readings = [None, Some(true), Some(true)].into();
+    backend.restore(&saved).await.unwrap();
+    let driver = control.0.lock().unwrap();
+    assert!(driver.warnings.is_empty());
+    assert_eq!(driver.writes.len(), 2);
+    assert!(!driver.values["display-1"]);
 }
