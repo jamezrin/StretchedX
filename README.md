@@ -89,6 +89,10 @@ The new game gets its own copy of the monitor, sizes, refresh rate and scaling. 
 
 ## Launch a game
 
+If a game chooses its resolution as it opens, turn on **Switch before launching** on its page. This is off by default. On Windows and with desktop switching on GNOME, **Launch game** then applies the active preset before opening Steam or the program. Starting the game elsewhere, pausing switching, or using Gamescope works as before.
+
+While **Launching…** is shown, **Cancel switch** puts your desktop back. Steam may still start the game. Stretched X also puts the desktop back if it can’t start the program or doesn’t see the game within 60 seconds, even if you normally leave its settings on. For a game set to **While it’s in front**, it waits for the game window to come to the front. After cancellation or timeout, a game that starts later switches normally.
+
 Select **Launch game** on its page. Steam games open through Steam. For other games, use **Choose program** if you have only told Stretched X which program to watch. **Change program** changes what starts. **Add argument** adds one argument at a time. Spaces stay inside the argument, so omit shell quotes. The game starts in its program’s folder.
 
 On Windows and with GNOME monitor switching, the usual rules still decide when to switch and restore. Pausing switching leaves Gamescope alone. On Linux choose a native executable or an executable script for a standalone game. Steam handles Proton for Steam games.

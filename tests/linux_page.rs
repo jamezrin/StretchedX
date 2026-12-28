@@ -118,6 +118,7 @@ async fn copying_puts_the_shown_text_on_the_clipboard(cx: &mut TestAppContext) {
 async fn opening_in_steam_uses_the_games_own_link(cx: &mut TestAppContext) {
     let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
 
+    assert!(!screen.window(cx).has("switch-before-launch"));
     screen.window(cx).press("launch-game");
     screen.wait(cx, |cx| cx.opened_url().is_some()).await;
 

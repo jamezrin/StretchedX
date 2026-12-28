@@ -220,6 +220,7 @@ pub struct Model {
     pending_launches: Vec<LaunchPreset>,
     received: BTreeMap<Uuid, i64>,
     launching: BTreeSet<Uuid>,
+    preparing: BTreeMap<Uuid, crate::launch::LaunchToken>,
     children: BTreeSet<Uuid>,
     /// What Discord was told last.
     presence: Option<Presence>,
@@ -266,6 +267,7 @@ impl Model {
             pending_launches: Vec::new(),
             received: BTreeMap::new(),
             launching: BTreeSet::new(),
+            preparing: BTreeMap::new(),
             children: BTreeSet::new(),
             presence: None,
             removing: BTreeSet::new(),
@@ -361,7 +363,18 @@ impl Model {
     }
 
     pub fn playing(&self, id: Uuid) -> bool {
-        self.running.contains(&id) || self.children.contains(&id)
+        self.running.contains(&id)
+            || (self.children.contains(&id) && !self.preparing.contains_key(&id))
+    }
+
+    pub fn cancelling_available(&self, id: Uuid) -> bool {
+        self.preparing.contains_key(&id)
+    }
+
+    pub fn cancel_launch(&mut self, id: Uuid) {
+        if let Some(token) = self.preparing.get(&id) {
+            token.cancel();
+        }
     }
 
     fn drain_launches(&mut self, cx: &mut Context<Self>) {
@@ -412,7 +425,9 @@ impl Model {
             return Err(expired());
         }
         if self.busy
-            || self.locked(id)
+            || self
+                .status()
+                .is_some_and(|s| s.active_profile_ids.contains(&id))
             || self.playing(id)
             || self.removing.contains(&id)
             || request.profile != id
@@ -461,7 +476,7 @@ impl Model {
             }
             return;
         }
-        if self.preset_locked(id) {
+        if self.busy || self.removing.contains(&id) || (shortcut.is_some() && self.locked(id)) {
             self.launch_problem(
                 AppError::validation("profile_in_use", "Settings are in use."),
                 cx,
@@ -473,10 +488,19 @@ impl Model {
             return;
         };
         let expected = shortcut.map(|r| r.preset).or(game.preset_id);
-        let service = self.service.clone();
-        let runtime = self.runtime.clone();
         self.launching.insert(id);
+
+        let token = launch::LaunchToken::default();
+        if self
+            .status()
+            .zip(find(&self.profiles, id))
+            .is_some_and(|(s, g)| s.switch_before_launching(g))
+        {
+            self.preparing.insert(id, token.clone());
+        }
         let saved = self.save(cx);
+        let runtime = self.runtime.clone();
+        let service = self.service.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let prepare = async {
@@ -516,7 +540,10 @@ impl Model {
                         return Err(expired());
                     }
                     if model.playing(id)
-                        || model.locked(id)
+                        || (shortcut.is_some()
+                            && model
+                                .status()
+                                .is_some_and(|s| s.active_profile_ids.contains(&id)))
                         || model.removing.contains(&id)
                         || model.busy
                         || find(&model.profiles, id) != Some(&profile)
@@ -524,50 +551,91 @@ impl Model {
                     {
                         return Err(launch::changed());
                     }
-                    Request::for_game(&profile, model.status().ok_or_else(launch::unavailable)?)
-                        .ok_or_else(launch::unavailable)
+                    Ok(())
                 })
-                .map_err(|_| launch::unavailable())?
+                .map_err(|_| launch::unavailable())??;
+                let attempt = token.clone();
+                ask(&runtime, async move {
+                    service
+                        .prepare_saved_launch(profile, attempt, shortcut)
+                        .await
+                })
+                .await
             };
             match prepare.await {
-                Ok(Request::Steam(url)) => {
-                    let _ = this.update(cx, |_, cx| cx.open_url(&url));
-                    // Steam may take a while to start the wrapper that reads the selection.
-                    cx.background_executor()
-                        .timer(Duration::from_secs(30))
-                        .await;
-                }
-                Ok(Request::Standalone { profile, wrapped }) => {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { crate::launch::start(&profile, wrapped) })
-                        .await;
-                    match result {
-                        Ok(mut child) => {
-                            let (tx, rx) = futures::channel::oneshot::channel();
-                            // Waiting must not hold up the UI or runtime shutdown.
-                            std::thread::spawn(move || {
-                                let _ = child.wait();
-                                let _ = tx.send(());
-                            });
-                            let _ = this.update(cx, |model, cx| {
-                                model.children.insert(id);
-                                cx.notify();
-                            });
-                            let _ = rx.await;
-                        }
-                        Err(error) => {
-                            let _ = this.update(cx, |model, cx| model.launch_problem(error, cx));
-                        }
-                    }
-                }
                 Err(error) => {
                     let _ = this.update(cx, |model, cx| model.launch_problem(error, cx));
                 }
+                Ok(prepared) => {
+                    let switched = prepared.switched;
+                    if switched {
+                        let _ = this.update(cx, |model, cx| {
+                            model.preparing.insert(id, token.clone());
+                            cx.notify();
+                        });
+                    }
+                    if matches!(prepared.request, Request::Steam(_)) {
+                        let _ = this.update(cx, |_, cx| {
+                            prepared.dispatch(|request| {
+                                if let Request::Steam(url) = request {
+                                    cx.open_url(&url);
+                                }
+                                Ok(())
+                            })
+                        });
+                        if !switched {
+                            cx.background_executor()
+                                .timer(Duration::from_secs(30))
+                                .await;
+                        }
+                    } else {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                prepared.dispatch(|request| {
+                                    let Request::Standalone { profile, wrapped } = request else {
+                                        unreachable!()
+                                    };
+                                    crate::launch::start(&profile, wrapped)
+                                })
+                            })
+                            .await;
+                        match result {
+                            Ok(Some(mut child)) => {
+                                let (tx, rx) = futures::channel::oneshot::channel();
+                                std::thread::spawn(move || {
+                                    let _ = child.wait();
+                                    let _ = tx.send(());
+                                });
+                                // The child and the display switch have independent lifetimes.
+                                let _ = this.update(cx, |model, cx| {
+                                    model.children.insert(id);
+                                    cx.notify();
+                                    cx.spawn(async move |this, cx| {
+                                        let _ = rx.await;
+                                        let _ = this.update(cx, |model, cx| {
+                                            model.children.remove(&id);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                let _ =
+                                    this.update(cx, |model, cx| model.launch_problem(error, cx));
+                            }
+                        }
+                    }
+                    if switched {
+                        token.wait().await;
+                    }
+                }
             }
             let _ = this.update(cx, |model, cx| {
+                model.preparing.remove(&id);
                 model.launching.remove(&id);
-                model.children.remove(&id);
                 cx.notify();
             });
         })
@@ -580,9 +648,11 @@ impl Model {
 
     /// Whether a game's settings are in use, so that they cannot change now.
     pub fn locked(&self, id: Uuid) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|status| status.active_profile_ids.contains(&id))
+        self.preparing.contains_key(&id)
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|status| status.active_profile_ids.contains(&id))
     }
 
     /// The seconds until a test ends by itself.
@@ -761,8 +831,7 @@ impl Model {
         match event {
             AppEvent::Activity(_) => {}
             AppEvent::Status(status) => {
-                self.running
-                    .retain(|id| status.active_profile_ids.contains(id));
+                self.running.clone_from(&status.running_profile_ids);
                 let screen_changed = self
                     .status
                     .replace(status)

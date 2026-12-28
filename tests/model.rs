@@ -852,7 +852,7 @@ async fn steam_stays_closed_if_the_pending_edit_cannot_be_saved(cx: &mut TestApp
     app.ready(cx).await;
     app.model.update(cx, |model, cx| {
         model.edit(|profile| profile.game.name.clear(), cx);
-        model.launch(cx);
+        model.launch_game(id, None, cx);
         assert!(model.launching(id));
     });
     app.until(cx, |model| !model.saving() && !model.launching(id))
@@ -888,11 +888,12 @@ done
     let app = app(FakeBackend::default(), vec![profile], cx);
     app.ready(cx).await;
     app.model.update(cx, |model, cx| {
-        model.launch(cx);
-        model.launch(cx);
+        model.launch_game(id, None, cx);
+        model.launch_game(id, None, cx);
     });
     app.until(cx, |model| model.playing(id)).await;
-    app.model.update(cx, Model::launch);
+    app.model
+        .update(cx, |model, cx| model.launch_game(id, None, cx));
     std::fs::write(dir.path().join("done"), "").unwrap();
     app.until(cx, |model| !model.playing(id) && !model.launching(id))
         .await;
@@ -900,6 +901,37 @@ done
         std::fs::read_to_string(dir.path().join("starts")).unwrap(),
         "started\n"
     );
+}
+
+#[gpui::test]
+async fn launching_by_id_uses_the_requested_game_and_can_be_cancelled_before_dispatch(
+    cx: &mut TestAppContext,
+) {
+    let first = game("First");
+    let mut second = game("Second");
+    second.game.steam_app_id = Some(42);
+    second.automation_rules.switch_before_launching = true;
+    let id = second.id;
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![first, second], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.model.update(cx, |model, cx| {
+        assert_eq!(name(model), "First");
+        model.launch_game(id, None, cx);
+        assert!(model.locked(id));
+        model.cancel_launch(id);
+    });
+    app.until(cx, |model| !model.launching(id)).await;
+    assert_eq!(cx.opened_url(), None);
+    assert!(backend.calls().is_empty());
+    app.model
+        .update(cx, |model, cx| model.launch_game(id, None, cx));
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/42"));
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    app.model.update(cx, |model, _| model.cancel_launch(id));
+    app.until(cx, |model| !model.locked(id)).await;
 }
 
 use stretchedx_lib::{
@@ -1069,7 +1101,10 @@ printf '%s\n' "$@" >> starts
         m.launch_preset(launch, cx);
         m.launch_preset(LaunchPreset::new(launch.profile, launch.preset), cx);
     });
-    app.until(cx, |m| !m.launching(launch.profile)).await;
+    app.until(cx, |m| {
+        !m.launching(launch.profile) && !m.playing(launch.profile)
+    })
+    .await;
     app.model.update(cx, |m, cx| {
         m.launch_preset(launch, cx);
         assert!(!m.launching(launch.profile));
@@ -1126,4 +1161,21 @@ async fn launch_game_explains_a_changed_save_without_suggesting_a_shortcut(
             .read_with(cx, |m, _| m.problem().unwrap().to_owned()),
         "The game’s settings changed. Check them and launch the game again."
     );
+}
+
+#[gpui::test]
+async fn a_shortcut_saves_the_preset_before_switching_for_launch(cx: &mut TestAppContext) {
+    let (mut game, shortcut) = shortcut_game();
+    game.automation_rules.switch_before_launching = true;
+    let id = game.id;
+    let backend = FakeBackend::default();
+    let app = app(backend.clone(), vec![game], cx);
+    app.ready(cx).await;
+    app.watch();
+    app.model.update(cx, |m, cx| m.launch_preset(shortcut, cx));
+    app.wait(cx, |cx| cx.opened_url().is_some()).await;
+    assert_eq!(app.on_disk()[0].preset_id, Some(shortcut.preset));
+    assert_eq!(backend.count(&format!("apply:{id}")), 1);
+    app.model.update(cx, |m, _| m.cancel_launch(id));
+    app.until(cx, |m| !m.locked(id)).await;
 }

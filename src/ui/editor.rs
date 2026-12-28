@@ -323,6 +323,8 @@ impl Shell {
         let dynamic = model.dynamic_options();
         let playing = model.playing(game.id);
         let pending = model.launching(game.id);
+        let id = game.id;
+        let cancellable = model.cancelling_available(id);
         let saving = model.saving();
 
         let mut parts = vec![head(&page, cx).into_any_element()];
@@ -372,6 +374,14 @@ impl Shell {
         }
         if steam.is_none() && target {
             parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
+        }
+        if cancellable {
+            actions = div().child(foot_outlined("cancel-launch", "Cancel switch").press(
+                true,
+                cx.listener(move |shell, _, _, cx| {
+                    shell.model.update(cx, |model, _| model.cancel_launch(id))
+                }),
+            ));
         }
         let label = if playing {
             "Running"
@@ -850,6 +860,29 @@ impl Shell {
                             }),
                         )
                     }),
+            )
+            .when(
+                page.can.physical_switching
+                    && page.can.snapshot_restoration
+                    && (game.game.steam_app_id.is_some() || game.game.launch.is_some()),
+                |panel| {
+                    panel.child(
+                        switch(
+                            "switch-before-launch",
+                            "Switch before launching",
+                            rules.switch_before_launching,
+                        )
+                        .press(
+                            page.usable,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.edit(cx, |game| {
+                                    let rules = &mut game.automation_rules;
+                                    rules.switch_before_launching = !rules.switch_before_launching;
+                                })
+                            }),
+                        ),
+                    )
+                },
             )
             .children(page.can.follows_front.then(|| when(page, window, cx)))
             .child(

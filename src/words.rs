@@ -247,6 +247,14 @@ pub fn status_line(
     if stopped_watching(status) {
         return Some(StatusLine::new(Tone::Bad, "Not watching for games"));
     }
+    if let Some(id) = status.pending_launch
+        && let Some(game) = profiles.iter().find(|p| p.id == id)
+    {
+        return Some(StatusLine::new(
+            Tone::Live,
+            format!("Launching {}…", game.game.name),
+        ));
+    }
     if status.active_profile_ids.is_empty()
         && let Some(pause) = status.user_pause
     {
@@ -349,6 +357,13 @@ pub fn page_notice(
         return bad(
             "Automatic switching has stopped. Restore your desktop to start it again.".into(),
         );
+    }
+    if status.pending_launch == Some(profile.id) {
+        return live(if profile.game.steam_app_id.is_some() {
+            "Cancel switch puts your desktop back. Steam may still start the game.".into()
+        } else {
+            "Cancel switch puts your desktop back without closing the game.".into()
+        });
     }
     if status.active_profile_ids.contains(&profile.id) {
         return live(if running.contains(&profile.id) {
@@ -645,6 +660,9 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         "launch_program" => "Choose a program on the game’s page before creating a shortcut.",
         "preset_not_found" => "That preset is no longer available.",
         "last_preset" => "Keep at least one preset for this game.",
+        "launch_unwatched" => {
+            "Stretched X can’t watch for this game. Check its programs or turn off Switch before launching."
+        }
         "launch_failed" => {
             "The game couldn’t start. Choose its program again and check that it can run."
         }
