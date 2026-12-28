@@ -46,6 +46,7 @@ use crate::{
 const AMD_REPORT: &str =
     "https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml";
 const LABELS: gpui::Pixels = px(82.);
+const VRR_LABEL: gpui::Pixels = px(132.);
 const BEZEL: gpui::Pixels = px(5.);
 /// Room for the monitor's picture, whatever its shape.
 const MONITOR: (f32, f32) = (260., 146.25);
@@ -441,6 +442,38 @@ impl Shell {
                 let display = (!page.launch_only)
                     .then(|| target_display(&page.game, &page.displays, false))
                     .flatten();
+                let vrr = crate::rules::choices::vrr_choices(display, settings, &page.can);
+                let fields = fields.when(
+                    !page.launch_only && (vrr.current.is_some() || settings.vrr.is_some()),
+                    |fields| {
+                        let choices = [
+                            (None, "Keep current"),
+                            (Some(true), "On"),
+                            (Some(false), "Off"),
+                        ];
+                        let buttons = choices
+                            .into_iter()
+                            .filter(|(value, _)| value.is_none_or(|on| vrr.offers(on)))
+                            .map(|(value, label)| {
+                                segment("vrr", label, settings.vrr == value, page.usable, window)
+                                    .press(
+                                        page.usable,
+                                        cx.listener(move |shell, _, _, cx| {
+                                            shell
+                                                .edit(cx, |game| game.display_settings.vrr = value);
+                                        }),
+                                    )
+                            });
+                        fields
+                            .child(
+                                group_with_width("vrr", "Variable refresh rate", VRR_LABEL)
+                                    .child(div().flex().flex_wrap().gap(px(4.)).children(buttons)),
+                            )
+                            .children(crate::words::vrr_note(vrr, settings.vrr).map(|note| {
+                                note_below().ml(VRR_LABEL + px(12.)).child(text!(note))
+                            }))
+                    },
+                );
                 let fields = fields.when(display.is_some_and(|d| d.hdr.is_some()), |fields| {
                     fields.child(hdr(page, window, cx))
                 });
@@ -1154,6 +1187,10 @@ fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
 
 /// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.
 fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
+    group_with_width(id, name, LABELS)
+}
+
+fn group_with_width(id: &'static str, name: &'static str, width: gpui::Pixels) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Group)
@@ -1165,7 +1202,7 @@ fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
             div()
                 .flex()
                 .items_center()
-                .w(LABELS)
+                .w(width)
                 .min_h(px(34.))
                 .flex_none()
                 .text_color(rgb(SOFT))

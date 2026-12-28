@@ -34,6 +34,7 @@ pub use hdr::WindowsHdr;
 /// The graphics drivers on this computer, by what can be changed in them.
 #[cfg(windows)]
 pub struct GraphicsDrivers {
+    pub vrr: Option<Arc<dyn super::vrr::VrrControl>>,
     pub scaling: Vec<Box<dyn ScalingDriver>>,
     pub vibrance: Vec<Box<dyn VibranceDriver>>,
     pub sizes: Vec<Box<dyn SizeDriver>>,
@@ -62,12 +63,16 @@ pub fn drivers() -> GraphicsDrivers {
                 .map(|driver| Box::new(driver) as Box<dyn SizeDriver>),
         )
         .collect();
+    let vrr = amd
+        .clone()
+        .map(|driver| driver as Arc<dyn super::vrr::VrrControl>);
     let vibrance = nvidia
         .map(|driver| Box::new(driver) as Box<dyn VibranceDriver>)
         .into_iter()
         .chain(amd.map(|driver| Box::new(driver) as Box<dyn VibranceDriver>))
         .collect();
     GraphicsDrivers {
+        vrr,
         scaling,
         vibrance,
         sizes,
