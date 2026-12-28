@@ -99,7 +99,11 @@ fn windows_reads_the_original_program_path_and_only_the_two_saved_ids() {
     }
     let text =
         |buffer: &[u16]| String::from_utf16(buffer.split(|c| *c == 0).next().unwrap()).unwrap();
-    assert_eq!(std::path::Path::new(&text(&target)), program);
+    // Shell Link expands short names such as RUNNER~1 in the Windows temp path.
+    assert_eq!(
+        std::fs::canonicalize(text(&target)).unwrap(),
+        program.canonicalize().unwrap()
+    );
     assert_eq!(
         text(&arguments),
         format!("--launch-preset {} {}", shortcut.profile, shortcut.preset)
