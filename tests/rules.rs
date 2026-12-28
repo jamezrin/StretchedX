@@ -230,6 +230,7 @@ fn profile(name: &str, steam_app_id: Option<u32>, programs: &[&str]) -> GameProf
                     executable_name: name.into(),
                 })
                 .collect(),
+            launcher: None,
             launch: None,
             artwork: None,
         },

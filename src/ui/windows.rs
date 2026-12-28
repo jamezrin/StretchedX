@@ -138,6 +138,7 @@ pub fn system() -> System {
             crate::programs::choose(owner, steam_app_id).boxed()
         })),
         find_games: Arc::new(FoundGames::look),
+        open_launcher: Arc::new(crate::integrations::launchers::open),
         find_program: Arc::new(|game| find_program(&SteamDiscovery::standard_roots(), game)),
         find_picture: Arc::new(find_picture),
         updates: updates(),
@@ -154,6 +155,7 @@ pub fn system() -> System {
         has_tray: false,
         exe_only: false,
         find_games: Arc::new(FoundGames::look),
+        open_launcher: Arc::new(crate::integrations::launchers::open),
         find_picture: Arc::new(find_picture),
         updates: updates(),
         show_on_discord: Some(crate::integrations::discord::for_this_program()),

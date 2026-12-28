@@ -111,6 +111,11 @@ pub struct Updates {
     pub download: DownloadRelease,
 }
 
+pub type OpenLauncher = Arc<
+    dyn Fn(&crate::integrations::launchers::Target, &launch::LaunchToken) -> Result<(), AppError>
+        + Send
+        + Sync,
+>;
 pub type CreateShortcut = Arc<dyn Fn(&Path, &Shortcut) -> std::io::Result<()> + Send + Sync>;
 
 pub type FindProgram = Arc<dyn Fn(&SteamGame) -> Option<String> + Send + Sync>;
@@ -121,6 +126,7 @@ pub type FindPicture = Arc<dyn Fn(&Game, &BTreeSet<u32>) -> Option<Picture> + Se
 /// What only the system around the app can do. By default it can do nothing.
 #[derive(Clone)]
 pub struct System {
+    pub open_launcher: OpenLauncher,
     /// Starts the app at sign-in, or no longer.
     pub set_autostart: fn(bool) -> Result<(), AppError>,
     /// Whether an icon next to the clock shows that the app is there without its window.
@@ -158,6 +164,7 @@ impl Default for System {
             create_shortcut: None,
             exe_only: true,
             choose_program: None,
+            open_launcher: Arc::new(|_, _| Err(crate::integrations::launchers::unavailable())),
             find_games: Arc::new(FoundGames::default),
             find_program: Arc::new(|_| None),
             find_picture: Arc::new(|_, _| None),
@@ -476,6 +483,7 @@ impl Model {
             }
             return;
         }
+        let open = self.system.open_launcher.clone();
         if self.busy || self.removing.contains(&id) || (shortcut.is_some() && self.locked(id)) {
             self.launch_problem(
                 AppError::validation("profile_in_use", "Settings are in use."),
@@ -574,7 +582,30 @@ impl Model {
                             cx.notify();
                         });
                     }
-                    if matches!(prepared.request, Request::Steam(_)) {
+                    if matches!(prepared.request, Request::Launcher(_)) {
+                        let attempt = token.clone();
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                prepared.dispatch(|request| {
+                                    let Request::Launcher(target) = request else {
+                                        unreachable!()
+                                    };
+                                    open(&target, &attempt)
+                                })
+                            })
+                            .await;
+                        match result {
+                            Err(error) => {
+                                let _ =
+                                    this.update(cx, |model, cx| model.launch_problem(error, cx));
+                            }
+                            Ok(Some(())) if !switched => {
+                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(prepared.request, Request::Steam(_)) {
                         let _ = this.update(cx, |_, cx| {
                             prepared.dispatch(|request| {
                                 if let Request::Steam(url) = request {
@@ -1276,13 +1307,14 @@ impl Model {
         copy_from: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AppError>> {
-        self.add_program(game, copy_from, None, cx)
+        self.add_program(game, copy_from, None, None, cx)
     }
     pub(super) fn add_program(
         &mut self,
         game: NewGame,
         copy_from: Option<Uuid>,
         path: Option<std::path::PathBuf>,
+        launcher: Option<crate::integrations::launchers::Target>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AppError>> {
         let Some(status) = &self.status else {
@@ -1300,6 +1332,7 @@ impl Model {
             Err(error) => return Task::ready(Err(error)),
         };
         if profile.game.steam_app_id.is_none() {
+            profile.game.launcher = launcher.map(Box::new);
             profile.game.launch = path.map(|path| {
                 Box::new(crate::domain::profile::LaunchProgram {
                     path,

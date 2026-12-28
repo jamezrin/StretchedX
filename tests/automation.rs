@@ -163,6 +163,7 @@ fn profile(name: &str, executable: &str, id: u128) -> GameProfile {
             executable_matchers: vec![ExecutableMatcher {
                 executable_name: executable.into(),
             }],
+            launcher: None,
             launch: None,
             artwork: None,
         },

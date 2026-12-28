@@ -85,6 +85,7 @@ impl Prepared {
 
 pub enum Request {
     Steam(String),
+    Launcher(crate::integrations::launchers::Target),
     Standalone {
         profile: Box<GameProfile>,
         wrapped: bool,
@@ -95,6 +96,14 @@ impl Request {
     pub fn for_game(profile: &GameProfile, status: &crate::app::AppStatus) -> Option<Self> {
         if let Some(id) = profile.game.steam_app_id {
             return crate::integrations::steam::launch_url(id).map(Self::Steam);
+        }
+        if profile.game.launch.is_none() {
+            return profile
+                .game
+                .launcher
+                .as_deref()
+                .cloned()
+                .map(Self::Launcher);
         }
         let path = &profile.game.launch.as_ref()?.path;
         if !path.is_absolute() || !path.is_file() {

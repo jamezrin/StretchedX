@@ -881,6 +881,8 @@ done
     let mut profile = game("Example");
     let id = profile.id;
     profile.game.steam_app_id = None;
+    use stretchedx_lib::integrations::launchers::{Launcher, Target};
+    profile.game.launcher = Target::new(Launcher::HeroicEpic, "Quail").map(Box::new);
     profile.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
         path,
         arguments: vec!["wait-for-exit".into()],
@@ -1178,4 +1180,45 @@ async fn a_shortcut_saves_the_preset_before_switching_for_launch(cx: &mut TestAp
     assert_eq!(backend.count(&format!("apply:{id}")), 1);
     app.model.update(cx, |m, _| m.cancel_launch(id));
     app.until(cx, |m| !m.locked(id)).await;
+}
+
+#[gpui::test]
+async fn a_failed_launcher_restores_the_desktop_after_a_shortcut_switch(cx: &mut TestAppContext) {
+    use stretchedx_lib::integrations::launchers::{Launcher, Target, unavailable};
+    let (mut game, shortcut) = shortcut_game();
+    game.game.steam_app_id = None;
+    let target = Target::new(Launcher::Lutris, "123").unwrap();
+    game.game.launcher = Some(Box::new(target.clone()));
+    game.automation_rules.switch_before_launching = true;
+    let id = game.id;
+    let backend = FakeBackend::default();
+    let display = backend.clone();
+    let mut system = support::system();
+    system.open_launcher = std::sync::Arc::new(move |actual, _| {
+        assert_eq!(actual, &target);
+        assert_eq!(display.count(&format!("apply:{id}")), 1);
+        Err(unavailable())
+    });
+    let app = app_in(
+        tempfile::tempdir().unwrap(),
+        backend.clone(),
+        vec![game],
+        system,
+        cx,
+    );
+    app.ready(cx).await;
+    app.watch();
+    app.model.update(cx, |m, cx| m.launch_preset(shortcut, cx));
+    app.until(cx, |m| {
+        m.problem().is_some() && !m.locked(id) && !m.launching(id)
+    })
+    .await;
+    assert_eq!(app.on_disk()[0].preset_id, Some(shortcut.preset));
+    assert!(
+        backend
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("restore:"))
+    );
+    assert!(!app.folder.path().join("recovery.json").exists());
 }

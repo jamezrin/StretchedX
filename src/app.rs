@@ -302,19 +302,28 @@ impl EventSink for NoopEventSink {
 pub struct FoundGames {
     pub running: Vec<Program>,
     pub steam: Vec<SteamGame>,
+    pub installed: Vec<crate::integrations::launchers::InstalledGame>,
     /// The icons that Steam has of its games, as JPEG files, by their numbers.
     pub steam_icons: BTreeMap<u32, Vec<u8>>,
     pub errors: Vec<AppError>,
 }
 
 impl FoundGames {
-    /// Looks for programs that are running now, and for games installed with Steam.
+    /// Looks for programs that are running now, and for installed games.
     pub fn look() -> Self {
         let roots = SteamDiscovery::standard_roots();
-        let found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let mut found = Self::from_sources(SteamDiscovery::scan(&roots), programs::running);
+        let installed = crate::integrations::launchers::standard();
+        if installed.ambiguous {
+            found.errors.push(AppError::validation(
+                "ambiguous_launcher_id",
+                "More than one installation has the same launcher ID.",
+            ));
+        }
         let app_ids = found.steam.iter().map(|game| game.app_id);
         let steam_icons = app_ids.filter_map(|id| Some((id, find_icon(&roots, id)?)));
         Self {
+            installed: installed.games,
             steam_icons: steam_icons.collect(),
             ..found
         }
