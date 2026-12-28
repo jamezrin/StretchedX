@@ -1455,3 +1455,51 @@ async fn a_game_cannot_switch_early_without_monitoring(cx: &mut TestAppContext) 
         .await;
     assert_eq!(cx.opened_url(), None);
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn pausing_after_a_direct_launch_does_not_offer_to_start_a_second_copy(
+    cx: &mut TestAppContext,
+) {
+    use stretchedx_lib::{domain::profile::LaunchProgram, settings::PauseChoice};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("game");
+    std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+    let mut game = game("Arena");
+    let id = game.id;
+    game.game.steam_app_id = None;
+    game.game.launch = Some(Box::new(LaunchProgram {
+        path,
+        arguments: vec![
+            "-c".into(),
+            "echo start >> starts; for i in 1 2 3 4 5; do [ -f done ] && exit; /bin/sleep 1; done"
+                .into(),
+        ],
+    }));
+    game.automation_rules.switch_before_launching = true;
+    let screen = open(backend(vec![main_monitor()]), vec![game], cx).await;
+    screen.watch();
+    screen.window(cx).press("launch-game");
+    screen
+        .wait(cx, |_| temp.path().join("starts").exists())
+        .await;
+    assert!(screen.window(cx).has("cancel-launch"));
+    screen.programs.start("game.exe");
+    screen
+        .until(cx, |m| m.running().contains(&id) && !m.launching(id))
+        .await;
+    screen
+        .model
+        .update(cx, |m, cx| m.set_pause(Some(PauseChoice::Indefinite), cx));
+    screen.until(cx, |m| !m.locked(id)).await;
+    assert!(screen.window(cx).says_exactly("Running"));
+    screen.window(cx).press("launch-game");
+    std::fs::write(temp.path().join("done"), "").unwrap();
+    screen
+        .until(cx, |m| !m.playing(id) && !m.launching(id))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("starts")).unwrap(),
+        "start\n"
+    );
+}

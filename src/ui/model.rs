@@ -351,7 +351,8 @@ impl Model {
     }
 
     pub fn playing(&self, id: Uuid) -> bool {
-        self.running.contains(&id) || self.children.contains(&id)
+        self.running.contains(&id)
+            || (self.children.contains(&id) && !self.preparing.contains_key(&id))
     }
 
     pub fn cancelling_available(&self, id: Uuid) -> bool {
@@ -437,14 +438,19 @@ impl Model {
                                         let _ = child.wait();
                                         let _ = tx.send(());
                                     });
-                                    // A launcher may exit long before the game appears.
-                                    if !switched {
-                                        let _ = this.update(cx, |model, cx| {
-                                            model.children.insert(id);
-                                            cx.notify();
-                                        });
-                                        let _ = rx.await;
-                                    }
+                                    // The child and the display switch have independent lifetimes.
+                                    let _ = this.update(cx, |model, cx| {
+                                        model.children.insert(id);
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            let _ = rx.await;
+                                            let _ = this.update(cx, |model, cx| {
+                                                model.children.remove(&id);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    });
                                 }
                                 Ok(None) => {}
                                 Err(error) => {
@@ -461,7 +467,6 @@ impl Model {
             let _ = this.update(cx, |model, cx| {
                 model.preparing.remove(&id);
                 model.launching.remove(&id);
-                model.children.remove(&id);
                 cx.notify();
             });
         })
@@ -657,8 +662,7 @@ impl Model {
         match event {
             AppEvent::Activity(_) => {}
             AppEvent::Status(status) => {
-                self.running
-                    .retain(|id| status.active_profile_ids.contains(id));
+                self.running.clone_from(&status.running_profile_ids);
                 let screen_changed = self
                     .status
                     .replace(status)

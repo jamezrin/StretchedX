@@ -152,7 +152,23 @@ impl<B: DisplayBackend> AutomationEngine<B> {
     ) -> AutomationEvent {
         let needs_focus = follows_front && profile.automation_rules.only_in_front;
         let id = profile.id;
-        let event = self.activate(profile, BTreeSet::new()).await;
+        // The service only admits a retained layer for this same game. Its
+        // original desktop is still journaled and its settings are locked.
+        let event = if self.layers.is_empty() {
+            self.activate(profile, BTreeSet::new()).await
+        } else if matches!(self.layers.as_slice(), [layer] if layer.profile_id == id && layer.matching_process_ids.is_empty())
+            && self.pending.is_none()
+        {
+            AutomationEvent::Applied {
+                profile_id: id,
+                process_ids: BTreeSet::new(),
+            }
+        } else {
+            return AutomationEvent::ApplyFailed {
+                profile_id: id,
+                error: AppError::validation("display_change_active", "A display change is active."),
+            };
+        };
         if matches!(event, AutomationEvent::Applied { .. }) {
             self.pending = Some(PendingLaunch {
                 id,
@@ -331,21 +347,10 @@ impl<B: DisplayBackend> AutomationEngine<B> {
                 return events;
             }
             let pids = &matches[&id];
-            if !activation_ids.is_empty() {
-                self.end_launch();
-                let restored = self.restore_top_layer().await;
-                let failed = matches!(restored, AutomationEvent::Critical { .. });
-                events.push(restored);
-                if failed {
-                    return events;
-                }
-            } else if pids.is_empty()
-                || (pending.needs_focus && is_in_front(pids, snapshot.in_front) != Some(true))
+            if !pids.is_empty()
+                && (!pending.needs_focus || is_in_front(pids, snapshot.in_front) == Some(true))
             {
-                self.previous_matches = matches;
-                return events;
-            } else {
-                // Only one of adoption and cancellation can win.
+                // Adopt first so a game in the same poll can layer on top of this one.
                 if !pending.token.finish() {
                     return events;
                 }
@@ -355,6 +360,17 @@ impl<B: DisplayBackend> AutomationEngine<B> {
                     profile_id: id,
                     process_ids: pids.clone(),
                 });
+            } else if activation_ids.is_empty() {
+                self.previous_matches = matches;
+                return events;
+            } else {
+                self.end_launch();
+                let restored = self.restore_top_layer().await;
+                let failed = matches!(restored, AutomationEvent::Critical { .. });
+                events.push(restored);
+                if failed {
+                    return events;
+                }
             }
         }
         while self.top_layer_is_ready_to_restore(&snapshot, !activation_ids.is_empty()) {

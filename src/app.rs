@@ -220,6 +220,7 @@ pub struct AppStatus {
     pub automation_paused: bool,
     /// Separate from recovery and tests. Resuming must never clear either safety stop.
     pub user_pause: Option<Pause>,
+    pub running_profile_ids: BTreeSet<Uuid>,
     pub pending_launch: Option<Uuid>,
     pub active_profile_ids: BTreeSet<Uuid>,
     pub recovery: RecoveryState,
@@ -338,6 +339,7 @@ impl FoundGames {
 
 struct RuntimeStatus {
     automation_paused: bool,
+    running_profile_ids: BTreeSet<Uuid>,
     pending_launch: Option<Uuid>,
     active_profile_ids: BTreeSet<Uuid>,
     recovery: RecoveryState,
@@ -556,6 +558,7 @@ impl AppService {
                 settings: RwLock::new(settings),
                 status: RwLock::new(RuntimeStatus {
                     automation_paused,
+                    running_profile_ids: BTreeSet::new(),
                     pending_launch: None,
                     active_profile_ids: BTreeSet::new(),
                     recovery: recovery_state,
@@ -598,6 +601,7 @@ impl AppService {
             capabilities: self.inner.backend.can().clone(),
             has_alternative: self.inner.backend.has_alternative(),
             automation_paused: status.automation_paused,
+            running_profile_ids: status.running_profile_ids.clone(),
             pending_launch: status.pending_launch,
             active_profile_ids: status.active_profile_ids.clone(),
             recovery: status.recovery.clone(),
@@ -1093,6 +1097,7 @@ impl AppService {
     async fn restart_automation(&self, reason: RestoreReason) -> Result<(), AppError> {
         {
             let mut status = self.inner.status.write().await;
+            status.running_profile_ids.clear();
             status.active_profile_ids.clear();
             status.recovery = RecoveryState::None;
             status.restore_failed = false;
@@ -1134,6 +1139,7 @@ impl AppService {
 
     async fn set_recovery_failure(&self, error: AppError) {
         let mut status = self.inner.status.write().await;
+        status.running_profile_ids.clear();
         status.active_profile_ids.clear();
         status.test_seconds_remaining = None;
         status.automation_paused = true;
@@ -1162,13 +1168,21 @@ impl AppService {
         if !switched || token.ended() {
             return Ok(prepared);
         }
+        let journal = RecoveryJournal::new(self.inner.paths.recovery_path()).load()?;
+        let idle = status.active_profile_ids.is_empty()
+            && matches!(status.recovery, RecoveryState::None)
+            && journal.is_none();
+        let retained = status.active_profile_ids.len() == 1
+            && status.active_profile_ids.contains(&id)
+            && status.running_profile_ids.is_empty()
+            && status.pending_launch.is_none()
+            && !game.automation_rules.restore_on_final_process_exit
+            && matches!(status.recovery, RecoveryState::Active { .. })
+            && journal.is_some();
         if status.automation_paused
-            || !status.active_profile_ids.is_empty()
-            || !matches!(status.recovery, RecoveryState::None)
+            || status.restore_failed
             || self.inner.active_change.lock().await.is_some()
-            || RecoveryJournal::new(self.inner.paths.recovery_path())
-                .load()?
-                .is_some()
+            || !(idle || retained)
         {
             return Err(AppError::validation(
                 "display_change_active",
@@ -1287,6 +1301,15 @@ impl AppService {
         {
             let mut status = self.inner.status.write().await;
             status.pending_launch = engine.pending().map(|pending| pending.id);
+            status.running_profile_ids = engine
+                .active_layers()
+                .iter()
+                .filter(|layer| {
+                    !layer.matching_process_ids.is_empty()
+                        && Some(layer.profile_id) != status.pending_launch
+                })
+                .map(|layer| layer.profile_id)
+                .collect();
             status.active_profile_ids = active_ids;
             match RecoveryJournal::new(self.inner.paths.recovery_path()).load() {
                 Ok(Some(snapshot)) => {
