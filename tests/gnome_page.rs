@@ -408,3 +408,29 @@ async fn copying_checks_the_refresh_rate_at_the_size_the_game_uses(cx: &mut Test
         assert_eq!(model.copy_sources().collect::<Vec<_>>(), [&source]);
     });
 }
+
+#[gpui::test]
+async fn persistent_switching_needs_its_own_confirmation(cx: &mut TestAppContext) {
+    let mut backend = either();
+    let alternative = backend.alternative.as_mut().unwrap();
+    alternative.descriptor = descriptor(BackendKind::Plasma);
+    alternative
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .other_monitors_off = false;
+    let screen = open_with(linux(), backend, vec![rust()], cx).await;
+    let mut view = screen.window(cx);
+    view.press("settings");
+    view.press("switch-desktop");
+    assert!(view.says("KDE saves display changes to disk"));
+    view.keys("escape");
+    assert!(!view.has("run-unseen"));
+    view.press("switch-desktop");
+    view.press("confirm-switch");
+    let mut view = screen.see(cx, |view| view.has("run-unseen")).await;
+    assert_eq!(saved(&screen)["switchPlasma"], true);
+    assert_eq!(saved(&screen)["switchDesktop"], false);
+    view.press("switch-desktop");
+    screen.see(cx, |view| !view.has("run-unseen")).await;
+}

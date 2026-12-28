@@ -84,6 +84,8 @@ pub enum About {
     Test,
     Removal(Uuid),
     OtherMonitors,
+    PersistentSwitch,
+    ManualRepair,
     Stretching,
     Licences,
 }
@@ -124,6 +126,9 @@ impl Shell {
             About::UnlistedSize => self.unlisted_size(question, cx).into_any_element(),
             About::Test => self.test_question(question, cx).into_any_element(),
             About::Removal(id) => self.removal(question, id, cx).into_any_element(),
+            About::PersistentSwitch | About::ManualRepair => {
+                persistent_question(question, cx).into_any_element()
+            }
             About::OtherMonitors => other_monitors(question, cx).into_any_element(),
             About::Stretching => stretching(question, self.model.read(cx), cx).into_any_element(),
             About::Licences => licences(question, cx).into_any_element(),
@@ -253,7 +258,68 @@ impl Shell {
     }
 }
 
-/// What to do about a saved desktop that belongs to other monitors.
+fn persistent_question(question: &Question, cx: &Context<Shell>) -> Stateful<Div> {
+    let repair = question.about == About::ManualRepair;
+    let cancel = question
+        .first(answer("cancel-switch", "Cancel"), true)
+        .press(
+            true,
+            cx.listener(|shell, _, window, cx| shell.close_dialog(window, cx)),
+        );
+    let mut answers = vec![cancel];
+    if repair {
+        answers.push(answer("keep-desktop", "Keep current settings").press(
+            true,
+            cx.listener(|shell, _, window, cx| {
+                shell.close_dialog(window, cx);
+                shell.model.update(cx, Model::keep_desktop);
+            }),
+        ));
+    }
+    let (title, description, action) = if repair {
+        (
+            "Replace your current settings?",
+            crate::words::MANUAL_REPAIR,
+            "Restore saved settings",
+        )
+    } else {
+        (
+            "Switch my monitor for games?",
+            crate::words::PERSISTENCE_WARNING,
+            "Turn on switching",
+        )
+    };
+    answers.push(
+        primary("confirm-switch", action)
+            .px(px(14.))
+            .py(px(9.))
+            .press(
+                true,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.close_dialog(window, cx);
+                    if repair {
+                        shell.model.update(cx, Model::replace_repaired_desktop);
+                    } else {
+                        shell.model.update(cx, |model, cx| {
+                            model.change_settings(
+                                |s| crate::settings::Switching::Persistent.set(s, true),
+                                cx,
+                            )
+                        });
+                    }
+                }),
+            ),
+    );
+    ask(
+        question,
+        title,
+        text!(id = "persistent-warning", description),
+        answers,
+    )
+    .role(Role::AlertDialog)
+    .aria_description(description)
+}
+
 fn other_monitors(question: &Question, cx: &Context<Shell>) -> impl IntoElement + use<> {
     const ABOUT: &str = "Some saved settings are unavailable. Check that the same monitors are connected and still support those settings, then try again or keep your screen as it is.";
     let again = primary("restore-again", "Try again").px(px(14.)).py(px(9.));

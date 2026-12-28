@@ -1171,6 +1171,14 @@ impl Model {
         self.then(cx, work, Self::restored);
     }
 
+    pub fn replace_repaired_desktop(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let work = ask(&self.runtime, async move {
+            service.replace_repaired_desktop().await
+        });
+        self.then(cx, work, Self::restored);
+    }
+
     /// Leaves the screen as it is, because the saved desktop does not fit it any more.
     pub fn keep_desktop(&mut self, cx: &mut Context<Self>) {
         let service = self.service.clone();

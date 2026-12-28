@@ -79,7 +79,16 @@ fn saved_arguments(id: u32) -> Option<Vec<String>> {
         Err(_) => return None,
     };
     settings.validate().ok()?;
-    if settings.switch_desktop {
+    use crate::settings::Switching;
+    let switching = if crate::backend::plasma::on_kde() {
+        Switching::Persistent
+    } else {
+        Switching::Temporary
+    };
+    if switching.enabled(&settings)
+        && std::fs::File::open(switching.lock_path(paths.settings_path()))
+            .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    {
         return Some(vec![]);
     }
     let config: AppConfigV1 =

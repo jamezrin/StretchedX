@@ -39,8 +39,13 @@ pub async fn switch(
     };
 
     if let Err(restore_error) = backend.restore(&before).await {
+        let code = if crate::backend::choice::deferred(&restore_error).is_some() {
+            restore_error.code()
+        } else {
+            DESKTOP_NOT_BACK
+        };
         let error = AppError::backend(
-            DESKTOP_NOT_BACK,
+            code,
             format!(
                 "Applying the profile failed ({apply_error}); restoring the captured display state also failed ({restore_error})."
             ),
@@ -73,6 +78,15 @@ async fn prepare(
 ) -> Result<DisplaySnapshot, AppError> {
     profile.validate(&backend.capabilities().await?)?;
     let before = backend.snapshot(profile).await?;
+    if before.backend_id == crate::backend::choice::PERSISTENT_ID
+        && let Some(previous) = beneath.last()
+        && previous.payload.get("expected") != before.payload.get("original")
+    {
+        return Err(AppError::validation(
+            "desktop_repaired",
+            "The monitor settings changed during the game.",
+        ));
+    }
     if let Some(all) = undoing_all(beneath.iter().copied().chain([&before])) {
         journal.write(&all)?;
     }
@@ -85,6 +99,9 @@ pub fn undoing_all<'a>(
 ) -> Option<DisplaySnapshot> {
     let mut baseline = snapshots.next()?.clone();
     for later in snapshots {
+        if baseline.backend_id == crate::backend::choice::PERSISTENT_ID {
+            baseline.payload["expected"] = later.payload["expected"].clone();
+        }
         baseline.also_undo_driver_scaling_of(later);
         baseline.also_undo_driver_vibrance_of(later);
         baseline.also_undo_hdr_of(later);

@@ -17,10 +17,12 @@ fn steam_reads_each_saved_shape_and_preserves_the_original_command() {
     let script = root.path().join("gamescope");
     fs::write(&script,format!("#!/bin/sh\nif [ \"$1\" = --help ]; then echo '{GAMESCOPE_HELP}'; else printf '%s\\n' \"$@\"; fi")).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let run = || {
+    let launch = |desktop: &str| {
         let result = Command::new(env!("CARGO_BIN_EXE_stretchedx"))
             .env("XDG_CONFIG_HOME", root.path())
             .env("PATH", root.path())
+            .env("XDG_CURRENT_DESKTOP", desktop)
+            .env("XDG_SESSION_TYPE", "wayland")
             .args([
                 "launch",
                 "--steam-app-id",
@@ -36,6 +38,7 @@ fn steam_reads_each_saved_shape_and_preserves_the_original_command() {
         assert!(result.status.success());
         String::from_utf8(result.stdout).unwrap()
     };
+    let run = || launch("GNOME");
     let mut game = profile(Uuid::new_v4(), "game");
     game.enabled = false;
     game.game.executable_matchers.clear();
@@ -50,7 +53,17 @@ fn steam_reads_each_saved_shape_and_preserves_the_original_command() {
         assert_eq!(fs::read(paths.profiles_path()).unwrap(), data);
     }
     fs::write(paths.settings_path(), r#"{"switchDesktop":true}"#).unwrap();
+    assert!(launch("KDE").starts_with("-w\n"));
+    let native = fs::File::create(paths.settings_path().with_file_name("temporary.lock")).unwrap();
+    native.try_lock().unwrap();
+    assert!(launch("KDE").starts_with("-w\n"));
     assert_eq!(run(), "two words --updated $HOME\n");
+    fs::write(paths.settings_path(), r#"{"switchPlasma":true}"#).unwrap();
+    assert!(launch("KDE").starts_with("-w\n"));
+    let plasma = fs::File::create(paths.settings_path().with_file_name("persistent.lock")).unwrap();
+    plasma.try_lock().unwrap();
+    assert_eq!(launch("KDE"), "two words --updated $HOME\n");
+    assert!(run().starts_with("-w\n"));
     fs::remove_file(paths.settings_path()).unwrap();
     fs::remove_file(&script).unwrap();
     assert_eq!(run(), "two words --updated $HOME\n");

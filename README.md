@@ -1,6 +1,6 @@
 # Stretched X
 
-Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it runs games through Gamescope, either directly or through Steam, and leaves your desktop alone. On GNOME it can switch your monitor instead, if you ask it to.
+Stretched X keeps a screen setup for each of your PC games, from any launcher. On Windows it switches your monitor when a game starts and puts your desktop back when the game closes. On Linux it runs games through Gamescope, either directly or through Steam, and leaves your desktop alone. On GNOME or KDE Plasma Wayland it can switch your monitor instead, if you ask it to.
 
 ![The page of a game, with a picture of how it will look on the monitor](docs/design/app-window.png)
 
@@ -12,10 +12,11 @@ The picture was taken on Linux with a pretend monitor and pretend games. On Wind
 | --- | --- | --- |
 | Windows 10 and 11 | Release target | Reads, changes and restores the monitor setup through Windows' own DisplayConfig. Switching for a game and restoring afterwards work on the one PC tested so far. |
 | Current Linux, on Wayland or X11 | Release target | Finds your Steam games and prepares Gamescope launch options. |
+| KDE Plasma 6 on Wayland | Experimental, separate opt-in | Switches listed modes through KScreen. KDE saves changes across sessions. Tested with fake tools only. |
 | GNOME, on Linux | Experimental, off until you turn it on | Changes and restores the monitor setup through GNOME's own display settings. Tried on virtual monitors only. |
 | macOS | Not supported | |
 
-Not part of it: switching the monitor on other Linux desktops than GNOME, HDR on Linux, VRR, adding new sizes to a monitor on Linux, and editing Steam's `localconfig.vdf`.
+Not part of it: switching the monitor on Linux desktops other than GNOME and Plasma Wayland, HDR on Linux, VRR, adding new sizes to a monitor on Linux, and editing Steam's `localconfig.vdf`.
 
 ## Install
 
@@ -85,11 +86,11 @@ The new game gets its own copy of the monitor, sizes, refresh rate and scaling. 
 
 Select **Launch game** on its page. Steam games open through Steam. For other games, use **Choose program** if you have only told Stretched X which program to watch. **Change program** changes what starts. **Add argument** adds one argument at a time. Spaces stay inside the argument, so omit shell quotes. The game starts in its program’s folder.
 
-On Windows and with GNOME monitor switching, the usual rules still decide when to switch and restore. Pausing switching leaves Gamescope alone. On Linux choose a native executable or an executable script for a standalone game. Steam handles Proton for Steam games.
+On Windows and with GNOME or Plasma monitor switching, the usual rules still decide when to switch and restore. Pausing switching leaves Gamescope alone. On Linux choose a native executable or an executable script for a standalone game. Steam handles Proton for Steam games.
 
 ## Preview a display test
 
-On Windows or when switching monitors on GNOME, choose **Preview** beside **Test for 15 seconds**. The [comparison](docs/design/preset-preview.png) shows the active preset, the monitor’s last reported settings and what the game requests. A dash means there is no corresponding desktop setting or its value is unknown. The monitor or driver may choose a different result.
+On Windows or when switching monitors on GNOME or Plasma, choose **Preview** beside **Test for 15 seconds**. The [comparison](docs/design/preset-preview.png) shows the active preset, the monitor’s last reported settings and what the game requests. A dash means there is no corresponding desktop setting or its value is unknown. The monitor or driver may choose a different result.
 
 Opening the preview leaves the desktop alone. Choose **Close** or press Escape to return, or start the usual 15-second test from the preview.
 
@@ -154,15 +155,23 @@ Games you prepared for Gamescope are kept. They only need a program and a monito
 
 GNOME never writes these changes down, so signing out always ends them too. See [GNOME](docs/testing/linux-gnome.md) for the details.
 
+## Linux on KDE Plasma 6 Wayland
+
+Gamescope is the default. To try monitor switching, open **Settings → Switch my monitor for games** and read the [confirmation](docs/design/plasma-switching.png). **Cancel** or Escape leaves Gamescope selected. Choosing monitor switching on GNOME gives no permission on Plasma.
+
+**KDE saves changes to disk. A game’s resolution can survive signing out or a crash.** Keep Stretched X running while you play. Choose a monitor, a listed size and a refresh rate, then try **Test for 15 seconds**. The scale, rotation, positions and other monitors stay as they are. The option needs a compatible `kscreen-doctor`, a unique readable monitor identity on each connected port and a layout without mirroring or overlap. Use Gamescope if the option is missing.
+
+Reopen Stretched X in Plasma to try recovery. If your monitors are missing, reconnect them to their original ports and choose **Restore desktop**. Check that KScreen is installed. While recovery waits, Gamescope remains available and further monitor switches stop. To fix the screen yourself, open **System Settings → Display & Monitor → Display Configuration**, select the monitor, choose its usual resolution and refresh rate and apply. If the mode differs from both saved modes, **Restore desktop** lets you keep the current settings or restore the saved ones.
+
 ## How it behaves
 
 - **Every change saves itself.** It counts from the game's next start. While a game's settings are on, they are locked. A game that has them only in front can be changed once your desktop is back because you went to another window, and that counts when you go back to it.
 - **Pause one game.** To leave one game out, right-click it and choose **Pause game**, or select that on its page. It keeps its settings, and **Resume game** brings it back from its next start.
 - **Pause all games.** Open the Stretched X menu or the Windows tray menu and choose **Pause for 15 minutes**, **Pause for 1 hour** or **Pause until resumed**. Stretched X restores the desktop and keeps each game’s settings. The title bar shows when switching will resume. The pause survives a restart. Choose **Resume all games** to end it early. When switching resumes, games already open can switch too. A game you explicitly restored stays on desktop settings until its next start.
-- **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. If other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
+- **Restore desktop** appears in the title bar while a game's settings are on, and is also in the menu and the tray. After it, the running game is left alone until you start it again. Outside Plasma recovery, if other monitors are connected than before the game, Stretched X asks whether to try again or keep your screen as it is.
 - **Closing the window** hides it on Windows and frees most of its memory; the icon next to the clock stays. You can turn that off in **Settings**, where you can also start Stretched X with Windows. At sign-in it always starts in the tray; **Start minimised** makes it do the same when you start it yourself, and starting it again shows the window. On Linux closing quits, unless you switch your monitor and ask it to keep running.
 - **Opening it again** shows the window that is already there. There is never a second copy.
-- **After a crash** your desktop is restored at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X refuses to quit.
+- **After a crash** Stretched X tries to restore your desktop at the next start, and a notification says so. Before each switch the old setup is written to `recovery.json`, which is only deleted once your desktop is back. If restoring fails, switching stops until it works, and Stretched X may refuse to quit. Deferred Plasma recovery lets you quit and keeps the file for the next start.
 - **Settings → Switching history** shows the last 50 events while Stretched X runs, newest first. When you use monitor switching, you can see which games it detected, when it changed the screen or put it back, and what happened with the graphics driver. **Clear history** removes the entries. They also disappear when you quit.
 - **Settings → Show my game on Discord** lets others see, for example, `Rust with Stretched X`, the size you play at and the game's cover from Steam, while a game's settings are on. Other games get the Stretched X icon. It is an entry of its own, so what Discord shows about the game itself stays. Discord decides which of them comes first. It is off by default, and is only there where Stretched X switches the monitor.
 - **If something goes wrong,** **Settings** has **Copy diagnostics** and **Open logs folder**.
@@ -187,7 +196,7 @@ src/app.rs         the service: one change at a time, saving, recovery, tests
   automation/      which game is running, and what to switch for it
   switching.rs     saving the desktop, switching, and undoing a switch that failed
   launch.rs        Steam wrapper and standalone game launches
-  backend/         Windows DisplayConfig; GNOME's display settings; Gamescope launch options
+  backend/         Windows DisplayConfig; GNOME and Plasma display settings; Gamescope launch options
     scaling.rs     the seam for driver scaling, with an adapter each for NVIDIA and AMD
     sizes.rs       the seam for adding sizes to the driver, with an adapter each for NVIDIA and AMD
     hdr.rs         saves and restores the HDR setting for each monitor
@@ -234,6 +243,7 @@ Stretched X is free software: you can redistribute it and change it under the te
 - [Windows DisplayConfig hardware checklist](docs/testing/windows-displayconfig.md)
 - [Linux and Gamescope](docs/testing/linux-gamescope.md)
 - [Switching on GNOME](docs/testing/linux-gnome.md)
+- [Switching on Plasma Wayland](docs/testing/linux-plasma.md)
 - [Third-party licences](THIRD-PARTY-LICENCES.md)
 - [The website](website/README.md)
 - From v0.1, before the move to GPUI: [design](docs/superpowers/specs/2026-08-26-v0.1-design.md), [plan](docs/superpowers/plans/2026-08-26-v0.1.md) and [verification](docs/testing/v0.1-verification.md)
