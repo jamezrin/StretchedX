@@ -236,6 +236,9 @@ pub struct DisplaySettings {
     /// Whether to turn HDR on or off for this preset. None leaves the monitor alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<bool>,
+    /// None keeps the existing refresh policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<bool>,
     /// Keep the scale of the desktop while this game's settings are on. A game then sees fewer
     /// pixels than its size on a scaled desktop, but everything next to it stays as large.
     #[serde(default)]
@@ -385,6 +388,7 @@ mod tests {
                     use_driver_scaling: false,
                     color_vibrance: None,
                     hdr: None,
+                    vrr: None,
                     keep_desktop_scale: false,
                     turn_off_other_monitors: false,
                 },

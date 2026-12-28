@@ -14,6 +14,7 @@ mod linux_displays;
 pub mod scaling;
 pub mod sizes;
 pub mod vibrance;
+pub mod vrr;
 pub mod windows;
 
 /// A successful driver write, without the device path or vendor-specific setting.

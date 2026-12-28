@@ -132,6 +132,7 @@ fn native_settings(native: &str, hertz: Option<u32>) -> DisplaySettings {
         use_driver_scaling: false,
         color_vibrance: None,
         hdr: None,
+        vrr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -164,6 +165,7 @@ fn display(id: &str, native: &str, modes: &[DisplayMode], current: DisplayMode) 
         vibrance_driver: None,
         size_driver: None,
         hdr: None,
+        vrr: None,
     }
 }
 

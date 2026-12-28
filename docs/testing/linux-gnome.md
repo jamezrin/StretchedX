@@ -69,3 +69,11 @@ None of this has been done yet. Write down the GNOME version, the graphics card,
 - [ ] Stretched X starts at sign-in, without a window, and switches for a game.
 - [ ] Unplugging a monitor during a game, and plugging it in again.
 - [ ] Killing Stretched X during a game, then starting it again.
+
+## Variable refresh rate per preset
+
+**Not run on hardware.** Use a GNOME session already offering variable refresh. Record the GNOME version, monitor and graphics driver.
+
+- [ ] At the same size and rate, check **On**, **Off** and **Keep current** against GNOME's selected mode. Try a size without a variable mode and a system default rate. Check that no experimental features or permanent settings change.
+- [ ] Separately check the monitor's live refresh counter while varying frame rate within its adaptive range.
+- [ ] Check the original variant, scale and layout after timeout, manual restore, game exit and recovery after interruption. When only the original variant disappears, expect the same size and rate with a warning. A missing size or rate must leave recovery pending.

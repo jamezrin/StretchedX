@@ -50,6 +50,7 @@ fn stretch_settings() -> DisplaySettings {
         use_driver_scaling: false,
         color_vibrance: None,
         hdr: None,
+        vrr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }

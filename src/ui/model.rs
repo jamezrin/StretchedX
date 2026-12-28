@@ -823,6 +823,7 @@ impl Model {
             }
             AppEvent::DriverScaling(error)
             | AppEvent::DriverSize(error)
+            | AppEvent::Vrr(error)
             | AppEvent::DriverVibrance(error) => {
                 self.report(error, Origin::Driver, cx);
             }
