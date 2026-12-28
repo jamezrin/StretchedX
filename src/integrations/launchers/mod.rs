@@ -147,6 +147,19 @@ impl Target {
 
 // Product codes and launch IDs from Steam ROM Manager's battle-net.parser.ts.
 const BATTLE: &[(&str, &str, &str)] = &[
+    ("auks", "AUKS", "Call of Duty"),
+    ("odin", "ODIN", "Call of Duty: Modern Warfare"),
+    ("viper", "VIPR", "Call of Duty: Black Ops 4"),
+    ("zeus", "ZEUS", "Call of Duty: Black Ops Cold War"),
+    ("fore", "FORE", "Call of Duty: Vanguard"),
+    (
+        "lazr",
+        "LAZR",
+        "Call of Duty: Modern Warfare 2 Campaign Remastered",
+    ),
+    ("anbs", "ANBS", "Diablo Immortal"),
+    ("wlby", "WLBY", "Crash Bandicoot 4"),
+    ("rtro", "RTRO", "Blizzard Arcade Collection"),
     ("d3", "D3", "Diablo III"),
     ("pro", "Pro", "Overwatch 2"),
     ("fenris", "Fen", "Diablo IV"),
@@ -163,7 +176,7 @@ const BATTLE: &[(&str, &str, &str)] = &[
 pub struct InstalledGame {
     pub target: Target,
     pub name: String,
-    pub directory: PathBuf,
+    pub directory: Option<PathBuf>,
     pub program: Option<String>,
 }
 
@@ -192,6 +205,19 @@ fn directory(path: &Path) -> bool {
         && !path.to_string_lossy().starts_with("//")
         && !path.components().any(|part| part == Component::ParentDir)
         && path.is_dir()
+}
+
+// Legendary stores some relative paths with a leading separator. Never
+// interpret them as an absolute path, even if the file exists elsewhere.
+fn epic_program(dir: &Path, record: &Value) -> Option<Option<String>> {
+    let Some(raw) = record.as_str() else {
+        return Some(None);
+    };
+    let raw = raw.trim_start_matches(['/', '\\']);
+    if raw.split(['/', '\\']).any(|part| part == "..") || raw.contains(':') {
+        return None;
+    }
+    Some(verified(dir, raw))
 }
 
 fn verified(dir: &Path, raw: &str) -> Option<String> {
@@ -225,15 +251,22 @@ fn candidate(
     dir: &Path,
     program: Option<String>,
 ) -> Option<InstalledGame> {
-    let name = name.trim();
-    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) || !directory(dir)
+    let folder = if dir.as_os_str().is_empty() && matches!(target.provider, Lutris | LutrisFlatpak)
     {
+        None
+    } else if directory(dir) {
+        Some(dir.to_owned())
+    } else {
+        return None;
+    };
+    let name = name.trim();
+    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
         return None;
     }
     Some(InstalledGame {
         target,
         name: name.to_owned(),
-        directory: dir.to_owned(),
+        directory: folder,
         program,
     })
 }
@@ -353,17 +386,41 @@ pub fn open(target: &Target) -> Result<(), crate::error::AppError> {
             {
                 return Err(unavailable());
             }
-            (name, args)
+            (PathBuf::from(name), args)
         }
         _ => return Err(unavailable()),
     };
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .spawn()
-        .map_err(|_| unavailable())?;
-    // The launcher may stay open long after the game ends.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    let start = |args: &[String]| {
+        let child = std::process::Command::new(&program)
+            .args(args)
+            .spawn()
+            .map_err(|_| unavailable())?;
+        // Windows releases the handle on drop. Unix needs to reap the child,
+        // which may outlive the game, independently of launch readiness.
+        #[cfg(windows)]
+        drop(child);
+        #[cfg(not(windows))]
+        std::thread::spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+        });
+        Ok(())
+    };
+    #[cfg(windows)]
+    if target.provider == BattleNet {
+        return windows::launch_battle(
+            || {
+                crate::process::windows_processes()
+                    .map(|list| {
+                        list.iter()
+                            .filter(|p| p.executable.eq_ignore_ascii_case("Battle.net.exe"))
+                            .count()
+                    })
+                    .map_err(|_| unavailable())
+            },
+            |launch| start(if launch { &args } else { &[] }),
+            std::thread::sleep,
+        );
+    }
+    start(&args)
 }

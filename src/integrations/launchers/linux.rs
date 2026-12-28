@@ -49,12 +49,12 @@ fn heroic(root: &Path, epic: Launcher, gog: Launcher, games: &mut Vec<InstalledG
             if !directory(dir) {
                 return None;
             }
-            let file = verified(dir, record["executable"].as_str()?)?;
+            let file = epic_program(dir, &record["executable"])?;
             candidate(
                 Target::new(epic, id)?,
                 record["title"].as_str()?,
                 dir,
-                watched(file),
+                file.and_then(watched),
             )
         }));
     }
@@ -92,9 +92,7 @@ fn heroic(root: &Path, epic: Launcher, gog: Launcher, games: &mut Vec<InstalledG
 }
 
 fn incomplete(record: &Value) -> bool {
-    record["is_dlc"] == true
-        || record["needs_verification"] == true
-        || record["is_installed"] == false
+    record["is_dlc"] == true || record["is_installed"] == false
 }
 
 fn watched(file: String) -> Option<String> {
@@ -152,7 +150,7 @@ fn lutris(path: &Path, provider: Launcher) -> Option<Vec<InstalledGame>> {
         return None;
     }
     let mut query = db
-        .prepare("SELECT id,name,directory,executable FROM games WHERE installed=1 LIMIT 4096")
+        .prepare("SELECT id,name,coalesce(directory,'') FROM games WHERE installed=1 LIMIT 4096")
         .ok()?;
     let mut rows = query.query([]).ok()?;
     let mut games = Vec::new();
@@ -165,18 +163,13 @@ fn lutris(path: &Path, provider: Launcher) -> Option<Vec<InstalledGame>> {
             continue;
         };
         let dir = Path::new(&folder);
-        if !directory(dir) {
-            continue;
-        }
+
         let Some(target) = Target::new(provider, &id.to_string()) else {
             continue;
         };
-        let program = row
-            .get::<_, String>(3)
-            .ok()
-            .and_then(|path| verified(dir, &path))
-            .and_then(watched);
-        if let Some(game) = candidate(target, &name, dir, program) {
+        // Lutris saves game.exe in runner-specific YAML, not in games.executable.
+        // Manually added games can have no directory at all.
+        if let Some(game) = candidate(target, &name, dir, None) {
             games.push(game)
         }
     }

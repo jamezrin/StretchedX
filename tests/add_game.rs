@@ -891,7 +891,7 @@ async fn keyboard_selection_keeps_the_launcher_when_correcting_a_conflict(cx: &m
         .push(InstalledGame {
             name: "Summer".into(),
             program: Some("SHARED.exe".into()),
-            directory: "unused".into(),
+            directory: Some("unused".into()),
             target: target.clone(),
         });
     let mut first = profile(Uuid::new_v4(), "shared.exe");

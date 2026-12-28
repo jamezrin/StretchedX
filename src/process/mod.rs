@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(not(windows))]
 pub(crate) use system::running_programs;
+#[cfg(windows)]
+pub(crate) use system::windows_processes;
 pub use system::{SystemProcessSource, system_name};
 pub use watcher::{ProcessSource, ProcessWatcher};
 

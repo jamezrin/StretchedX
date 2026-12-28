@@ -607,6 +607,7 @@ fn known_problem(error: &AppError) -> Option<&'static str> {
         "ambiguous_launcher_id" => {
             "A launcher lists the same game in different folders. Remove the old entry there or add the game manually."
         }
+        "battle_not_ready" => "Wait for Battle.net to finish opening, sign in and try again.",
         "launcher_unavailable" => {
             "Open the launcher and check that this game is installed, or choose another program."
         }

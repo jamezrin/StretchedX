@@ -87,3 +87,29 @@ fn each_launcher_gets_only_its_own_arguments() {
     assert!(Target::new(Epic, "a::b").is_none());
     assert!(serde_json::from_str::<Target>(r#"{"provider":"Lutris","id":"-x"}"#).is_err());
 }
+
+#[test]
+fn battle_net_waits_for_a_cold_client_and_never_dispatches_after_timeout() {
+    use stretchedx_lib::integrations::launchers::windows::launch_battle;
+    for (counts, expected, seconds) in [
+        (vec![5], vec![true], 0),
+        (vec![0, 2, 5, 5], vec![false, true], 7),
+        (vec![0], vec![false], 30),
+        (vec![1, 5, 0], vec![], 6),
+    ] {
+        let mut calls = vec![];
+        let mut elapsed = 0;
+        let mut samples = counts.into_iter();
+        let result = launch_battle(
+            || Ok(samples.next().unwrap_or(0)),
+            |launch| {
+                calls.push(launch);
+                Ok(())
+            },
+            |delay| elapsed += delay.as_secs(),
+        );
+        assert_eq!(calls, expected);
+        assert_eq!(elapsed, seconds);
+        assert_eq!(result.is_ok(), calls.last() == Some(&true));
+    }
+}

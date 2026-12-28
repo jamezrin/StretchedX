@@ -21,12 +21,13 @@ fn local_and_flatpak_libraries_keep_wine_case_and_never_repair_a_database() {
         fs::create_dir_all(dir).unwrap()
     }
     let game = json!({"app_name":"Q","title":"Été","install_path":library,"executable":"Foo.EXE","is_dlc":false});
-    let mut epic = json!({"Q":game,"dlc":game,"gone":game,"bad":game,"partial":game});
+    let mut epic = json!({"Q":game,"dlc":game,"gone":game,"bad":game,"imported":game});
     epic["dlc"]["is_dlc"] = json!(true);
     epic["gone"]["install_path"] = json!(home.join("missing"));
     epic["bad"]["executable"] = json!("../foo.exe");
-    epic["partial"]["needs_verification"] = json!(true);
-    for id in ["dlc", "gone", "bad", "partial"] {
+    epic["imported"]["executable"] = json!("/Foo.EXE");
+    epic["imported"]["needs_verification"] = json!(true);
+    for id in ["dlc", "gone", "bad", "imported"] {
         epic[id]["app_name"] = json!(id)
     }
     let epic_path = legendary.join("installed.json");
@@ -45,19 +46,32 @@ fn local_and_flatpak_libraries_keep_wine_case_and_never_repair_a_database() {
     ] {
         connection
             .execute(
-                "INSERT INTO games VALUES (?1,'Foo',?2,'Foo.EXE',?3)",
+                "INSERT INTO games VALUES (?1,'Foo',?2,NULL,?3)",
                 rusqlite::params![id, path.to_str(), installed],
             )
             .unwrap();
     }
+    connection
+        .execute("INSERT INTO games VALUES (4,'Manual','',NULL,1)", [])
+        .unwrap();
     fs::copy(&db, flat.join("pga.db")).unwrap();
     let before = fs::read(&db).unwrap();
     let look = || scan(home, &config, &data).games;
     let list = look();
-    assert_eq!(list.len(), 4, "{list:?}");
+    assert_eq!(list.len(), 7, "{list:?}");
     assert!(
         list.iter()
+            .filter(|game| !matches!(
+                game.target.provider(),
+                Launcher::Lutris | Launcher::LutrisFlatpak
+            ))
             .all(|game| game.program.as_deref() == Some("Foo.EXE"))
+    );
+    assert_eq!(
+        list.iter()
+            .filter(|g| g.name == "Manual" && g.program.is_none())
+            .count(),
+        2
     );
     assert_eq!(list, look());
     assert_eq!(fs::read(&db).unwrap(), before);
@@ -71,7 +85,7 @@ fn local_and_flatpak_libraries_keep_wine_case_and_never_repair_a_database() {
     connection.execute_batch("ROLLBACK").unwrap();
     let journal = lutris.join("pga.db-journal");
     fs::write(&journal, "leave this alone").unwrap();
-    assert_eq!(look().len(), 3);
+    assert_eq!(look().len(), 5);
     assert_eq!(fs::read(&journal).unwrap(), b"leave this alone");
     assert_eq!(fs::read(&db).unwrap(), before);
     fs::write(&epic_path, "{").unwrap();

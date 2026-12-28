@@ -5,15 +5,20 @@ use prost::Message;
 fn epic(path: &Path) -> Option<InstalledGame> {
     let item = json(path, 1 << 20)?;
     let app = item["AppName"].as_str()?;
+    let launchable = item["AppCategories"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|tag| tag == "addons/launchable"));
     if item["bIsIncompleteInstall"] != false
         || item["bIsApplication"] == false
-        || item["MainGameAppName"]
-            .as_str()
-            .is_some_and(|main| !main.is_empty() && main != app)
+        || !launchable
+            && item["MainGameAppName"]
+                .as_str()
+                .is_some_and(|main| !main.is_empty() && main != app)
         || item["AppCategories"].as_array().is_some_and(|tags| {
             tags.iter().any(|tag| {
                 tag.as_str().is_some_and(|s| {
-                    s.starts_with("addons") || s.starts_with("plugins") || s == "dlc"
+                    (!launchable && (s.starts_with("addons") || s == "dlc"))
+                        || s.starts_with("plugins")
                 })
             })
         })
@@ -31,8 +36,8 @@ fn epic(path: &Path) -> Option<InstalledGame> {
     if !directory(dir) {
         return None;
     }
-    let file = verified(dir, item["LaunchExecutable"].as_str()?)?;
-    let program = super::super::steam_program::is_game_program(&file).then_some(file);
+    let program = epic_program(dir, &item["LaunchExecutable"])?
+        .filter(|file| super::super::steam_program::is_game_program(file));
     candidate(
         Target::new(Epic, &id)?,
         item["DisplayName"].as_str()?,
@@ -171,7 +176,7 @@ mod native {
                 let [game] = games.games.as_slice() else {
                     return None;
                 };
-                target.dispatch(game.directory.to_str())
+                target.dispatch(game.directory.as_ref()?.to_str())
             }
             BattleNet | Epic => target.dispatch(None),
             _ => None,
@@ -201,3 +206,34 @@ mod native {
 pub use native::standard;
 #[cfg(windows)]
 pub(super) use native::{client, resolve};
+
+/// Playnite waits for five Battle.net processes and another five seconds on
+/// cold starts. Never send the game request if startup stalls or the client exits.
+pub fn launch_battle(
+    mut count: impl FnMut() -> Result<usize, crate::error::AppError>,
+    mut start: impl FnMut(bool) -> Result<(), crate::error::AppError>,
+    mut wait: impl FnMut(std::time::Duration),
+) -> Result<(), crate::error::AppError> {
+    use std::time::Duration;
+    let running = count()?;
+    if running >= 5 {
+        return start(true);
+    }
+    if running == 0 {
+        start(false)?
+    }
+    for _ in 0..30 {
+        wait(Duration::from_secs(1));
+        if count()? >= 5 {
+            wait(Duration::from_secs(5));
+            if count()? >= 5 {
+                return start(true);
+            }
+            break;
+        }
+    }
+    Err(crate::error::AppError::validation(
+        "battle_not_ready",
+        "Battle.net did not finish starting.",
+    ))
+}
