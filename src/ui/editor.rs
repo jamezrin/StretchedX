@@ -46,6 +46,7 @@ use crate::{
 const AMD_REPORT: &str =
     "https://github.com/jamezrin/StretchedX/issues/new?template=amd-scaling.yml";
 const LABELS: gpui::Pixels = px(82.);
+const VRR_LABEL: gpui::Pixels = px(132.);
 const BEZEL: gpui::Pixels = px(5.);
 /// Room for the monitor's picture, whatever its shape.
 const MONITOR: (f32, f32) = (260., 146.25);
@@ -322,6 +323,8 @@ impl Shell {
         let dynamic = model.dynamic_options();
         let playing = model.playing(game.id);
         let pending = model.launching(game.id);
+        let id = game.id;
+        let cancellable = model.cancelling_available(id);
         let saving = model.saving();
 
         let mut parts = vec![head(&page, cx).into_any_element()];
@@ -342,6 +345,7 @@ impl Shell {
             .as_ref()
             .filter(|_| page.game.game.launch.is_none());
         let target = steam.is_some() || page.game.game.launch.is_some() || launcher.is_some();
+        let profile_id = page.game.id;
         let mut actions = div();
         if let Some(options) = &launch {
             if steam.is_some() {
@@ -414,6 +418,14 @@ impl Shell {
             }
             parts.push(fields.into_any_element());
         }
+        if cancellable {
+            actions = div().child(foot_outlined("cancel-launch", "Cancel switch").press(
+                true,
+                cx.listener(move |shell, _, _, cx| {
+                    shell.model.update(cx, |model, _| model.cancel_launch(id))
+                }),
+            ));
+        }
         let label = if playing {
             "Running"
         } else if pending {
@@ -427,7 +439,9 @@ impl Shell {
             !playing && !pending,
             cx.listener(move |shell, _, window, cx| {
                 if target {
-                    shell.model.update(cx, Model::launch)
+                    shell
+                        .model
+                        .update(cx, |model, cx| model.launch_game(profile_id, None, cx))
                 } else {
                     choose_target(shell, window, cx)
                 }
@@ -484,6 +498,38 @@ impl Shell {
                 let display = (!page.launch_only)
                     .then(|| target_display(&page.game, &page.displays, false))
                     .flatten();
+                let vrr = crate::rules::choices::vrr_choices(display, settings, &page.can);
+                let fields = fields.when(
+                    !page.launch_only && (vrr.current.is_some() || settings.vrr.is_some()),
+                    |fields| {
+                        let choices = [
+                            (None, "Keep current"),
+                            (Some(true), "On"),
+                            (Some(false), "Off"),
+                        ];
+                        let buttons = choices
+                            .into_iter()
+                            .filter(|(value, _)| value.is_none_or(|on| vrr.offers(on)))
+                            .map(|(value, label)| {
+                                segment("vrr", label, settings.vrr == value, page.usable, window)
+                                    .press(
+                                        page.usable,
+                                        cx.listener(move |shell, _, _, cx| {
+                                            shell
+                                                .edit(cx, |game| game.display_settings.vrr = value);
+                                        }),
+                                    )
+                            });
+                        fields
+                            .child(
+                                group_with_width("vrr", "Variable refresh rate", VRR_LABEL)
+                                    .child(div().flex().flex_wrap().gap(px(4.)).children(buttons)),
+                            )
+                            .children(crate::words::vrr_note(vrr, settings.vrr).map(|note| {
+                                note_below().ml(VRR_LABEL + px(12.)).child(text!(note))
+                            }))
+                    },
+                );
                 let fields = fields.when(display.is_some_and(|d| d.hdr.is_some()), |fields| {
                     fields.child(hdr(page, window, cx))
                 });
@@ -858,6 +904,31 @@ impl Shell {
                         )
                     }),
             )
+            .when(
+                page.can.physical_switching
+                    && page.can.snapshot_restoration
+                    && (game.game.steam_app_id.is_some()
+                        || game.game.launch.is_some()
+                        || game.game.launcher.is_some()),
+                |panel| {
+                    panel.child(
+                        switch(
+                            "switch-before-launch",
+                            "Switch before launching",
+                            rules.switch_before_launching,
+                        )
+                        .press(
+                            page.usable,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.edit(cx, |game| {
+                                    let rules = &mut game.automation_rules;
+                                    rules.switch_before_launching = !rules.switch_before_launching;
+                                })
+                            }),
+                        ),
+                    )
+                },
+            )
             .children(page.can.follows_front.then(|| when(page, window, cx)))
             .child(
                 group(
@@ -1197,6 +1268,10 @@ fn head(page: &Page, cx: &Context<Shell>) -> impl IntoElement + use<> {
 
 /// A line of controls with their name in front. What is typed or open in it lasts as long as `id`.
 fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
+    group_with_width(id, name, LABELS)
+}
+
+fn group_with_width(id: &'static str, name: &'static str, width: gpui::Pixels) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Group)
@@ -1208,7 +1283,7 @@ fn group(id: &'static str, name: &'static str) -> Stateful<Div> {
             div()
                 .flex()
                 .items_center()
-                .w(LABELS)
+                .w(width)
                 .min_h(px(34.))
                 .flex_none()
                 .text_color(rgb(SOFT))

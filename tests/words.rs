@@ -33,6 +33,7 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
         use_driver_scaling: false,
         color_vibrance: None,
         hdr: None,
+        vrr: None,
         keep_desktop_scale: false,
         turn_off_other_monitors: false,
     }
@@ -40,6 +41,7 @@ fn settings(game: &str, output: &str, scaling_mode: ScalingMode) -> DisplaySetti
 
 fn game(name: &str) -> GameProfile {
     GameProfile {
+        preset_id: None,
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -62,6 +64,7 @@ fn game(name: &str) -> GameProfile {
             restore_on_final_process_exit: true,
             only_in_front: false,
             wait_before_switching: false,
+            switch_before_launching: false,
         },
         enabled: true,
     }
@@ -80,6 +83,8 @@ fn windows() -> AppStatus {
         has_alternative: false,
         automation_paused: false,
         user_pause: None,
+        running_profile_ids: BTreeSet::new(),
+        pending_launch: None,
         active_profile_ids: BTreeSet::new(),
         recovery: RecoveryState::None,
         restore_failed: false,
@@ -147,6 +152,7 @@ fn display(id: &str) -> Display {
         vibrance_driver: None,
         size_driver: None,
         hdr: None,
+        vrr: None,
     }
 }
 

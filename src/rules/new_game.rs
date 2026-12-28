@@ -94,12 +94,14 @@ pub fn new_game_profile(
             use_driver_scaling: false,
             color_vibrance: None,
             hdr: None,
+            vrr: None,
             keep_desktop_scale: false,
             turn_off_other_monitors: false,
         },
         &screen,
     );
     Ok(GameProfile {
+        preset_id: Some(Uuid::new_v4()),
         preset_name: "Default".into(),
         presets: Vec::new(),
         schema_version: SCHEMA_VERSION,
@@ -126,6 +128,7 @@ pub fn new_game_profile(
             restore_on_final_process_exit: game.restore_on_exit,
             only_in_front: false,
             wait_before_switching: false,
+            switch_before_launching: false,
         },
         // Kept where only launch options are prepared too, for when someone changes to switching.
         enabled: !game.programs.is_empty(),
@@ -174,6 +177,7 @@ pub fn copy_settings(profile: &mut GameProfile, source: &GameProfile) {
     to.refresh_rate_millihertz = from.refresh_rate_millihertz;
     to.scaling_mode = from.scaling_mode;
     to.fullscreen = from.fullscreen;
+    to.vrr = from.vrr;
 }
 
 fn matches_program(profile: &GameProfile, program: &str, case: ExecutableCaseSensitivity) -> bool {

@@ -213,6 +213,7 @@ pub fn launch_battle(
     mut count: impl FnMut() -> Result<usize, crate::error::AppError>,
     mut start: impl FnMut(bool) -> Result<(), crate::error::AppError>,
     mut wait: impl FnMut(std::time::Duration),
+    cancelled: impl Fn() -> bool,
 ) -> Result<(), crate::error::AppError> {
     use std::time::Duration;
     if count()? > 0 {
@@ -221,8 +222,16 @@ pub fn launch_battle(
     start(false)?;
     for _ in 0..30 {
         wait(Duration::from_secs(1));
+        if cancelled() {
+            return Ok(());
+        }
         if count()? >= 5 {
-            wait(Duration::from_secs(5));
+            for _ in 0..5 {
+                wait(Duration::from_secs(1));
+                if cancelled() {
+                    return Ok(());
+                }
+            }
             if count()? >= 5 {
                 return start(true);
             }

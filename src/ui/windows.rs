@@ -34,7 +34,7 @@ use crate::{
     error::AppError,
     notice,
     programs::find_picture,
-    system::{TrayGame, single_instance::Listener},
+    system::TrayGame,
     update::Updater,
     words::{restore_action, status_line},
 };
@@ -72,7 +72,6 @@ pub struct Start {
     pub sender: mpsc::UnboundedSender<Command>,
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub system: System,
-    pub listener: Listener,
     /// Whether to begin without a window.
     pub minimised: bool,
     /// Lets the first window come to the front on Wayland.
@@ -97,7 +96,6 @@ pub fn run(start: Start) {
                 sender,
                 commands,
                 system,
-                listener,
                 minimised,
                 token,
                 start_again,
@@ -109,10 +107,6 @@ pub fn run(start: Start) {
             if !minimised {
                 let _ = sender.unbounded_send(Command::Show(token));
             }
-            let starts = sender.clone();
-            listener.listen(move |token| {
-                let _ = starts.unbounded_send(Command::Show(token));
-            });
             let model = cx.new(|cx| Model::new(service.clone(), runtime, sender, system, cx));
             let mut windows = Windows::new(model, service, add_tray);
             windows.frees_graphics = true;
@@ -132,6 +126,7 @@ pub fn system() -> System {
 
     System {
         set_autostart: crate::system::autostart::set,
+        create_shortcut: Some(Arc::new(crate::system::desktop::create)),
         has_tray: true,
         register_shortcut: Some(Rc::new(crate::system::shortcut::register)),
         exe_only: true,
@@ -156,6 +151,7 @@ pub fn system() -> System {
 pub fn system() -> System {
     System {
         set_autostart: crate::system::autostart::set,
+        create_shortcut: Some(Arc::new(crate::system::desktop::create)),
         has_tray: false,
         exe_only: false,
         find_games: Arc::new(FoundGames::look),
@@ -322,6 +318,14 @@ impl Windows {
                 cx.update(|cx| {
                     self.notify(&event, cx);
                     self.model.update(cx, |model, cx| model.handle(event, cx));
+                });
+                false
+            }
+            Command::LaunchPreset(request) => {
+                self.leave_field(cx);
+                cx.update(|cx| {
+                    self.model
+                        .update(cx, |model, cx| model.launch_preset(request, cx))
                 });
                 false
             }
@@ -565,6 +569,7 @@ fn log(event: &AppEvent) {
         | AppEvent::Critical(_)
         | AppEvent::DriverScaling(_)
         | AppEvent::DriverSize(_)
+        | AppEvent::Vrr(_)
         | AppEvent::DriverVibrance(_)
         | AppEvent::Status(_)
         | AppEvent::TestCountdown { .. } => {}

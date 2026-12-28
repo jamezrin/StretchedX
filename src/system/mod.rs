@@ -2,6 +2,7 @@
 //! what the installer left.
 
 pub mod autostart;
+pub mod desktop;
 #[cfg(windows)]
 pub mod installation;
 #[cfg(windows)]

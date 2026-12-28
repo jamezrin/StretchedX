@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 
 use crate::{
-    backend::{DisplayBackend, choice::SAVED_BY_ANOTHER},
+    backend::{DisplayBackend, choice::SAVED_BY_ANOTHER, vrr},
     domain::{BackendCapabilities, Display, DisplaySnapshot, GameProfile, SCHEMA_VERSION},
     error::AppError,
 };
@@ -37,11 +37,28 @@ pub trait DisplayConfig: Send + Sync {
 
 pub struct GnomeBackend<C> {
     config: C,
+    report: Box<dyn Fn(AppError) + Send + Sync>,
 }
 
 impl<C: DisplayConfig> GnomeBackend<C> {
     pub fn new(config: C) -> Self {
-        Self { config }
+        Self {
+            config,
+            report: Box::new(|error| tracing::warn!(%error)),
+        }
+    }
+
+    pub fn with_report(mut self, report: impl Fn(AppError) + Send + Sync + 'static) -> Self {
+        self.report = Box::new(report);
+        self
+    }
+
+    fn warn(&self, code: &str) {
+        (self.report)(AppError::backend(
+            code,
+            "GNOME could not use the requested refresh variant.",
+            None,
+        ));
     }
 
     fn capabilities_value() -> BackendCapabilities {
@@ -65,27 +82,50 @@ impl<C: DisplayConfig> GnomeBackend<C> {
     /// Changes the monitors to what `plan` makes of them, and checks that it came out that way.
     async fn change(
         &self,
-        plan: impl Fn(&Desktop) -> Result<Layout, AppError> + Send + Sync,
+        warning: &str,
+        retry_policy: bool,
+        plan: impl Fn(&Desktop) -> Result<(Layout, bool), AppError> + Send + Sync,
     ) -> Result<(), AppError> {
         let mut desktop = self.config.desktop().await?;
         let mut attempt = 1;
-        let layout = loop {
-            let layout = plan(&desktop)?;
+        let (layout, mismatch) = loop {
+            let (layout, mismatch) = plan(&desktop)?;
             if layout.same_as(&desktop.layout) {
+                if mismatch {
+                    self.warn(warning);
+                }
                 return Ok(());
             }
             let Err(error) = self.config.apply(&desktop, &layout).await else {
-                break layout;
+                break (layout, mismatch);
             };
             let newer = self.config.desktop().await?;
-            if newer.serial == desktop.serial || attempt == ATTEMPTS {
-                return Err(error);
+            // A stale serial rejects the whole plan before Mutter tries the variant.
+            if newer.serial != desktop.serial && attempt < ATTEMPTS {
+                tracing::info!(%error, "the monitors changed meanwhile, so planning again");
+                desktop = newer;
+                attempt += 1;
+                continue;
             }
-            tracing::info!(%error, "the monitors changed meanwhile, so planning again");
-            desktop = newer;
-            attempt += 1;
+            if newer.layout.same_except_vrr(&layout) && !newer.layout.same_as(&layout) {
+                self.warn(warning);
+                return Ok(());
+            }
+            if newer.serial == desktop.serial && retry_policy {
+                let fallback = newer.retaining_policy(layout.clone());
+                if !fallback.same_as(&layout) {
+                    self.config.apply(&newer, &fallback).await?;
+                    break (fallback, true);
+                }
+            }
+            return Err(error);
         };
-        if self.config.desktop().await?.layout.same_as(&layout) {
+        let actual = self.config.desktop().await?.layout;
+        if actual.same_except_vrr(&layout) {
+            if mismatch || !actual.same_as(&layout) {
+                self.warn(warning);
+            }
+
             return Ok(());
         }
         Err(AppError::backend(
@@ -97,7 +137,7 @@ impl<C: DisplayConfig> GnomeBackend<C> {
 }
 
 /// The saved desktop on the monitors that are connected now.
-fn refit(desktop: &Desktop, saved: &Layout) -> Result<Layout, AppError> {
+fn refit(desktop: &Desktop, saved: &Layout) -> Result<(Layout, bool), AppError> {
     desktop.refitted(saved).map_err(|reason| {
         AppError::validation(
             "unsafe_gnome_restore_layout",
@@ -154,6 +194,7 @@ impl<C: DisplayConfig> DisplayBackend for GnomeBackend<C> {
             driver_scaling: Vec::new(),
             driver_vibrance: Vec::new(),
             hdr: Vec::new(),
+            vrr: Vec::new(),
             added_sizes: Vec::new(),
         })
     }
@@ -161,16 +202,21 @@ impl<C: DisplayConfig> DisplayBackend for GnomeBackend<C> {
     async fn apply(&self, profile: &GameProfile, before: &DisplaySnapshot) -> Result<(), AppError> {
         profile.validate(&Self::capabilities_value())?;
         let before = saved_layout(before)?;
-        self.change(|desktop| {
-            // A monitor that was plugged in since could not be put back.
-            refit(desktop, &before)?;
-            desktop.switched(&profile.target_display_id, &profile.display_settings)
-        })
+        self.change(
+            vrr::NOT_APPLIED,
+            profile.display_settings.vrr.is_some(),
+            |desktop| {
+                // A monitor that was plugged in since could not be put back.
+                refit(desktop, &before)?;
+                desktop.switched(&profile.target_display_id, &profile.display_settings)
+            },
+        )
         .await
     }
 
     async fn restore(&self, snapshot: &DisplaySnapshot) -> Result<(), AppError> {
         let saved = saved_layout(snapshot)?;
-        self.change(|desktop| refit(desktop, &saved)).await
+        self.change(vrr::NOT_PUT_BACK, true, |desktop| refit(desktop, &saved))
+            .await
     }
 }

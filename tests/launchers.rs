@@ -108,9 +108,30 @@ fn battle_net_waits_for_a_cold_client_and_never_dispatches_after_timeout() {
                 Ok(())
             },
             |delay| elapsed += delay.as_secs(),
+            || false,
         );
         assert_eq!(calls, expected);
         assert_eq!(elapsed, seconds);
         assert_eq!(result.is_ok(), calls.last() == Some(&true));
     }
+}
+
+#[test]
+fn cancelling_while_battle_net_opens_does_not_send_the_game_request() {
+    use stretchedx_lib::integrations::launchers::windows::launch_battle;
+    let mut calls = vec![];
+    let mut samples = [0, 5, 5].into_iter();
+    let elapsed = std::cell::Cell::new(0);
+    launch_battle(
+        || Ok(samples.next().unwrap()),
+        |launch| {
+            calls.push(launch);
+            Ok(())
+        },
+        |delay| elapsed.set(elapsed.get() + delay.as_secs()),
+        || elapsed.get() >= 2,
+    )
+    .unwrap();
+    assert_eq!(calls, [false]);
+    assert_eq!(elapsed.get(), 2);
 }

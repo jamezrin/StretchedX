@@ -118,8 +118,9 @@ async fn copying_puts_the_shown_text_on_the_clipboard(cx: &mut TestAppContext) {
 async fn opening_in_steam_uses_the_games_own_link(cx: &mut TestAppContext) {
     let screen = open(on_a_known_monitor(), vec![rust()], cx).await;
 
+    assert!(!screen.window(cx).has("switch-before-launch"));
     screen.window(cx).press("launch-game");
-    cx.run_until_parked();
+    screen.wait(cx, |cx| cx.opened_url().is_some()).await;
 
     assert_eq!(cx.opened_url().as_deref(), Some("steam://rungameid/252490"));
 }
@@ -406,7 +407,7 @@ async fn the_launcher_gets_the_saved_id_and_a_missing_handler_leaves_the_program
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
     let mut system = support::system();
-    system.open_launcher = Arc::new(move |game| {
+    system.open_launcher = Arc::new(move |game, _| {
         seen.lock().unwrap().push(game.clone());
         Err(unavailable())
     });

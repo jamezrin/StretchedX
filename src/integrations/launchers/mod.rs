@@ -348,7 +348,10 @@ pub fn unavailable() -> crate::error::AppError {
     )
 }
 
-pub fn open(target: &Target) -> Result<(), crate::error::AppError> {
+pub fn open(
+    target: &Target,
+    attempt: &crate::launch::LaunchToken,
+) -> Result<(), crate::error::AppError> {
     #[cfg(windows)]
     let (program, args) = match windows::resolve(target).ok_or_else(unavailable)? {
         Dispatch::Uri(uri) => {
@@ -391,6 +394,10 @@ pub fn open(target: &Target) -> Result<(), crate::error::AppError> {
         _ => return Err(unavailable()),
     };
     let start = |args: &[String]| {
+        // The player can cancel while the client is starting.
+        if attempt.ended() {
+            return Ok(());
+        }
         let child = std::process::Command::new(&program)
             .args(args)
             .spawn()
@@ -420,6 +427,7 @@ pub fn open(target: &Target) -> Result<(), crate::error::AppError> {
             },
             |launch| start(if launch { &args } else { &[] }),
             std::thread::sleep,
+            || attempt.ended(),
         );
     }
     start(&args)

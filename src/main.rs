@@ -18,10 +18,12 @@ use stretchedx_lib::{
     process::SystemProcessSource,
     system::{
         autostart::MINIMIZED,
-        single_instance::{Claim, claim, wait_for_ending_copy},
+        single_instance::{
+            Activation, Claim, LaunchPreset, claim, claim_launch, wait_for_ending_copy,
+        },
     },
     ui::{
-        model::CommandSink,
+        model::{Command, CommandSink},
         windows::{self, Start},
     },
     update,
@@ -44,9 +46,11 @@ fn main() -> ExitCode {
 
 fn start() -> Result<(), String> {
     let folder = AppPaths::standard().map_err(|error| explain(&error))?;
-    let minimised = std::env::args().any(|argument| argument == MINIMIZED);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let launch = LaunchPreset::parse(&args)?;
+    let minimised = args.iter().any(|argument| argument == MINIMIZED);
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
-    if std::env::args().any(|argument| argument == update::UPDATED) {
+    if args.iter().any(|argument| argument == update::UPDATED) {
         wait_for_ending_copy(&folder);
     }
     // Must stay first: a second copy ends here, before it can touch the display or the recovery
@@ -54,8 +58,12 @@ fn start() -> Result<(), String> {
     //
     // The setting to start minimised does not count here: starting it by hand again always shows
     // the window of the running copy.
-    let claimed = claim(&folder, !minimised, token.as_deref())
-        .map_err(|error| format!("It can’t use its folder {}: {error}", folder.display()))?;
+    let claimed = if let Some(request) = launch {
+        claim_launch(&folder, request).map_err(|error| error.to_string())?
+    } else {
+        claim(&folder, !minimised, token.as_deref())
+            .map_err(|error| format!("It can’t use its folder {}: {error}", folder.display()))?
+    };
     let listener = match claimed {
         Claim::First(listener) => listener,
         Claim::AlreadyRunning => return Ok(()),
@@ -90,7 +98,20 @@ fn start() -> Result<(), String> {
             .block_on(service.shutdown())
             .map_err(|error| explain(&error));
     }
-    runtime.spawn(watch(service.clone()));
+    // Accept simultaneous starts while recovery runs, with the cold request first.
+    if let Some(launch) = launch {
+        let _ = sender.unbounded_send(Command::LaunchPreset(launch));
+    }
+    let starts = sender.clone();
+    listener.listen_for_activation(move |activation| {
+        let _ = starts.unbounded_send(match activation {
+            Activation::Show(token) => Command::Show(token),
+            Activation::Launch(launch) => Command::LaunchPreset(launch),
+        });
+    });
+    // Do not dispatch queued shortcuts until startup recovery has finished and the
+    // process source is available, even when the first copy started without a shortcut.
+    runtime.block_on(watch(service.clone()));
 
     let start_again = Arc::new(AtomicBool::new(false));
     windows::run(Start {
@@ -100,7 +121,6 @@ fn start() -> Result<(), String> {
         sender,
         commands,
         system: windows::system(),
-        listener,
         token,
         start_again: start_again.clone(),
     });
