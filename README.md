@@ -127,7 +127,7 @@ The screen changes when any of those programs starts and changes back when the l
 
 ## [Installed games](docs/launchers.md)
 
-Search **Add game** by title or launcher. On Windows look for Epic Games, GOG Galaxy and Battle.net. On Linux look for Heroic (Epic and GOG) and Lutris, including Flatpak installations. Steam works on both. Check the program name before adding a game. **Launch game** asks the original launcher to start it even if you edit the watched program. **Change program** sets a direct launch override.
+Search **Add game** by title or launcher. On Windows look for Epic Games, GOG Galaxy and Battle.net. On Linux look for Heroic (Epic and GOG) and Lutris, including Flatpak installations. Steam works on both. Check the program name before adding a game. **Launch game** asks the original launcher to start it even if you edit the watched program. **Change program** sets a direct launch override. Choose **Launch with … instead** to go back to the original launcher.
 
 On Linux, follow the instructions on the game page to set up Gamescope in Heroic or Lutris. Starting a launcher alone does not apply the shape. Stretched X leaves the launcher’s settings alone.
 

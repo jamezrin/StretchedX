@@ -414,9 +414,35 @@ async fn the_launcher_gets_the_saved_id_and_a_missing_handler_leaves_the_program
     let mut view = screen.window(cx);
     assert!(view.says("Launch with Lutris (Flatpak)"));
     view.press("copy-prefix");
+    assert!(view.says("Copied to the clipboard"));
     assert_eq!(clipboard(cx).unwrap(), RUST.trim_end_matches(" %command%"));
     view.press("launch-game");
     screen.see(cx, |v| v.says("Open the launcher")).await;
     assert_eq!(*calls.lock().unwrap(), [target]);
     assert!(saved(&screen, cx).await.game.launch.is_none());
+}
+
+#[gpui::test]
+async fn a_direct_launch_override_can_be_removed_without_losing_the_game(cx: &mut TestAppContext) {
+    use stretchedx_lib::integrations::launchers::{Launcher, Target};
+    let mut game = rust();
+    game.game.steam_app_id = None;
+    game.game.launcher = Target::new(Launcher::HeroicEpic, "Quail").map(Box::new);
+    game.game.launch = Some(Box::new(stretchedx_lib::domain::profile::LaunchProgram {
+        path: std::env::current_exe().unwrap(),
+        arguments: vec!["old".into()],
+    }));
+    let screen = open(on_a_known_monitor(), vec![game.clone()], cx).await;
+    let mut view = screen.window(cx);
+    assert!(view.says("Launch with Heroic · Epic instead"));
+    view.press("use-launcher");
+    assert!(view.has("copy-prefix"));
+    let after = saved(&screen, cx).await;
+    assert!(after.game.launch.is_none());
+    assert_eq!(after.game.launcher, game.game.launcher);
+    assert_eq!(after.display_settings, game.display_settings);
+    assert_eq!(
+        after.game.executable_matchers,
+        game.game.executable_matchers
+    );
 }

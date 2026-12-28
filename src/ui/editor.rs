@@ -402,7 +402,17 @@ impl Shell {
             }
             parts.push(setup.into_any_element());
         } else if steam.is_none() && target {
-            parts.push(program_fields(&page, &self.model, window, cx).into_any_element());
+            let mut fields = program_fields(&page, &self.model, window, cx);
+            if let Some(original) = &page.game.game.launcher {
+                let label = format!("Launch with {} instead", original.provider().label());
+                fields = fields.child(link("use-launcher", label, SOFT).press(
+                    page.usable,
+                    cx.listener(|shell, _, _, cx| {
+                        shell.edit(cx, |profile| profile.game.launch = None);
+                    }),
+                ));
+            }
+            parts.push(fields.into_any_element());
         }
         let label = if playing {
             "Running"
@@ -426,7 +436,7 @@ impl Shell {
         let body = scroll_area("page", &self.page_scroll, parts, window, cx, |body| {
             body.gap(px(14.)).px(px(20.)).pt(px(12.)).pb(px(14.))
         });
-        let copied = matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied || dynamic.as_ref()==Some(copied));
+        let copied = matches!((&launch, &self.copied), (Some(Ok(shown)), Some(copied)) if shown == copied || dynamic.as_ref()==Some(copied) || (launcher.is_some() && shown.trim_end_matches(" %command%")==copied));
         let said = if saving {
             "Saving…"
         } else if copied {
